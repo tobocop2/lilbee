@@ -518,6 +518,7 @@ def test_a_thread_start_in_the_build_of_a_run_does_not_let_a_held_exit_out() -> 
     def watch(_loop: asyncio.AbstractEventLoop) -> Iterator[None]:
         _hold_or_raise()
         asyncio_loop.start_thread(other)
+        _hold_or_raise()
         events.append("opened")
         yield
         events.append("ended")
@@ -620,6 +621,54 @@ def test_a_stopped_run_closes_its_async_generators() -> None:
     with pytest.raises(SystemExit):
         asyncio_loop.run_main(stopped())
     assert closed == [True]
+
+
+def test_a_stopped_run_leaves_an_async_generator_that_does_not_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(asyncio_loop, "_STOPPED_TASKS_S", 0.05)
+    closing: list[bool] = []
+
+    async def numbers():
+        try:
+            yield 1
+        finally:
+            closing.append(True)
+            await asyncio.sleep(20)
+
+    async def stopped() -> None:
+        source = numbers()
+        kept.append(source)
+        await anext(source)
+        raise SystemExit(143)
+
+    kept: list[object] = []
+    begun = time.monotonic()
+    with pytest.raises(SystemExit):
+        asyncio_loop.run_main(stopped())
+    assert closing == [True]
+    assert time.monotonic() - begun < 10
+
+
+def test_a_run_that_fails_ends_the_tasks_that_it_left() -> None:
+    cleaned: list[bool] = []
+
+    async def left() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned.append(True)
+
+    async def fails() -> None:
+        tasks.append(asyncio.get_running_loop().create_task(left()))
+        await asyncio.sleep(0)
+        raise ValueError("the command failed")
+
+    tasks: list[asyncio.Task[None]] = []
+    with pytest.raises(ValueError, match="the command failed"):
+        asyncio_loop.run_main(fails())
+    assert cleaned == [True]
+    assert tasks[0].cancelled()
 
 
 def test_run_main_runs_inside_the_watch_of_its_loop_unless_told_not_to() -> None:

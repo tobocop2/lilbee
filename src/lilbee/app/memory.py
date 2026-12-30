@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 
 from lilbee.app.services import get_services
 from lilbee.core.config import cfg
+from lilbee.core.config.context import one_config_scope
 from lilbee.core.llm_json import json_reply_format
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
@@ -68,6 +69,7 @@ def memory_enabled() -> bool:
     return cfg.memory_enabled
 
 
+@one_config_scope()
 def remember(
     text: str,
     *,

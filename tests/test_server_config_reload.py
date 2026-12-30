@@ -288,7 +288,7 @@ def test_the_engine_retry_take_and_a_request_take_settle_one_write_once(
     real_adopt = config_follow.adopt_external_changes
     inside: list[int] = []
     most_inside: list[int] = []
-    # The engine's retry take, which runs the follower's refresh_now.
+    # The engine's retry take, which runs the follower's take_now.
     retry = threading.Thread(target=svc_mod._take_through_the_process_follower)
 
     def adopt_while_the_retry_waits(reading: Any, **kwargs: Any) -> Any:

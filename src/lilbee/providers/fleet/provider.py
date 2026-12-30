@@ -50,6 +50,7 @@ from lilbee.providers.base import (
     SERVER_STOPPING_MESSAGE,
     VISION_CAPABILITY,
     CountUnavailableError,
+    EmbeddingModelChangedError,
     PromptTooLongError,
     ProviderError,
     ProviderErrorKind,
@@ -1697,6 +1698,11 @@ def _reload_timeout_message(role: WorkerRole) -> str:
     )
 
 
+_OTHER_EMBED_MODEL = (
+    "The embedding model changed, and the running engine serves another model than this "
+    "request needs. Try again. If the message comes back, restart lilbee."
+)
+
 _SWITCH_NOT_APPLIED = "another chat model started in its place; try again"
 
 
@@ -3303,10 +3309,14 @@ class FleetProvider:
             )
             clients = self._clients.get(role, [])
             if not clients and not settled:
-                stuck = role in self._stuck_roles
-                message = _restart_message(role) if stuck else _reload_timeout_message(role)
-                raise for_client(ProviderError(message))
+                self._raise_reload_timeout(role)
             return list(clients)
+
+    def _raise_reload_timeout(self, role: WorkerRole) -> NoReturn:
+        """Raise for a request that waited too long for *role*'s server; caller holds ``_lock``."""
+        stuck = role in self._stuck_roles
+        message = _restart_message(role) if stuck else _reload_timeout_message(role)
+        raise for_client(ProviderError(message))
 
     def _raise_no_clients(self, role: WorkerRole) -> NoReturn:
         """Raise the user-facing error for *role* having no server."""
@@ -4651,10 +4661,10 @@ class FleetProvider:
             raise
 
     def _request_stopped(self, exc: BaseException) -> bool:
-        """Whether *exc* says nothing of the load: a shutdown, a cancel or a missing route."""
+        """Whether *exc* says nothing of the load: a shutdown, a cancel or an engine not asked."""
         # Only the type of the error tells these ends from a failure; the engine got no
-        # request for a route that it does not have.
-        no_result = (TaskCancelledError, NotImplementedError)
+        # request for a route that it does not have, or for a model that it does not serve.
+        no_result = (TaskCancelledError, NotImplementedError, EmbeddingModelChangedError)
         stopped = isinstance(exc, no_result) or not isinstance(exc, Exception)
         return stopped or self._shut_down or self._stopped.is_set()
 
@@ -4670,8 +4680,7 @@ class FleetProvider:
             return self._with_rediscover(lambda: self._embed_once(texts), role=WorkerRole.EMBED)
 
     def _embed_once(self, texts: list[str]) -> list[Vector]:
-        pool = self._live_pool(WorkerRole.EMBED)
-        return _call_with_failover(pool, lambda client: client.embed(texts))
+        return _call_with_failover(self._embed_pool(), lambda client: client.embed(texts))
 
     def embed_count_key(self) -> Hashable | None:
         """The embed clients' serials; None with no client or with estimated counts."""
@@ -4691,8 +4700,7 @@ class FleetProvider:
             return self._with_rediscover(lambda: self._count_once(text), role=WorkerRole.EMBED)
 
     def _count_once(self, text: str) -> int:
-        pool = self._live_pool(WorkerRole.EMBED)
-        return _call_with_failover(pool, lambda client: client.count_tokens(text))
+        return _call_with_failover(self._embed_pool(), lambda client: client.count_tokens(text))
 
     def count_chat_text_tokens(self, text: str, cancel: CancelSignal | None = None) -> int | None:
         """Tokens in *text* under the configured chat model's tokenizer, or None.
@@ -4790,6 +4798,40 @@ class FleetProvider:
         return _LivePool(
             lock, lambda: self._clients.get(role, []), lambda: self._require_clients(role)
         )
+
+    def _embed_pool(self) -> _LivePool[LlamaServerClient]:
+        """The embed clients that serve the model the caller's Config names."""
+        return _LivePool(self._lock, self._named_embed_clients, self._await_named_embed_clients)
+
+    def _named_embed_clients(self) -> list[LlamaServerClient]:
+        """The embed clients of the configured model; caller holds ``_lock``."""
+        configured = canonical_ref(_configured_model_for(WorkerRole.EMBED))
+        return [
+            client
+            for client in self._clients.get(WorkerRole.EMBED, [])
+            if client.model_ref is None or canonical_ref(client.model_ref) == configured
+        ]
+
+    def _await_named_embed_clients(self) -> None:
+        """Wait while fleet work can still bring an embed server of the configured model.
+
+        Raises ``EmbeddingModelChangedError`` when the work is over and the server has
+        another model. The wait ends at ``_RELOAD_GAP_WAIT_S`` and at a stop of lilbee.
+        """
+        self._require_clients(WorkerRole.EMBED)
+        with self._lock:
+            settled = self._reload_done.wait_for(
+                lambda: (
+                    self._stopped.is_set()
+                    or self._fleet_work is None
+                    or bool(self._named_embed_clients())
+                ),
+                _RELOAD_GAP_WAIT_S,
+            )
+            if not settled:
+                self._raise_reload_timeout(WorkerRole.EMBED)
+            if self._clients.get(WorkerRole.EMBED) and not self._named_embed_clients():
+                raise EmbeddingModelChangedError(_OTHER_EMBED_MODEL)
 
     def _live_vision_pool(
         self, page_deadline: float | None, cancel: CancelSignal | None = None

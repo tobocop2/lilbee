@@ -10,7 +10,12 @@ from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.core.vectors import Vector
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
-from lilbee.providers.base import EmbeddingOverflowError, LLMProvider, ProviderError
+from lilbee.providers.base import (
+    EmbeddingModelChangedError,
+    EmbeddingOverflowError,
+    LLMProvider,
+    ProviderError,
+)
 from lilbee.providers.local_servers import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, listing_contains, parse_model_ref
 from lilbee.providers.truncation import note_char_cut
@@ -216,9 +221,12 @@ class Embedder:
         """Adaptive-batched embed of *texts*, each prefixed (query/document instruction).
 
         Fires ``embed`` progress events per batch when *on_progress* is provided.
+        Raises ``EmbeddingModelChangedError`` when the setting names another model after
+        the last batch than before the first.
         """
         if not texts:
             return []
+        model = self._config.embedding_model
         total_chunks = len(texts)
         max_batch_chars = self.batch_char_budget
         # A provider with a token cap cuts to it; the character cut guards only one without.
@@ -249,6 +257,10 @@ class Embedder:
             EventType.EMBED,
             EmbedEvent(file=source, chunk=len(vectors), total_chunks=total_chunks),
         )
+        if self._config.embedding_model != model:
+            raise EmbeddingModelChangedError(
+                "The embedding model changed while lilbee read the text. Try again."
+            )
         for vec in vectors:
             self.validate_vector(vec)
         return vectors

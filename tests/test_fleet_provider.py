@@ -90,6 +90,8 @@ def _fake_client(in_flight: int = 0) -> MagicMock:
     client.restart_message = None
     # A llama-server client: its engine names no device route, so a warm sends its load.
     client.needs_device_check = False
+    # The fleet names each client by the model of its launch; an embed call checks the name.
+    client.model_ref = cfg.embedding_model
     return client
 
 
@@ -870,7 +872,13 @@ def test_a_client_with_the_key_of_an_earlier_start_recovers_with_the_new_key(
             super().start(launches, **kwargs)
             self.api_key = next(keys)
 
-    _install_ladder(monkeypatch, tmp_path, launches=[_embed_launch()], swap=_Swap())
+    launch = _embed_launch()
+    _install_ladder(monkeypatch, tmp_path, launches=[launch], swap=_Swap())
+    monkeypatch.setattr(
+        prov_mod,
+        "_configured_model_for",
+        lambda role: launch.model if role is WorkerRole.EMBED else "",
+    )
     monkeypatch.setattr(prov_mod, "LlamaServerClient", client_mod.LlamaServerClient)
     sent: list[str | None] = []
     real = httpx.Client
@@ -3149,7 +3157,9 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
     swap.log_path = tmp_path / "llama-swap-embed.log"
     (tmp_path / f"engine-{model_id}.log").write_text("engine output\n", encoding="utf-8")
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
-    monkeypatch.setattr(prov_mod, "_configured_model_for", lambda r: "m" if r is role else "")
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda r: launch.model if r is role else ""
+    )
     monkeypatch.setattr(
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
@@ -3197,7 +3207,9 @@ def test_request_through_the_fleet_with_no_engine_log_shows_what_it_printed(
     swap = _FakeSwap()
     swap.log_path = tmp_path / "llama-swap-embed.log"
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
-    monkeypatch.setattr(prov_mod, "_configured_model_for", lambda r: "m" if r is role else "")
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda r: launch.model if r is role else ""
+    )
     monkeypatch.setattr(
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
@@ -6528,6 +6540,7 @@ class _FakeReplica:
         self.healthy = True
         self.fail = fail
         self.calls = 0
+        self.model_ref = cfg.embedding_model
 
     def mark_unhealthy(self) -> None:
         self.healthy = False

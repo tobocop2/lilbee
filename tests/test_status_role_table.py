@@ -87,7 +87,7 @@ class Engines:
         monkeypatch.setattr(prov_mod, "_vision_call", lambda *a, **k: self._load(VISION, "text"))
 
     def _client(self, role: WorkerRole) -> MagicMock:
-        client = MagicMock(in_flight=0, healthy=True, restart_message=None)
+        client = MagicMock(in_flight=0, healthy=True, restart_message=None, model_ref=MODELS[role])
         client.embed.side_effect = lambda *a, **k: self._load(role, [[0.0]])
         client.rerank.side_effect = lambda *a, **k: self._load(role, [0.5])
         client.count_tokens.side_effect = lambda *a, **k: self._load(role, 1)

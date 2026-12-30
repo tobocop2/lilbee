@@ -18,9 +18,13 @@ from lilbee.app import settings as app_settings
 from lilbee.app.services import follow_config_long_running, set_services
 from lilbee.core import settings as persistent_settings
 from lilbee.core.config import CONFIG_FILE_NAME, Config, active_config, cfg, config_scope
-from lilbee.core.config.context import published_config_scope, request_config_scope
+from lilbee.core.config.context import (
+    one_config_scope,
+    published_config_scope,
+    request_config_scope,
+)
 from lilbee.core.config.enums import SettingCaller
-from lilbee.core.config.model import commit_config, published_config
+from lilbee.core.config.model import commit_config, forget_set_fields, published_config
 from lilbee.mcp_server import LilbeeMCP, build_mcp_server
 from lilbee.server.app import _ConfigFileReload
 from tests.conftest import make_mock_services
@@ -194,17 +198,61 @@ async def test_the_rag_stream_thread_reads_the_request_config(monkeypatch):
     assert seen == [pinned], frames
 
 
-def test_a_refresh_inside_a_request_reads_the_new_file_value():
-    # The fleet takes through the process follower before its last retry, to plan on
-    # the newest settings.
+@pytest.mark.parametrize("scope", [request_config_scope, one_config_scope])
+def test_the_take_of_the_engine_retry_publishes_the_file_and_leaves_the_pin(scope):
     _write_from_another_process("top_k", 12, tick=1)
     cfg.top_k = 12
     follow_config_long_running(frozenset(), keeper="the server")
-    with request_config_scope():
+    with scope():
         _write_from_another_process("top_k", 19, tick=2)
         svc_mod._take_through_the_process_follower()
         seen = cfg.top_k
-    assert (cfg.top_k, seen) == (19, 19)
+        published = published_config().top_k
+    assert (seen, published, cfg.top_k) == (12, 19, 19)
+
+
+@pytest.mark.parametrize("step", [0, 3], ids=["the_value_it_reads", "a_new_value"])
+def test_a_write_inside_a_request_leaves_what_another_request_published(step):
+    start_top_k, start_overlap = cfg.top_k, cfg.chunk_overlap
+    with request_config_scope():
+        contextvars.Context().run(setattr, cfg, "top_k", start_top_k + 5)  # another request
+        cfg.chunk_overlap = start_overlap + step
+        assert (cfg.top_k, cfg.chunk_overlap) == (start_top_k, start_overlap + step)
+    assert (cfg.top_k, cfg.chunk_overlap) == (start_top_k + 5, start_overlap + step)
+
+
+def test_a_write_in_one_request_leaves_the_other_that_started_with_it():
+    start = cfg.top_k
+    first, second = contextvars.copy_context(), contextvars.copy_context()
+    scopes = [(request, request_config_scope()) for request in (first, second)]
+    for request, scope in scopes:
+        request.run(scope.__enter__)
+    first.run(setattr, cfg, "top_k", start + 4)
+    seen = [request.run(getattr, cfg, "top_k") for request in (first, second)]
+    for request, scope in scopes:
+        request.run(scope.__exit__, None, None, None)
+    assert seen == [start + 4, start]
+
+
+def test_a_reset_mark_inside_a_request_leaves_what_another_request_published():
+    start = cfg.top_k
+    cfg.chunk_overlap = cfg.chunk_overlap + 1
+    with request_config_scope():
+        contextvars.Context().run(setattr, cfg, "top_k", start + 5)  # another request
+        forget_set_fields({"chunk_overlap"})
+        assert cfg.top_k == start
+        assert "chunk_overlap" not in cfg.model_fields_set
+    assert "chunk_overlap" not in published_config().model_fields_set
+
+
+def test_a_request_forgets_a_mark_that_the_published_config_lost_already():
+    with request_config_scope():
+        cfg.chunk_overlap = cfg.chunk_overlap + 1
+        with published_config_scope():
+            forget_set_fields({"chunk_overlap"})
+        assert "chunk_overlap" in cfg.model_fields_set
+        forget_set_fields({"chunk_overlap"})
+        assert "chunk_overlap" not in cfg.model_fields_set
 
 
 @pytest.mark.parametrize("step", [5, 6], ids=["same_as_other", "different"])

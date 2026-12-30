@@ -991,6 +991,10 @@ def _documents(names: Iterable[str]) -> Iterator[tuple[str, SourceType]]:
 # The order a lookup by a name with no type tries the types in.
 _READ_ORDER = (SourceType.WIKI, SourceType.IMPORTED, SourceType.DOCUMENT)
 
+# Calls to the embedder in one rebuild of the memories: one for the memories there are, and
+# two for those that other writers add meanwhile.
+_REEMBED_PASSES = 3
+
 
 def _is_wiki(source_type: str) -> bool:
     """Whether *source_type* is a wiki page's, the one type no other source shares a row with."""
@@ -1612,6 +1616,59 @@ class Store:
                 self._repair_unlocked(db)
             yield
 
+    @contextmanager
+    def _write_lock_then_baseline(
+        self, *, verified: bool, timeout: float = LOCK_TIMEOUT
+    ) -> Iterator[None]:
+        """Hold the write lock, then give a meta row the block made its canary baseline.
+
+        The embedder runs only while the lock is free: a holder that waits for it would keep
+        every other writer and the exit of the process waiting.
+        """
+        with self._write_lock(timeout):
+            first = self.get_meta() is None
+            yield
+            made = self.get_meta() if first else None
+        if made is not None:
+            self._add_baseline(made, verified=verified)
+
+    def _add_baseline(self, made: StoreMeta, *, verified: bool) -> None:
+        """Store the canary baseline of the meta row *made*. Call it with no write lock held.
+
+        The rows are already stored, so a failure is only logged: the next check stores a
+        baseline.
+        """
+        try:
+            if self._config.embedding_model != made["embedding_model"]:
+                return
+            baseline = self._new_baseline(verified=verified)
+            if baseline is None:
+                return
+            with self._write_lock():
+                if self._takes_baseline(made, baseline):
+                    self._write_meta_unlocked(
+                        embedding_model=made["embedding_model"],
+                        embedding_dim=made["embedding_dim"],
+                        canary=baseline,
+                    )
+        except Exception:
+            log.warning("No canary baseline was stored; the next check stores one", exc_info=True)
+
+    def _takes_baseline(self, made: StoreMeta, baseline: CanaryState) -> bool:
+        """Whether the row and the setting still name the model of *made*, and no baseline is lost.
+
+        An unverified baseline of the same embedder, which a check stored meanwhile, gives
+        way. Caller holds the write lock.
+        """
+        row = self.get_meta()
+        model = made["embedding_model"]
+        if row is None or self._config.embedding_model != model:
+            return False
+        if _meta_drift(row, model, made["embedding_dim"]) is not None:
+            return False
+        state = self.canary_state()
+        return state is None or (state.trigger == baseline.trigger and not state.verified)
+
     def _locations(self) -> SourceLocations:
         """The rule sources are named by: the registry, read again when config.toml changes."""
         if settings.refresh_registry(self._config):
@@ -1828,7 +1885,6 @@ class Store:
             self._write_meta_unlocked(
                 embedding_model=embedding_model,
                 embedding_dim=embedding_dim,
-                canary=self._new_baseline(verified=True),
                 chunk_settings=chunk_settings,
             )
         elif unrecorded:
@@ -1946,7 +2002,7 @@ class Store:
             return False
         if not self._has_chunks():
             return False
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=False):
             # Re-check under the lock so two callers do not both warn-and-write.
             if self.get_meta() is not None:
                 return False
@@ -1964,11 +2020,7 @@ class Store:
                 embedding_model,
                 embedding_dim,
             )
-            self._write_meta_unlocked(
-                embedding_model=embedding_model,
-                embedding_dim=embedding_dim,
-                canary=self._new_baseline(verified=False),
-            )
+            self._write_meta_unlocked(embedding_model=embedding_model, embedding_dim=embedding_dim)
             return True
 
     def index_mismatch(
@@ -2962,7 +3014,9 @@ class Store:
             return False
 
     def _add_chunks_unlocked(
-        self, records: list[dict], chunk_settings: Mapping[str, Any] | None = None
+        self,
+        records: list[dict],
+        chunk_settings: Mapping[str, Any] | None = None,
     ) -> int:
         """Add chunk records and return the count. Caller must hold ``write_lock()``."""
         embedding_model = self._config.embedding_model
@@ -3003,7 +3057,7 @@ class Store:
         compatibility check.
         """
         self._ensure_embedding_servable()
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=True):
             return self._add_chunks_unlocked(records, chunk_settings)
 
     def replace_chunks(self, source: str, chunk_type: ChunkType, records: list[dict]) -> int:
@@ -3019,7 +3073,7 @@ class Store:
         Returns the count added.
         """
         self._ensure_embedding_servable()
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=True):
             self._ensure_embedding_compat()
             _check_vector_dims(records, self._config.embedding_dim)
             source_id = self._ensure_ids_unlocked([(source, source_type_of(chunk_type))])[source]
@@ -4306,7 +4360,7 @@ class Store:
         if not items:
             return 0
         self._ensure_embedding_servable()
-        with self._write_lock(timeout=BATCH_LOCK_TIMEOUT):
+        with self._write_lock_then_baseline(verified=True, timeout=BATCH_LOCK_TIMEOUT):
             if present is not None:
                 items = [it for it in items if present(it.source)]
                 if not items:
@@ -5131,7 +5185,7 @@ class Store:
                 )
             )
         self._ensure_embedding_servable()
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=True):
             embedding_model = self._config.embedding_model
             embedding_dim = self._config.embedding_dim
             self._ensure_embedding_compat()
@@ -5148,9 +5202,7 @@ class Store:
             table.add([record.model_dump(mode="json")])
             if self.get_meta() is None:
                 self._write_meta_unlocked(
-                    embedding_model=embedding_model,
-                    embedding_dim=embedding_dim,
-                    canary=self._new_baseline(verified=True),
+                    embedding_model=embedding_model, embedding_dim=embedding_dim
                 )
             return record.id
 
@@ -5250,46 +5302,91 @@ class Store:
         is replaced in one commit, so a failure or a crash at any step leaves every
         memory with its old vector. Returns the count.
 
-        The snapshot, embed, and table swap all run under the write lock so a
-        concurrent ``add_memory`` cannot commit into the read-then-swap window and
-        be erased; it either lands before the snapshot or blocks until the rebuild
-        finishes. The overwrite leaves the old table versions on disk, so they are
-        pruned after it; the replaced version stays, for a reader that opened it.
+        The rows are read again and replaced under one hold of the write lock, so a
+        memory that another writer adds, changes or deletes while the embedder runs
+        stays as that writer left it. The overwrite leaves the old table versions on
+        disk, so they are pruned after it; the replaced version stays, for a reader
+        that opened it.
         """
-        with self._write_lock():
-            rebuilt = self._reembedded_memories(embed)
+        with self._reembedded_memories(embed) as rebuilt:
             return self._swap_memories(rebuilt) if rebuilt is not None else 0
 
+    @contextmanager
     def _reembedded_memories(
         self, embed: Callable[[list[str]], list[Vector]]
-    ) -> tuple[list[MemoryRow], int] | None:
-        """The memories with new vectors and the table version they came from; None if none.
+    ) -> Iterator[tuple[list[MemoryRow], int] | None]:
+        """Hold the write lock, and yield the memories with new vectors and their table version.
 
-        Changes nothing on disk. Caller holds the write lock. A memory table that cannot be
-        read, or vectors of the wrong count or width, raise ``LibraryUnlockableError``.
+        Yields None when there is no memory. Changes nothing on disk. *embed* runs only
+        while the lock is free: a holder that waits for it would keep every other writer
+        and the exit of the process waiting. A text that another writer brings in that time
+        is embedded before the block runs, up to ``_REEMBED_PASSES`` calls of *embed*. After
+        the last one, a memory of a library that names the model of the rebuild keeps its
+        vector, and any other library raises ``LibraryUnlockableError``. So do a model that
+        changes, a memory table that cannot be read, and vectors of the wrong count or width.
         """
+        vectors: dict[str, Vector] = {}
+        model = self._config.embedding_model
+        for calls in range(_REEMBED_PASSES + 1):
+            with self._write_lock():
+                if self._config.embedding_model != model:
+                    raise for_client(
+                        LibraryUnlockableError(
+                            "The embedding model changed during the rebuild, so nothing was "
+                            "changed. Try again."
+                        )
+                    )
+                stored = self._stored_memories()
+                memories = stored[0] if stored is not None else []
+                missing = [m.text for m in memories if m.text not in vectors]
+                if not missing or (calls == _REEMBED_PASSES and self._names_the_setting()):
+                    self._set_vectors([m for m in memories if m.text in vectors], vectors)
+                    yield stored
+                    return
+            if calls < _REEMBED_PASSES:
+                vectors.update(zip(missing, self._embedded(embed, missing), strict=True))
+        raise for_client(
+            LibraryUnlockableError(
+                "Other programs kept adding memories during the rebuild, so nothing was "
+                "changed. Stop them, then try again."
+            )
+        )
+
+    @staticmethod
+    def _embedded(embed: Callable[[list[str]], list[Vector]], texts: list[str]) -> list[Vector]:
+        """Return one vector for each text, or raise when the count is wrong."""
+        embedded = embed(texts)
+        if len(embedded) != len(texts):
+            raise for_client(
+                LibraryUnlockableError(
+                    f"The embedder returned {len(embedded)} vectors for {len(texts)} memories"
+                )
+            )
+        return embedded
+
+    def _names_the_setting(self) -> bool:
+        """Whether there is a meta row and it names the configured model and width."""
+        return self.get_meta() is not None and self.index_mismatch() is None
+
+    def _stored_memories(self) -> tuple[list[MemoryRow], int] | None:
+        """Every memory and the version of its table; None if none. Caller holds the write lock."""
         try:
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return None
             rows = table.search().limit(None).to_list()
-            replaced_version = table.version
+            version = table.version
         except OSError as exc:
             raise for_client(
                 LibraryUnlockableError(f"Cannot read the memory table: {exc}")
             ) from exc
-        if not rows:
-            return None
-        memories = [MemoryRow(**r) for r in rows]
-        vectors = embed([m.text for m in memories])
+        return ([MemoryRow(**r) for r in rows], version) if rows else None
+
+    def _set_vectors(self, memories: list[MemoryRow], vectors: Mapping[str, Vector]) -> None:
+        """Give each memory the vector of its text; refuse one of another width than the setting."""
         dim = self._config.embedding_dim
-        if len(vectors) != len(memories):
-            raise for_client(
-                LibraryUnlockableError(
-                    f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
-                )
-            )
-        for memory, vector in zip(memories, vectors, strict=True):
+        for memory in memories:
+            vector = vectors[memory.text]
             if len(vector) != dim:
                 raise for_client(
                     LibraryUnlockableError(
@@ -5299,7 +5396,6 @@ class Store:
                 )
             # MemoryRow serializes to JSON on write, which has no ndarray encoding.
             memory.vector = vector.tolist()
-        return memories, replaced_version
 
     def _swap_memories(self, rebuilt: tuple[list[MemoryRow], int]) -> int:
         """Replace the memory table with the re-embedded rows in one commit; return the count."""
@@ -5334,15 +5430,18 @@ class Store:
         (which deletes the data directory) clears them.
 
         With *embed*, the memories are re-embedded in the same call. The vectors
-        are computed first, so an embedder that fails changes nothing.
+        are computed first, so an embedder that fails changes nothing. The meta row
+        then names their model, so a writer with another setting is refused.
 
         The mention clear token goes next, under the write lock the swap of a wiki
         rebuild in another process also takes: the rebuild then writes nothing after
         the reset. A token that cannot be written raises ``LibraryUnlockableError``
         and nothing changes, the memories included.
         """
-        with self._write_lock():
-            reembedded = self._reembedded_memories(embed) if embed is not None else None
+        held: AbstractContextManager[tuple[list[MemoryRow], int] | None] = (
+            self._reembedded_memories(embed) if embed is not None else self._write_lock()
+        )
+        with held as reembedded:
             try:
                 self._write_wiki_mentions_cleared()
             except OSError as exc:
@@ -5369,4 +5468,12 @@ class Store:
             # The source rows go first: a drop that stops part way leaves no file unchanged.
             for name in sorted(dropped, key=lambda name: name != SOURCES_TABLE):
                 db.drop_table(name)
+            if reembedded is not None:
+                self._write_meta_unlocked(
+                    embedding_model=self._config.embedding_model,
+                    embedding_dim=self._config.embedding_dim,
+                )
+            made = self.get_meta()
         self._invalidate_source_cache()
+        if made is not None:
+            self._add_baseline(made, verified=True)

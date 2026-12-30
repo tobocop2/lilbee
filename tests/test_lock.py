@@ -64,6 +64,26 @@ def isolated_env(tmp_path: Path):
         setattr(cfg, name, getattr(snapshot, name))
 
 
+class _CountsBusyLooks:
+    """A lock that sets *enough* once *looks* attempts to take it ended with no lock."""
+
+    def __init__(self, looks: int) -> None:
+        self._lock = threading.Lock()
+        self._left = looks
+        self.enough = threading.Event()
+
+    def acquire(self, timeout: float = -1) -> bool:
+        if self._lock.acquire(timeout=timeout):
+            return True
+        self._left -= 1
+        if self._left <= 0:
+            self.enough.set()
+        return False
+
+    def release(self) -> None:
+        self._lock.release()
+
+
 class TestWriteLock:
     def test_basic(self):
         with write_lock(timeout=2):
@@ -199,6 +219,66 @@ class TestWriteLock:
         waiter.join(timeout=10)
         assert taken == [False]
         assert not mutex.locked()
+
+    def test_a_late_writer_waits_out_its_timeout(self):
+        """The writer reports its lock timeout after that time, not in a loop that spins."""
+        mutex = lockmod._WriteMutex()
+        mutex._closed = True
+        begun = time.monotonic()
+        assert not mutex.acquire(timeout=0.3)
+        assert time.monotonic() - begun >= 0.3
+
+    def test_an_exit_looks_at_the_lock_until_the_write_ends(self, monkeypatch, tmp_path):
+        """The write ends only after the exit found the lock busy three times."""
+        lock = _CountsBusyLooks(looks=3)
+        monkeypatch.setattr(lockmod._write_mutex, "_lock", lock)
+        writing = threading.Event()
+        order: list[str] = []
+
+        def write() -> None:
+            with write_lock(tmp_path):
+                writing.set()
+                lock.enough.wait(20)
+                order.append("written")
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        try:
+            assert writing.wait(10)
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+        finally:
+            lock.enough.set()
+            writer.join(timeout=10)
+
+        assert order == ["written", "exit"]
+
+    def test_an_exit_lets_a_page_save_take_the_write_lock_that_it_still_needs(self, tmp_path):
+        """A save removes index sources inside its hold, so the crawl lock closes first."""
+        saving, closing_began = threading.Event(), threading.Event()
+        order: list[str] = []
+
+        def save() -> None:
+            with crawl_pages_lock(tmp_path):
+                saving.set()
+                closing_began.wait(10)
+                with write_lock(tmp_path, timeout=1):
+                    order.append("sources removed")
+
+        def leave() -> None:
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+
+        saver, leaver = threading.Thread(target=save), threading.Thread(target=leave)
+        saver.start()
+        assert saving.wait(10)
+        leaver.start()
+        assert poll_until(lambda: lockmod._crawl_pages_mutex._closed)
+        closing_began.set()
+        saver.join(timeout=10)
+        leaver.join(timeout=10)
+
+        assert order == ["sources removed", "exit"]
 
     @pytest.mark.parametrize("holder", ["this thread", "an ended thread"])
     def test_an_exit_does_not_wait_for_a_lock_that_no_live_writer_holds(self, holder):

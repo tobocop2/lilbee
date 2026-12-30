@@ -312,6 +312,18 @@ def client_message_of(exc: BaseException) -> str:
     return exc.client_message if isinstance(exc, ProviderError) else BACKEND_FAILURE_MESSAGE
 
 
+class EmbeddingModelChangedError(ProviderError):
+    """No vector is returned: it would not come from the model the caller's Config names.
+
+    The next call reads the new setting, so the failure clears by itself.
+    """
+
+    written_for_client = True
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, kind=ProviderErrorKind.STARTING)
+
+
 class StructuredOutputRefusedError(ProviderError):
     """The engine refused the request over its ``response_format`` (a BAD_REQUEST)."""
 

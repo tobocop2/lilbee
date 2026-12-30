@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, cast
 
 from lilbee.core.client_text import for_client
+from lilbee.core.config.context import one_config_scope
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import sibling_temp_path
 from lilbee.data.extract.document import _title_scope, chunk_and_embed_pages
@@ -465,8 +466,17 @@ async def import_dataset(
 
     Each source's pages are embedded and stored as detached ``IMPORTED``
     chunks plus their page texts. Raises ``EmbeddingModelMismatchError`` (before
-    any write) when the store was built by a different embedder.
+    any write) when the store was built by a different embedder. The import keeps
+    the settings it starts with.
     """
+    with one_config_scope():
+        return await _import_rows(store, rows, on_progress)
+
+
+async def _import_rows(
+    store: Store, rows: list[PageTextRecord], on_progress: DetailedProgressCallback
+) -> ImportResult:
+    """Embed and store each source of *rows*, one locked write per source."""
     store.assert_embedding_compatible()
     by_source: dict[str, list[PageTextRecord]] = {}
     for row in rows:

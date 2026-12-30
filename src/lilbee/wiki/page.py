@@ -21,6 +21,7 @@ from lilbee.app.services import get_services
 from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.client_text import recorded
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
+from lilbee.core.config.context import one_config_scope
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight, measure_text
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.store import (
@@ -345,6 +346,7 @@ def indexable_chunks(content: str) -> list[str]:
     return chunk_text(body, mime_type="text/markdown", use_semantic=True) if body else []
 
 
+@one_config_scope()
 def index_wiki_page(
     content: str,
     wiki_source: str,

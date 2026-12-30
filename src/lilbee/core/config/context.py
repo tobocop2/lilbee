@@ -102,8 +102,18 @@ def config_scope(config: Config) -> Iterator[None]:
 
 @contextmanager
 def request_config_scope() -> Iterator[None]:
-    """Pin the published Config for one request; the request's own writes move the pin."""
+    """Pin the published Config for one request; the pin takes each field the request writes."""
     with _bound(ConfigPin(published_config(), follows_writes=True)):
+        yield
+
+
+@contextmanager
+def one_config_scope() -> Iterator[None]:
+    """One Config for the block: the caller's pin when there is one, else the published Config."""
+    if active_pin.get() is not None:
+        yield
+        return
+    with request_config_scope():
         yield
 
 

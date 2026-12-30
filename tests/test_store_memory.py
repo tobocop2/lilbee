@@ -9,6 +9,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
+from lilbee.core.client_text import client_words
 from lilbee.core.config import MEMORIES_TABLE, cfg
 from lilbee.data.store import (
     LOCAL_OWNER,
@@ -23,6 +24,7 @@ from lilbee.data.store import (
     lance_helpers,
 )
 from lilbee.runtime.lock import LibraryUnlockableError
+from tests._silent_embedder import SilentEmbedder
 
 LOCAL_PREDICATE = f"owner = '{LOCAL_OWNER}'"
 
@@ -67,6 +69,10 @@ def _unit_vector(dim: int, axis: int) -> list[float]:
     vec = [0.0] * dim
     vec[axis] = 1.0
     return vec
+
+
+def _vectors_by_text(store: Store) -> dict[str, list[float]]:
+    return {m.text: m.vector for m in store.get_memories(owner_predicate=LOCAL_PREDICATE)}
 
 
 def _unit_array(dim: int, axis: int) -> npt.NDArray[np.float32]:
@@ -456,21 +462,129 @@ class TestRebuildEmbeddings:
         assert got.vector[3] == 1.0
         assert isinstance(got.vector, list)  # the row serializes as JSON, never as an ndarray
 
-    def test_snapshot_and_embed_run_under_write_lock(self, store):
-        # The read+embed must hold the lock, or a concurrent add_memory
-        # committing in the embed window is erased by the unconditional drop_table.
-        from lilbee.runtime.lock import _write_mutex
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_an_exit_does_not_wait_for_an_embedder_that_never_answers(self, store, rewrite):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        before = _vectors_by_text(store)
+        silent = SilentEmbedder()
 
-        store.add_memory(_memory(store, text="x", axis=0))
+        assert silent.exit_ends_during(lambda: getattr(store, rewrite)(silent))
+        assert _vectors_by_text(store) == before
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_memory_that_changes_while_the_embedder_runs_keeps_its_change(self, store, rewrite):
+        """Another writer adds one memory, shares one and deletes one during the first call."""
+        for axis, text in enumerate(["same", "shared", "deleted"]):
+            store.add_memory(_memory(store, text=text, axis=axis, memory_id=text))
         dim = store._config.embedding_dim
-        locked_during: list[bool] = []
+        asked: list[list[str]] = []
 
         def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
-            locked_during.append(_write_mutex.locked())
-            return [_unit_array(dim, 3) for _ in texts]
+            if not asked:
+                store.add_memory(_memory(store, text="added", axis=4))
+                assert store.update_memory("shared", shared=True, owner=LOCAL_OWNER)
+                assert store.delete_memory("deleted", owner=LOCAL_OWNER)
+            asked.append(sorted(texts))
+            return [_unit_array(dim, 7) for _ in texts]
 
-        store.rebuild_memory_embeddings(embed)
-        assert locked_during == [True]  # embed ran while the write lock was held
+        getattr(store, rewrite)(embed)
+
+        assert asked == [["deleted", "same", "shared"], ["added"]]
+        after = store.get_memories(owner_predicate=LOCAL_PREDICATE)
+        assert {m.text: m.shared for m in after} == {"same": False, "shared": True, "added": False}
+        assert all(m.vector == _unit_vector(dim, 7) for m in after)
+
+
+class TestRebuildEnds:
+    """A rebuild of the memories asks the embedder at most three times."""
+
+    @pytest.fixture()
+    def writer(self, store):
+        """An embedder during whose every call another program adds a memory."""
+        store.add_memory(_memory(store, text="first", axis=0, memory_id="first"))
+        other = Store(store._config.model_copy())
+        dim = store._config.embedding_dim
+        asked: list[list[str]] = []
+
+        def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
+            asked.append(texts)
+            name = f"added{len(asked)}"
+            other.add_memory(_memory(other, text=name, axis=len(asked), memory_id=name))
+            return [_unit_array(dim, 7) for _ in texts]
+
+        embed.asked = asked
+        return embed
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_library_of_the_same_model_keeps_the_vector_of_the_last_memory(
+        self, store, writer, rewrite
+    ):
+        getattr(store, rewrite)(writer)
+
+        assert writer.asked == [["first"], ["added1"], ["added2"]]
+        dim = store._config.embedding_dim
+        new = _unit_vector(dim, 7)
+        assert _vectors_by_text(store) == {
+            "first": new,
+            "added1": new,
+            "added2": new,
+            "added3": _unit_vector(dim, 3),
+        }
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_library_of_another_model_is_left_as_it_is(self, store, writer, rewrite):
+        old = store._config.embedding_model
+        store.add_chunks(_chunk_records(store))
+        store._config.embedding_model = "acme/other-GGUF/other.gguf"
+
+        with pytest.raises(LibraryUnlockableError, match="kept adding memories") as info:
+            getattr(store, rewrite)(writer)
+        assert client_words(info.value) == str(info.value)
+
+        assert len(writer.asked) == 3
+        dim = store._config.embedding_dim
+        assert _vectors_by_text(store) == {
+            name: _unit_vector(dim, axis)
+            for axis, name in enumerate(["first", "added1", "added2", "added3"])
+        }
+        assert store.has_chunks()
+        assert store.get_meta()["embedding_model"] == old
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_model_change_during_the_rebuild_changes_nothing(self, store, rewrite):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        store.add_chunks(_chunk_records(store))
+        dim = store._config.embedding_dim
+
+        def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
+            store._config.embedding_model = "acme/other-GGUF/other.gguf"
+            return [_unit_array(dim, 7) for _ in texts]
+
+        with pytest.raises(LibraryUnlockableError, match="embedding model changed") as info:
+            getattr(store, rewrite)(embed)
+        assert client_words(info.value) == str(info.value)
+
+        assert _vectors_by_text(store) == {"kept": _unit_vector(dim, 0)}
+        assert store.has_chunks()
+
+    def test_a_writer_with_the_old_setting_is_refused_after_a_rebuild_to_another_model(self, store):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        other = Store(store._config.model_copy())
+        store._config.embedding_model = "acme/other-GGUF/other.gguf"
+        dim = store._config.embedding_dim
+
+        store.drop_all(lambda texts: [_unit_array(dim, 7) for _ in texts])
+
+        with pytest.raises(EmbeddingModelMismatchError):
+            other.add_memory(_memory(other, text="late", axis=1))
+        assert _vectors_by_text(store) == {"kept": _unit_vector(dim, 7)}
+
+    def test_a_rebuild_with_no_memory_leaves_no_row(self, store):
+        store.add_chunks(_chunk_records(store))
+
+        store.drop_all(lambda texts: [])
+
+        assert store.get_meta() is None
 
 
 _ADD_FROM_OTHER_PROCESS = """
@@ -622,26 +736,23 @@ class TestRebuildPrunesVersions:
             text=True,
             encoding="utf-8",
         )
-        blocked_during: list[bool] = []
+        ended: list[tuple[int, str]] = []
 
         def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
-            assert other.stdout is not None
-            assert other.stdout.readline().strip() == "ready"
-            time.sleep(1.0)
-            # The other process asked for the write lock; it must still be waiting for it.
-            blocked_during.append(other.poll() is None)
+            if not ended:
+                _, stderr = other.communicate(timeout=120)
+                ended.append((other.returncode, stderr))
             return [_unit_array(dim, 3) for _ in texts]
 
         try:
-            stocked.rebuild_memory_embeddings(embed)
-            _, stderr = other.communicate(timeout=120)
+            count = stocked.rebuild_memory_embeddings(embed)
         finally:
             other.kill()
-        assert blocked_during == [True]
-        assert other.returncode == 0, stderr
-        texts = {m.text for m in stocked.get_memories(owner_predicate=LOCAL_PREDICATE)}
-        assert "from another process" in texts
-        assert len(texts) == 41
+        assert ended[0][0] == 0, ended[0][1]
+        assert count == 41
+        vectors = _vectors_by_text(stocked)
+        assert len(vectors) == 41
+        assert vectors["from another process"] == _unit_vector(dim, 3)
 
 
 _NOW = 1_800_000_000.0  # a fixed epoch for the prune clock
@@ -768,8 +879,9 @@ class TestRebuildKeepsMemories:
 
     def test_wrong_count_keeps_old_vectors(self, store, kept):
         dim = store._config.embedding_dim
-        with pytest.raises(LibraryUnlockableError, match="1 vectors for 3 memories"):
+        with pytest.raises(LibraryUnlockableError, match="1 vectors for 3 memories") as info:
             store.rebuild_memory_embeddings(lambda texts: [_unit_array(dim, 1)])
+        assert client_words(info.value) == str(info.value)
         assert _vectors_by_text(store) == kept
 
     def test_unreadable_memory_table_is_a_refusal(self, store, kept, monkeypatch):

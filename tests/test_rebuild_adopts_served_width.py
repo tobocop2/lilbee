@@ -13,6 +13,7 @@ from lilbee.core.config import META_TABLE, cfg
 from lilbee.data.ingest import sync
 from lilbee.data.store import Store
 from lilbee.data.store.schema import _meta_schema
+from lilbee.data.store.types import MemoryKind, MemoryRow
 from lilbee.retrieval.embedder import Embedder
 from tests.conftest import make_mock_services
 
@@ -67,6 +68,20 @@ def _use(store: Store, engine: _Engine) -> None:
             pool_runtime=MagicMock(),
             pool_health_ticker=MagicMock(),
         )
+    )
+
+
+def _memory_of_the_old_model() -> MemoryRow:
+    return MemoryRow(
+        id="m",
+        owner="local",
+        shared=False,
+        kind=MemoryKind.FACT,
+        source="manual",
+        text="a memory",
+        vector=[0.1] * OLD_WIDTH,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
     )
 
 
@@ -170,9 +185,11 @@ async def test_a_same_name_rebuild_drops_the_store_and_writes_it_at_the_wider_wi
 
 async def test_a_rebuild_stopped_at_the_memory_step_puts_the_width_back(monkeypatch):
     store, _ = await _index_then_swap_to_a_wider_model()
+    monkeypatch.setattr(cfg, "embedding_model", OLD_MODEL)
+    store.add_memory(_memory_of_the_old_model())
+    cfg.embedding_model = NEW_MODEL
     embedder = get_services().embedder
     monkeypatch.setattr(embedder, "embed_batch", MagicMock(side_effect=RuntimeError("down")))
-    monkeypatch.setattr(store, "_reembedded_memories", lambda embed: embed(["a memory"]))
 
     with pytest.raises(RuntimeError, match="Rebuild stopped and the index is unchanged"):
         await sync(force_rebuild=True, quiet=True)

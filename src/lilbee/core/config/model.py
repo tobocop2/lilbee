@@ -2124,10 +2124,10 @@ def _build_cfg() -> tuple[Config, tuple[str, ...]]:
 class ConfigPin:
     """The Config one scope reads: a library call's own, or the one a request started with.
 
-    A request pin *follows_writes*: a write the request makes moves the pin to the
-    Config that write published, so the request reads its own write. The pin is a
-    mutable cell, so a thread the request starts (it copies the context) moves the
-    request's pin too.
+    A request pin *follows_writes*: it takes each field the request writes, and no
+    other, so the request reads its own write and keeps every other setting it
+    started with. The pin is a mutable cell, so a thread the request starts (it
+    copies the context) writes to the request's pin too.
     """
 
     __slots__ = ("config", "follows_writes")
@@ -2214,12 +2214,14 @@ def commit_config(change: Callable[[Config], _T]) -> _T:
     a field another thread wrote meanwhile keeps its new value, and a field the
     validator re-derived to an equal value keeps its object. A field assigned for the
     first time counts as set on the published Config even when its value did not move.
-    A request pin moves to the new Config, or to the published one when the write changed
-    nothing, so the request reads its own write either way. ``model_copy`` is shallow, so *change*
-    must assign a field and never mutate a mutable value in place.
+    A request pin takes each field *change* assigned or moved, with the value of the copy,
+    also when the published Config held that value already. ``model_copy`` is shallow, so
+    *change* must assign a field and never mutate a mutable value in place. The copy counts
+    no field as set while *change* runs, so *change* must not read which fields are set.
     """
     source = published_config()
     draft = source.model_copy()
+    draft.__pydantic_fields_set__.clear()
     result = change(draft)
     before = source.__dict__
     moved = {
@@ -2227,39 +2229,43 @@ def commit_config(change: Callable[[Config], _T]) -> _T:
         for key, value in draft.__dict__.items()
         if value is not before[key] and value != before[key]
     }
+    written = {key: draft.__dict__[key] for key in draft.model_fields_set | moved.keys()}
     assigned = draft.model_fields_set - source.model_fields_set
-    if not moved and not assigned:
-        _move_pin(published_config())
-        return result
-    with _publish_lock:
-        published = published_config().model_copy()
-        published.__dict__.update(moved)
-        published.__pydantic_fields_set__.update(moved, assigned)
-        object.__setattr__(_live, "_live_published", published)
-    _move_pin(published)
+    if moved or assigned:
+        with _publish_lock:
+            published = published_config().model_copy()
+            published.__dict__.update(moved)
+            published.__pydantic_fields_set__.update(moved, assigned)
+            object.__setattr__(_live, "_live_published", published)
+    if written:
+        _write_to_pin(lambda own: _take_written(own, written))
     return result
 
 
 def forget_set_fields(names: Set[str]) -> None:
-    """Publish a Config that does not count any of *names* as set."""
+    """Stop counting each of *names* as set, on the published Config and on a request pin."""
     with _publish_lock:
-        if published_config().model_fields_set.isdisjoint(names):
-            return
-        published = published_config().model_copy()
-        published.__pydantic_fields_set__.difference_update(names)
-        object.__setattr__(_live, "_live_published", published)
-    _move_pin(published)
+        if not published_config().model_fields_set.isdisjoint(names):
+            published = published_config().model_copy()
+            published.__pydantic_fields_set__.difference_update(names)
+            object.__setattr__(_live, "_live_published", published)
+    _write_to_pin(lambda own: own.__pydantic_fields_set__.difference_update(names))
 
 
-def follow_published_config() -> None:
-    """Move a request's pin to the Config published last: the request reads the newest."""
-    _move_pin(published_config())
+def _take_written(own: Config, written: Mapping[str, Any]) -> None:
+    own.__dict__.update(written)
+    own.__pydantic_fields_set__.update(written)
 
 
-def _move_pin(config: Config) -> None:
+def _write_to_pin(write: Callable[[Config], None]) -> None:
+    """Run *write* on a copy of the Config a request pin holds, and pin the copy."""
     pin = active_pin.get()
-    if pin is not None and pin.follows_writes:
-        pin.config = config
+    if pin is None or not pin.follows_writes:
+        return
+    with _publish_lock:
+        own = pin.config.model_copy()
+        write(own)
+        pin.config = own
 
 
 # Once, at import on the main thread: a later warning stays in this process, because

@@ -565,12 +565,12 @@ def _take_through_the_process_follower() -> None:
 
     The engine runs this before it retries a call. It looks the follower up at each
     take, so a follower that replaced another after the services were built is the
-    one that takes. The take also moves the caller's request pin to the published
-    Config, so a retry inside a request plans on the newest settings.
+    one that takes. The take publishes the new settings, which the fleet plans on, and
+    leaves the pin of the caller, so the work that retries keeps its own settings.
     """
     follower = _state.follower
     if follower is not None:
-        follower.refresh_now()
+        follower.take_now()
 
 
 def _held_writes_of_the_process_follower() -> dict[str, object]:

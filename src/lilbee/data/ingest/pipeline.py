@@ -38,6 +38,7 @@ from lilbee.app.services import get_services
 from lilbee.core import settings
 from lilbee.core.client_text import for_client, full_text, rewritten
 from lilbee.core.config import Config, active_config
+from lilbee.core.config.context import one_config_scope
 from lilbee.core.vectors import Vector
 from lilbee.core.web_names import is_web_source
 from lilbee.data.extract.chunk import (
@@ -1903,23 +1904,25 @@ async def sync(
     slice of the corpus to the index and leaves the corpus-wide passes to the parent.
     *started_by* names what started this sync, for the message a sync that waits for
     it shows; ``_marks_sync_running`` reads it.
+    The sync keeps the settings it starts with, except the ones it writes itself.
     """
     from lilbee.app.settings import reindex_values
 
-    token = _SYNC_CHUNK_SETTINGS.set(reindex_values(active_config()))
-    try:
-        return await _sync(
-            force_rebuild,
-            quiet,
-            on_progress=on_progress,
-            cancel=cancel,
-            retry_skipped=retry_skipped,
-            prune_ignored=prune_ignored,
-            shard=shard,
-            started_by=started_by,
-        )
-    finally:
-        _SYNC_CHUNK_SETTINGS.reset(token)
+    with one_config_scope():
+        token = _SYNC_CHUNK_SETTINGS.set(reindex_values(active_config()))
+        try:
+            return await _sync(
+                force_rebuild,
+                quiet,
+                on_progress=on_progress,
+                cancel=cancel,
+                retry_skipped=retry_skipped,
+                prune_ignored=prune_ignored,
+                shard=shard,
+                started_by=started_by,
+            )
+        finally:
+            _SYNC_CHUNK_SETTINGS.reset(token)
 
 
 async def _sync(
