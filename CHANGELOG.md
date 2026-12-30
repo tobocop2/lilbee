@@ -26,6 +26,8 @@ A request that waits for a model to load now ends when you stop lilbee or close 
 
 A setting that changes while a Settings tab is still opening no longer closes lilbee. Before, if a setting changed in that moment, lilbee could stop with an error, or a row could keep the old value.
 
+A chat request that you cancel while lilbee connects to the engine now always stops. Before, the cancel could get lost in that moment, and the request went on until the engine answered.
+
 The context chip under the chat no longer keeps an old number when a slower, earlier count finishes after a newer one.
 
 In the model catalog, lilbee no longer moves the focus from the tab strip back to the cards when you reach the strip right after you open a tab.

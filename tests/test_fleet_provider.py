@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import dataclasses
@@ -14,7 +15,7 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Coroutine, Generator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11869,6 +11870,49 @@ class TestAStartReadsTheFreeMemory:
         p._reload_pass()
         assert swap.started == []
         assert p.low_memory() == {}
+
+
+def _chat_request(client: LlamaServerClient, deadline_s: float | None) -> Coroutine[Any, Any, Any]:
+    says = [{"role": "user", "content": "hi"}]
+    return client._chat_until_stopped(says, None, deadline_s, None, None)
+
+
+# More loop turns than a request takes to connect and send its body.
+_CANCEL_TURNS = 30
+# Only a lost cancel waits this long.
+_LOST_CANCEL_S = 30.0
+
+
+@pytest.mark.parametrize(
+    ("role", "request_of"),
+    [
+        pytest.param(WorkerRole.CHAT, lambda c: _chat_request(c, None), id="chat"),
+        pytest.param(WorkerRole.CHAT, lambda c: _chat_request(c, 60.0), id="chat-with-a-deadline"),
+        pytest.param(
+            WorkerRole.EMBED,
+            lambda c: c._post_until_closed("/v1/embeddings", {"model": "m", "input": ["hi"]}),
+            id="post",
+        ),
+    ],
+)
+def test_a_cancel_in_any_loop_turn_ends_an_engine_request(
+    role: WorkerRole, request_of: Callable[[LlamaServerClient], Coroutine[Any, Any, Any]]
+) -> None:
+    """The engine takes the connection and never answers, so only the cancel ends the request."""
+
+    async def ends_after(turns: int, url: str) -> bool:
+        client = LlamaServerClient(url, "m", profile=LLAMA.request_profile(role))
+        request = asyncio.ensure_future(request_of(client))
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        request.cancel()
+        await asyncio.wait({request}, timeout=_LOST_CANCEL_S)
+        return request.cancelled()
+
+    with socket.create_server(("127.0.0.1", 0), backlog=_CANCEL_TURNS) as listener:
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        for turns in range(_CANCEL_TURNS):
+            assert asyncio.run(ends_after(turns, url)), f"the cancel after {turns} turns was lost"
 
 
 def test_a_chat_load_failure_with_no_text_says_that_the_load_did_not_finish() -> None:

@@ -103,6 +103,8 @@ def test_typer_floor_is_the_first_release_that_installs_and_runs_with_lilbee() -
         ("jinja2", "2.11.3", "3.0.0"),
         # 5.9.8 has no Process.net_connections().
         ("psutil", "5.9.8", "6.0.0"),
+        # 4.15.0 loses a cancel in the turn a connection opens (agronholm/anyio#1214).
+        ("anyio", "4.15.0", "4.16.0"),
     ],
 )
 def test_the_floor_is_the_first_release_the_minimum_versions_job_passes_on(
