@@ -16,7 +16,7 @@ import pytest
 
 from lilbee.catalog import header_standin
 from lilbee.catalog.header_probe import UnsoundHeaderError
-from lilbee.catalog.header_standin import fetch_header, sparse_standin
+from lilbee.catalog.header_standin import ByteBudget, fetch_header, sparse_standin
 
 _SIZE = 3 * 1024**3
 _URL = "https://example.test/model.gguf"
@@ -126,8 +126,19 @@ def test_fetch_stops_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_fetch_gives_none_for_a_refused_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    _serve(monkeypatch, b"", status=401)
+    _serve(monkeypatch, b"<html>The model is private, sign in.</html>", status=401)
     assert fetch_header(_URL, _SIZE) is None
+
+
+def test_the_bytes_of_a_header_count_against_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _gguf()
+    seen = _serve(monkeypatch, body)
+    budget = ByteBudget(len(body))
+
+    assert fetch_header(_URL, _SIZE, budget=budget) == body
+    assert budget.remaining == 0
+    assert fetch_header(_URL, _SIZE, budget=budget) is None
+    assert len(seen) == 1
 
 
 def test_fetch_gives_none_with_no_network(monkeypatch: pytest.MonkeyPatch) -> None:

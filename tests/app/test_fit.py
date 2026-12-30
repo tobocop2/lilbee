@@ -36,7 +36,7 @@ def test_the_judge_keeps_its_answers_in_the_data_folder_and_asks_the_configured_
     ("names", "picked"),
     [
         (["model-Q4_K_M.gguf"], None),
-        (["model.gguf", "mmproj-Q8_0.gguf", "mmproj-F16.gguf"], "mmproj-F16.gguf"),
+        (["model.gguf", "mmproj-a-Q8_0.gguf", "mmproj-b-F16.gguf"], "mmproj-b-F16.gguf"),
         (["mmproj-b.gguf", "mmproj-a.gguf"], "mmproj-a.gguf"),
     ],
 )

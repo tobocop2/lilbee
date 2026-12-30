@@ -6,6 +6,7 @@ from textual.app import App, ComposeResult
 from textual.widgets import Static
 
 from lilbee.catalog.types import ModelTask
+from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.catalog_utils import (
     FrontierCatalogRow,
     KeyStatus,
@@ -124,6 +125,13 @@ async def test_update_for_row_renders_fit_chip_text() -> None:
         await pilot.pause()
         rendered = str(drawer.query_one("#catalog-detail-fit", Static).render())
         assert rendered.strip() == "fits"
+
+        unchecked = _local_row("Llama")
+        unchecked.unchecked = True
+        drawer.update_for_row(unchecked)
+        await pilot.pause()
+        rendered = str(drawer.query_one("#catalog-detail-fit", Static).render())
+        assert rendered.strip() == msg.CATALOG_NOT_CHECKED
 
 
 def test_the_sizes_block_gives_no_fit_for_a_size_that_was_not_judged() -> None:

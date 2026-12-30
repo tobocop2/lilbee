@@ -6,7 +6,7 @@ import pytest
 
 from lilbee.app.services import get_services
 from lilbee.catalog.models import CatalogModel, HfPage
-from lilbee.catalog.types import CatalogSize, ModelCompat, ModelTask
+from lilbee.catalog.types import CatalogSize, LoadAnswer, ModelCompat, ModelTask
 
 pytestmark = pytest.mark.live_picks  # these drive the real resolution path
 
@@ -123,6 +123,27 @@ class TestChatTierSpread:
 
         _stub_fetch(monkeypatch, {"chat": [_model("a/No-Meta-GGUF", "chat", 0)]})
         assert picks_for(ModelTask.CHAT, hf_client=get_services().hf_client) == ()
+
+
+class TestEngineAnswers:
+    def test_a_pick_without_an_answer_goes_behind_the_others_until_a_reset(
+        self, monkeypatch
+    ) -> None:
+        from lilbee.catalog.picks import picks_for, record_load_answer, reset_picks
+
+        _stub_fetch(monkeypatch, {"chat": _CHAT_CANDIDATES})
+
+        def small() -> list[str]:
+            picks = picks_for(ModelTask.CHAT, hf_client=get_services().hf_client)
+            return [m.hf_repo for m in picks][:2]
+
+        assert small() == ["a/Small-1B-GGUF", "a/Small-2B-GGUF"]
+        record_load_answer("a/Small-1B-GGUF", LoadAnswer.NO_ANSWER)
+        assert small() == ["a/Small-2B-GGUF", "a/Small-1B-GGUF"]
+        record_load_answer("a/Small-1B-GGUF", LoadAnswer.REFUSED)
+        assert small() == ["a/Small-2B-GGUF", "a/Small-3B-GGUF"]
+        reset_picks()
+        assert small() == ["a/Small-1B-GGUF", "a/Small-2B-GGUF"]
 
 
 class TestRoleVerification:

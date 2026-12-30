@@ -18,6 +18,7 @@ from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.types import LoadAnswer, ModelFormat, ModelTask
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub import fit_judge, kept_answers
 from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, FitJudge
 from lilbee.providers.base import ProviderError
@@ -181,7 +182,9 @@ def test_a_kept_answer_fetches_no_header_again(world: _World, tmp_path: Path) ->
     assert world.fetched == [_FILE]
 
 
-@pytest.mark.parametrize("change", ["revision", "memory", "setting", "engine", "choice", "lilbee"])
+@pytest.mark.parametrize(
+    "change", ["revision", "memory", "setting", "engine", "choice", "preferred", "lilbee"]
+)
 def test_a_changed_input_judges_again(
     world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -194,6 +197,8 @@ def test_a_changed_input_judges_again(
         monkeypatch.setattr(fit_judge, "engine_build_identity", lambda: "build-2")
     elif change == "choice":
         monkeypatch.setattr(cfg, "engine_choices", '{"org/other": "ik_llama"}')
+    elif change == "preferred":
+        monkeypatch.setattr(cfg, "preferred_engine", EngineSetting.IK_LLAMA)
     elif change == "lilbee":
         monkeypatch.setattr(fit_judge, "version", lambda _name: "99.0")
     else:
@@ -333,6 +338,25 @@ def test_no_stand_in_is_no_answer(
     assert _judge(tmp_path).check(_model()) == NO_ANSWER
 
 
+def test_a_look_asks_for_no_engine_where_none_is_installed(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The choice of an engine can start its download, so it is not reached."""
+    _break(world, monkeypatch, "engine")
+    asked: list[str] = []
+
+    assert _judge(tmp_path, engine_of=asked.append).check(_model()) == NO_ANSWER
+    assert asked == []
+
+
+def test_a_second_model_keeps_the_answer_of_the_first(world: _World, tmp_path: Path) -> None:
+    other = _model(hf_repo="org/other-GGUF")
+    for model in (_model(), other, _model()):
+        assert _judge(tmp_path).check(model) is not None
+
+    assert len(world.fetched) == 2
+
+
 def test_a_spent_budget_leaves_the_model_without_an_answer(world: _World, tmp_path: Path) -> None:
     world.headers[_FILE] = None
 
@@ -367,6 +391,24 @@ def test_a_vision_model_whose_projector_cannot_be_read_is_not_judged(
 ) -> None:
     world.files = {_FILE: 2 * _GIB, _PROJECTOR: _GIB}
     world.headers[_PROJECTOR] = None
+
+    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER
+    assert not world.judged
+
+
+def test_a_vision_model_without_a_projector_stand_in_is_not_judged(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without its projector the plan would charge too little."""
+    world.files = {_FILE: 2 * _GIB, _PROJECTOR: _GIB}
+
+    @contextmanager
+    def _model_only(
+        header: bytes, size: int, folder: Path, *, suffix: str = ""
+    ) -> Iterator[Path | None]:
+        yield None if suffix else folder / "model"
+
+    monkeypatch.setattr(fit_judge, "sparse_standin", _model_only)
 
     assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER
     assert not world.judged

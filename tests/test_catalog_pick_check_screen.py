@@ -13,11 +13,12 @@ from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
 from textual.errors import NoWidget
 from textual.pilot import Pilot
-from textual.widgets import TabbedContent
+from textual.widgets import Static, TabbedContent
 
 from conftest import make_test_catalog_model
 from lilbee.app.services import get_services
 from lilbee.catalog import picks as picks_mod
+from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.models import CatalogModel, CatalogResult, HfPage, ModelFamily, ModelVariant
 from lilbee.catalog.query import pipeline_to_task
 from lilbee.catalog.types import LoadAnswer, ModelCompat, ModelTask
@@ -27,6 +28,7 @@ from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_fit import key_of
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.widgets import catalog_card_shared, model_list
+from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
@@ -51,11 +53,16 @@ class _Judge:
     late: set[str] = field(default_factory=set)
     release: threading.Event = field(default_factory=threading.Event)
     asked: list[str] = field(default_factory=list)
+    unlimited: list[str] = field(default_factory=list)
     threads: set[int] = field(default_factory=set)
     facts: str = "now"
 
-    def check(self, _judge: object, model: CatalogModel, **_kwargs: object) -> FileAnswer:
+    def check(
+        self, _judge: object, model: CatalogModel, budget: ByteBudget | None = None
+    ) -> FileAnswer:
         self.asked.append(model.hf_repo)
+        if budget is None:
+            self.unlimited.append(model.hf_repo)
         self.threads.add(threading.get_ident())
         if model.hf_repo in self.late:
             self.release.wait(timeout=30)
@@ -196,6 +203,47 @@ async def test_a_refused_first_row_is_behind_the_others_at_the_next_opening(
         assert await wait_until(pilot, lambda: _names(screen) == "b c d a")
 
 
+async def test_a_row_the_cursor_held_goes_back_at_the_next_opening(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    """Nothing was judged in between, so only the opening itself paints the new order."""
+    judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
+    families.append(_family("e", 100, ModelTask.EMBEDDING))
+    async with _catalog("embed") as (pilot, screen):
+        await _judged(pilot, screen)
+        await _open(pilot, screen, "chat")
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        grid.highlighted = 1
+        judge.release.set()
+        await _judged(pilot, screen)
+        assert _names(screen) == "a b c d"
+
+        await _open(pilot, screen, "embed")
+        await _open(pilot, screen, "chat")
+
+        assert _names(screen) == "a c d b"
+
+
+async def test_discover_keeps_a_refused_row_under_the_cursor(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog("discover") as (pilot, screen):
+        grid = screen.query_one("#discover-grid-for-you", ModelGrid)
+        grid.focus()
+        grid.highlighted = 0
+        judge.release.set()
+        await _judged(pilot, screen)
+        assert _picks_of_discover(screen) == ["a"]
+
+        screen.set_focus(None)
+        await pilot.pause()
+        screen._start_fit_check()
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["b"])
+
+
 async def test_a_late_answer_does_not_move_the_row_under_the_cursor(
     judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -295,6 +343,74 @@ async def test_the_highlighted_row_is_judged_past_the_header_limit_and_once(
         await _judged(pilot, screen)
 
         assert judge.asked.count("org/e") == 1
+
+
+async def test_the_first_look_at_a_tab_keeps_to_the_header_limit_under_the_cursor(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.late = {"org/a"}
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        grid.highlighted = 1
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert set(judge.asked) == {"org/a", "org/b", "org/c", "org/d"}
+        assert judge.unlimited == []
+
+
+async def test_a_row_without_an_answer_is_asked_once_more_and_no_more(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {"org/c": NO_ANSWER}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        for name in ("c", "a", "c", "a", "c"):
+            grid.highlighted = _names(screen).split().index(name)
+            await pilot.pause()
+            await _judged(pilot, screen)
+
+        assert judge.asked.count("org/c") == 2
+
+
+async def test_a_tab_opened_past_the_header_limit_comes_to_rest_unjudged(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    """Only the row that gets the cursor is judged there."""
+    families += [_family(name, size, ModelTask.EMBEDDING) for name, size in (("e", 1), ("f", 2))]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._fit.budget.remaining = 0
+        await _open(pilot, screen, "embed")
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: _fits(screen) == {"e": FitLevel.FITS, "f": None})
+        assert judge.unlimited == ["org/e"]
+        assert "org/f" not in judge.asked
+
+
+async def test_the_drawer_takes_a_late_answer(judge: _Judge, families: list[ModelFamily]) -> None:
+    judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        grid.highlighted = 1
+
+        def drawer() -> str:
+            fit = screen.query_one(CatalogDetailDrawer).query_one("#catalog-detail-fit", Static)
+            return str(fit.render())
+
+        assert await wait_until(pilot, lambda: drawer() == msg.CATALOG_NOT_CHECKED)
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: "No room." in drawer())
 
 
 async def test_the_list_judges_the_row_under_its_cursor(

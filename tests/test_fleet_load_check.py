@@ -81,5 +81,23 @@ def test_a_silent_engine_is_ended_at_the_time_limit(tmp_path: Path, engine) -> N
     assert started[0].poll() is not None
 
 
+def test_one_check_runs_at_a_time_and_sees_no_graphics_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alone: list[bool] = []
+    cards: list[tuple[str, str]] = []
+
+    def spawn(argv: list[str], *, env: dict[str, str], **_kwargs: object) -> subprocess.Popen:
+        alone.append(load_check._ONE_AT_A_TIME.locked())
+        cards.append((env["CUDA_VISIBLE_DEVICES"], env["GGML_VK_VISIBLE_DEVICES"]))
+        raise OSError("not started")
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(load_check, "spawn_bound_child", spawn)
+    _check(tmp_path)
+
+    assert (alone, cards) == ([True], [("", "")])
+
+
 def test_a_missing_engine_gives_no_answer(tmp_path: Path) -> None:
     assert _check(tmp_path) == LoadVerdict(LoadAnswer.NO_ANSWER)

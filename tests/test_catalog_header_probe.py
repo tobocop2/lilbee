@@ -347,6 +347,10 @@ class TestLayerCount:
 
         assert (header.architecture, header.tensor_count, answers) == ("qwen35", 19, [])
 
+    def test_the_first_layer_count_of_an_architecture_wins(self) -> None:
+        blob = _hdr([_arch(b"qwen3"), _layers(b"qwen3", 41), _layers(b"qwen3", 7)])
+        assert header_probe._parse_header(blob).block_count == 41
+
     def test_header_without_a_layer_count_reads_none(self) -> None:
         header = header_probe._parse_header(_hdr([_arch(b"qwen3")]))
         assert header.block_count == 0
