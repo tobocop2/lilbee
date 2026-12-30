@@ -103,7 +103,7 @@ class FitBoard:
 
     A worker records the answers. The screen stamps its rows with them, and asks for the order of
     each section when it paints. An answer changes the order of a section once in each opening of
-    its tab, and never moves a row that the cursor or the pointer is on.
+    its tab. No paint moves a row that the cursor or the pointer is on.
     """
 
     def __init__(self) -> None:
@@ -122,14 +122,17 @@ class FitBoard:
         self._places: dict[Section, dict[RowKey, int]] = {}
         self._settled: set[Section] = set()
         self._late: set[Section] = set()
+        # What the next paint that moves no held row takes: sections to order, rows to leave out.
+        self._due: set[Section] = set()
+        self._next_hidden: frozenset[RowKey] | None = None
 
     def renew(self, kept: KeptFits) -> bool:
         """Take the kept answers of now; True when the memory, engine or settings changed since."""
         changed = self._kept is not None and self._kept.facts != kept.facts
         self._kept = kept
         if changed:
-            self._hidden = frozenset()
-            for held in (self._answers, self._places, self._settled, self._late):
+            self._due, self._next_hidden = set(self._places), frozenset()
+            for held in (self._answers, self._settled, self._late):
                 held.clear()
             for asked in (self.shown, self.chosen, self.finished):
                 asked.clear()
@@ -171,11 +174,11 @@ class FitBoard:
         return False
 
     def open_tab(self, tab: str, rows: Sequence[LocalCatalogRow]) -> bool:
-        """Start an opening of *tab*; True when a section of it takes a new order.
+        """Start an opening of *tab*; True when a section of it is due for a new order.
 
         *rows* are the rows of every tab: an answer can land while another tab is open.
         """
-        self._hidden |= refused_keys(rows)
+        self._next_hidden = refused_keys(rows)
         self._settled = {s for s in self._settled if s[0] != tab}
         ranks = {key_of(r): self._rank(r) for r in rows}
         late = {s for s in self._late if s[0] == tab}
@@ -183,8 +186,7 @@ class FitBoard:
             marks = [ranks.get(key, _RUNS) for key in sorted(places, key=places.__getitem__)]
             if section[0] == tab and marks != sorted(marks):
                 late.add(section)
-        for section in late:
-            self._places.pop(section, None)
+        self._due |= late
         self._late -= late
         return bool(late)
 
@@ -214,6 +216,9 @@ class FitBoard:
         *held* names the rows under the cursor and the pointer.
         """
         places = self._places.get(section, {})
+        if section in self._due and not any(key in held for key in places):
+            self._due.discard(section)
+            places = {}
         known = sorted((r for r in rows if key_of(r) in places), key=lambda r: places[key_of(r)])
         order = known + sorted((r for r in rows if key_of(r) not in places), key=self._rank)
         if self._quiet and section not in self._settled:
@@ -222,8 +227,10 @@ class FitBoard:
                 self._settled.add(section)
                 order = settled
         self._places[section] = {key_of(r): place for place, r in enumerate(order)}
+        if order == sorted(rows, key=self._rank):
+            self._due.discard(section)
         self._late.discard(section)
-        if order != sorted(order, key=self._rank):
+        if section in self._due or order != sorted(order, key=self._rank):
             self._late.add(section)
         return order
 
@@ -241,17 +248,21 @@ class FitBoard:
         rails without the rows that it gets.
         """
         shown = {name: refused & {key_of(r) for r in rows} for name, rows in painted.items()}
-        self._hidden |= refused - frozenset().union(*shown.values())
-        late = {(tab, name) for name, keys in shown.items() if keys - self._hidden}
+        unseen = refused - frozenset().union(*shown.values())
+        self._hidden |= unseen
+        hidden = self._hidden if self._next_hidden is None else self._next_hidden | unseen
+        late = {(tab, name) for name, keys in shown.items() if keys - hidden}
         free = late - self._settled if self._quiet else set()
-        wanted_hidden = self._hidden.union(*(shown[name] for _, name in free))
+        wanted_hidden = hidden.union(*(shown[name] for _, name in free))
         wanted = rows_without(wanted_hidden)
         self._late = {s for s in self._late if s[0] != tab}
         if _keeps_places(painted, wanted, held):
-            self._hidden = wanted_hidden
+            self._hidden, self._next_hidden = wanted_hidden, None
             self._settled |= free
             late -= free
         else:
+            if self._next_hidden is not None:
+                late = {(tab, name) for name in shown}
             wanted = rows_without(self._hidden)
         self._late |= late
         return wanted

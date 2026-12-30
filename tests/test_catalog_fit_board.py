@@ -239,6 +239,68 @@ def test_a_section_waits_for_the_end_of_the_run_then_moves_once() -> None:
     assert board.open_tab("chat", rows) is False
 
 
+def test_an_opening_keeps_the_section_of_a_held_row_until_the_end_of_the_run() -> None:
+    board, installed = FitBoard(), ("chat", "Installed")
+    rows, others = [_row(n) for n in "abcd"], [_row("x"), _row("y")]
+    on_c = {("org/c", "chat")}
+    board.start()
+    board.arrange(_CHAT, rows, on_c)
+    board.arrange(installed, others, on_c)
+    rows[0].fit = others[0].fit = _REFUSED
+
+    assert board.open_tab("chat", rows + others) is True
+    assert _names(board.arrange(_CHAT, rows, on_c)) == "a b c d"
+    assert _names(board.arrange(installed, others, on_c)) == "y x"
+
+    assert board.settle("chat", on_c) is True
+    assert _names(board.arrange(_CHAT, rows, on_c)) == "b d c a"
+
+
+def test_changed_facts_move_a_held_row_only_once_it_is_free() -> None:
+    board = _quiet_board()
+    rows = [_row("a", _REFUSED), _row("b"), _row("c")]
+    on_c = {("org/c", "chat")}
+    board.renew(_kept())
+    assert _names(board.arrange(_CHAT, rows, frozenset())) == "b c a"
+
+    board.renew(_kept("later"))
+    rows[0].fit = None
+    assert _names(board.arrange(_CHAT, rows, on_c)) == "b c a"
+    assert board.settle("chat", on_c) is True
+    assert _names(board.arrange(_CHAT, rows, on_c)) == "b c a"
+
+    assert board.settle("chat", frozenset()) is True
+    assert _names(board.arrange(_CHAT, rows, frozenset())) == "a b c"
+    assert board.settle("chat", on_c) is False
+
+
+def test_an_answer_after_an_opening_leaves_its_rail_alone_until_the_end_of_the_run() -> None:
+    board, rails = FitBoard(), _rails("a", "b", "c", "d")
+    refused = frozenset({("org/a", "chat")})
+    board.start()
+    board.open_tab("chat", [_row("a")])
+
+    painted = board.arrange_rails("chat", rails(frozenset()), refused, rails, frozenset())
+
+    assert _shown(painted) == "a | b c"
+
+
+def test_changed_facts_bring_back_a_model_once_the_held_one_is_free() -> None:
+    board, rails = _quiet_board(), _rails("a", "b", "c", "d")
+    refused, on_b = frozenset({("org/a", "chat")}), {("org/b", "chat")}
+    board.renew(_kept())
+    painted = board.arrange_rails("chat", rails(refused), refused, rails, frozenset())
+    assert _shown(painted) == "b | c d"
+
+    board.renew(_kept("later"))
+    assert _shown(board.arrange_rails("chat", painted, frozenset(), rails, on_b)) == "b | c d"
+    board.settle("chat", on_b)
+
+    assert board.settle("chat", frozenset()) is True
+    painted = board.arrange_rails("chat", painted, frozenset(), rails, frozenset())
+    assert _shown(painted) == "a | b c"
+
+
 def test_a_held_refused_row_stays_until_the_cursor_leaves() -> None:
     board = FitBoard()
     rows = [_row("a", None), _row("b")]
@@ -307,6 +369,7 @@ def test_a_rail_moves_no_held_row() -> None:
 
     assert _shown(board.arrange_rails("chat", painted, refused, rails, on_b)) == "a | b c"
     assert board.open_tab("chat", [_row("a", _REFUSED)]) is True
+    assert _shown(board.arrange_rails("chat", painted, refused, rails, on_b)) == "a | b c"
     assert _shown(board.arrange_rails("chat", painted, refused, rails, frozenset())) == "b | c d"
 
 

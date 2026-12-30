@@ -26,7 +26,7 @@ from lilbee.catalog.types import LoadAnswer, ModelCompat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens import catalog as screen_mod
 from lilbee.cli.tui.screens.catalog import CatalogScreen
-from lilbee.cli.tui.screens.catalog_fit import key_of
+from lilbee.cli.tui.screens.catalog_fit import FitBoard, key_of
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.widgets import catalog_card_shared, model_list
 from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
@@ -299,6 +299,196 @@ async def test_a_late_answer_does_not_move_the_row_under_the_pointer(
 
         assert [r.name for r in grid.held_rows()] == [pointed]
         assert _names(screen).split().index(pointed) == "abcd".index(pointed)
+
+
+async def _activate_again(
+    pilot: Pilot, screen: CatalogScreen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Handle one more activation of the tab in front, as when its event comes late."""
+    opened: list[str] = []
+    real = FitBoard.open_tab
+
+    def open_tab(board: FitBoard, tab: str, rows: list[LocalCatalogRow]) -> bool:
+        opened.append(tab)
+        return real(board, tab, rows)
+
+    monkeypatch.setattr(FitBoard, "open_tab", open_tab)
+    tabs = screen.query_one("#catalog-tabs", TabbedContent)
+    tabs.post_message(TabbedContent.TabActivated(tabs, tabs.get_tab(tabs.active)))
+    assert await wait_until(pilot, lambda: opened == [tabs.active], timeout=30.0)
+    await pilot.pause()
+
+
+async def _asked(pilot: Pilot, judge: _Judge, name: str) -> None:
+    """Wait until the run asks for *name*: it holds the answer of each pick before that one."""
+    assert await wait_until(pilot, lambda: judge.asked[-1:] == [f"org/{name}"], timeout=30.0)
+
+
+async def _hold_by(
+    pilot: Pilot, screen: CatalogScreen, grid: ModelGrid, index: int, held_by: str
+) -> None:
+    """Put the cursor or the pointer, and not the other, on row *index* of the first line."""
+    if held_by == "cursor":
+        await _hold(pilot, grid, index)
+        return
+    screen.set_focus(None)
+    width = grid.size.width // grid.columns_per_row
+    await pilot.hover(grid, offset=(width * index + 5, 1))
+    assert grid.held_rows() == [grid.rows[index]]
+
+
+_HELD_BY = pytest.mark.parametrize("held_by", ["cursor", "pointer"])
+
+
+@_HELD_BY
+@pytest.mark.parametrize("answer", [NO_ANSWER, _TOO_BIG], ids=["no-answer", "does-not-run"])
+@pytest.mark.parametrize("answered", range(1, 5))
+async def test_a_late_activation_of_the_open_tab_moves_no_held_row(
+    judge: _Judge,
+    families: list[ModelFamily],
+    monkeypatch: pytest.MonkeyPatch,
+    answered: int,
+    answer: FileAnswer,
+    held_by: str,
+) -> None:
+    families.append(_family("e", 5 * 1024))
+    judge.answers = {f"org/{name}": answer for name in "abcde"}
+    judge.late = {f"org/{'abcde'[answered]}"}
+    async with _catalog() as (pilot, screen):
+        await _asked(pilot, judge, "abcde"[answered])
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold_by(pilot, screen, grid, 0, held_by)
+
+        await _activate_again(pilot, screen, monkeypatch)
+
+        assert _names(screen) == "a b c d e"
+        assert [r.name for r in grid.held_rows()] == ["a"]
+        assert grid.highlighted == 0
+        judge.release.set()
+        await _judged(pilot, screen)
+
+
+async def test_a_section_kept_by_a_late_activation_gets_its_order_at_the_end(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/b"}
+    async with _catalog() as (pilot, screen):
+        await _asked(pilot, judge, "b")
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 2)
+        await _activate_again(pilot, screen, monkeypatch)
+        assert _names(screen) == "a b c d"
+
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: _names(screen) == "b d c a")
+        assert grid.highlighted == 2
+
+
+async def test_a_late_activation_orders_a_section_without_a_held_row(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/b"}
+    async with _catalog() as (pilot, screen):
+        await _asked(pilot, judge, "b")
+        screen.set_focus(None)
+        await _activate_again(pilot, screen, monkeypatch)
+
+        assert _names(screen) == "b c d a"
+        judge.release.set()
+        await _judged(pilot, screen)
+
+
+@_HELD_BY
+async def test_a_late_activation_of_discover_keeps_the_held_pick(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch, held_by: str
+) -> None:
+    """Enter acts on the model that the user looked at."""
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    selected: list[str] = []
+    monkeypatch.setattr(CatalogScreen, "_select_row", lambda self, row: selected.append(row.name))
+    async with _catalog("discover") as (pilot, screen):
+        await _asked(pilot, judge, "a")
+        grid = screen.query_one("#discover-grid-for-you", ModelGrid)
+        await _hold_by(pilot, screen, grid, 0, held_by)
+        judge.release.set()
+        await _judged(pilot, screen)
+        assert _picks_of_discover(screen) == ["a"]
+        await _activate_again(pilot, screen, monkeypatch)
+        assert [r.name for r in grid.held_rows()] == ["a"]
+        if held_by == "cursor":
+            await pilot.press("enter")
+            assert selected == ["a"]
+
+        await _let_go(pilot, screen)
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["b"])
+
+
+async def _let_go(pilot: Pilot, screen: CatalogScreen) -> None:
+    """Take the cursor and the pointer off every row."""
+    screen.set_focus(None)
+    await pilot.hover("#catalog-tabs", offset=(1, 0))
+    await pilot.pause()
+    assert not screen._held_rows()
+    screen._start_fit_check()
+
+
+async def _change_facts(pilot: Pilot, judge: _Judge, screen: CatalogScreen, last: str) -> None:
+    """The settings changed when the catalog resumes; *last* is the last pick that it asks for."""
+    judge.asked.clear()
+    judge.facts = "later"
+    screen._resume_fits()
+    assert await wait_until(pilot, lambda: f"org/{last}" in judge.asked, timeout=30.0)
+    await _judged(pilot, screen)
+
+
+@_HELD_BY
+async def test_changed_facts_move_no_held_row(
+    judge: _Judge, families: list[ModelFamily], held_by: str
+) -> None:
+    judge.answers = {"org/b": _TOO_BIG}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        assert await wait_until(pilot, lambda: _names(screen) == "a c d b")
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold_by(pilot, screen, grid, 1, held_by)
+        judge.answers = {}
+
+        await _change_facts(pilot, judge, screen, "d")
+
+        assert _names(screen) == "a c d b"
+        assert [r.name for r in grid.held_rows()] == ["c"]
+        await _let_go(pilot, screen)
+        assert await wait_until(pilot, lambda: _names(screen) == "a b c d")
+
+
+@_HELD_BY
+async def test_changed_facts_keep_the_held_pick_of_discover(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch, held_by: str
+) -> None:
+    judge.answers = {"org/a": _TOO_BIG}
+    selected: list[str] = []
+    monkeypatch.setattr(CatalogScreen, "_select_row", lambda self, row: selected.append(row.name))
+    async with _catalog("discover") as (pilot, screen):
+        screen.set_focus(None)
+        await _judged(pilot, screen)
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["b"])
+        grid = screen.query_one("#discover-grid-for-you", ModelGrid)
+        await _hold_by(pilot, screen, grid, 0, held_by)
+        judge.answers = {}
+
+        await _change_facts(pilot, judge, screen, "a")
+
+        assert [r.name for r in grid.held_rows()] == ["b"]
+        if held_by == "cursor":
+            await pilot.press("enter")
+            assert selected == ["b"]
+        await _let_go(pilot, screen)
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["a"])
 
 
 async def test_an_answer_that_lands_after_the_tab_closed_leaves_that_tab_as_it_was(
