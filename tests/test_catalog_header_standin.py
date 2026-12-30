@@ -183,7 +183,7 @@ def test_a_standin_that_grew_is_removed(tmp_path: Path, monkeypatch: pytest.Monk
 
 def test_an_unwritable_folder_gives_no_standin(tmp_path: Path) -> None:
     blocker = tmp_path / "file"
-    blocker.write_text("x")
+    blocker.write_text("x", encoding="utf-8")
     with sparse_standin(_gguf(), _SIZE, blocker / "cache") as path:
         assert path is None
 

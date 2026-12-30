@@ -170,7 +170,7 @@ def test_an_unsound_header_is_fetched_once(
 
 def test_a_damaged_answer_file_is_replaced(world: _World, tmp_path: Path) -> None:
     (tmp_path / "fit").mkdir()
-    (tmp_path / "fit" / "answers.json").write_text("{not json")
+    (tmp_path / "fit" / "answers.json").write_text("{not json", encoding="utf-8")
     assert _judge(tmp_path).answer(_REPO, _FILE) == FitAnswer(FitLevel.FITS)
 
 
