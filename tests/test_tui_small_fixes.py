@@ -489,7 +489,7 @@ async def _settle(pilot: Any, app: LilbeeAppHost) -> int:
 
 
 @pytest.mark.asyncio
-async def test_two_selections_before_the_first_is_handled_open_one_engine_picker() -> None:
+async def test_two_selections_before_the_first_is_handled_return_the_model_once() -> None:
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         modal = await _open_picker(app, pilot)
@@ -497,16 +497,24 @@ async def test_two_selections_before_the_first_is_handled_open_one_engine_picker
         ml.highlighted = 0
         ml.action_select()
         ml.action_select()
-        assert await _settle(pilot, app) == 1
+        assert await wait_until(pilot, lambda: len(app.results) >= 1)
+        for _ in range(10):
+            await pilot.pause()
+        assert len(app.results) == 1
+        assert _engine_pickers(app) == 0
 
 
 @pytest.mark.asyncio
-async def test_two_sequential_enter_presses_leave_at_most_one_engine_picker() -> None:
+async def test_two_sequential_enter_presses_return_the_model_once() -> None:
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open_picker(app, pilot)
         await pilot.press("enter", "enter")
-        assert await _settle(pilot, app) <= 1
+        assert await wait_until(pilot, lambda: len(app.results) >= 1)
+        for _ in range(10):
+            await pilot.pause()
+        assert len(app.results) == 1
+        assert _engine_pickers(app) == 0
 
 
 @pytest.mark.asyncio
@@ -526,11 +534,11 @@ async def test_the_engine_picker_guard_does_not_stick() -> None:
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open_picker(app, pilot)
-        await pilot.press("enter")
+        await pilot.press("ctrl+l")
         assert await wait_until(pilot, lambda: _engine_pickers(app) == 1)
         await pilot.press("escape")
         assert await wait_until(pilot, lambda: isinstance(app.screen, ModelPickerModal))
-        await pilot.press("enter")
+        await pilot.press("ctrl+l")
         assert await wait_until(pilot, lambda: _engine_pickers(app) == 1)
 
 

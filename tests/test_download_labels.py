@@ -24,6 +24,7 @@ from lilbee.cli.tui.screens.catalog import CatalogScreen, _shown_sections
 from lilbee.cli.tui.screens.catalog_utils import (
     TAB_CHAT,
     TAB_LIBRARY,
+    EngineTag,
     catalog_to_row,
     with_installed_formats,
 )
@@ -289,7 +290,7 @@ def test_library_row_with_no_installed_file_is_unchanged():
 def test_library_row_takes_the_engine_of_the_installed_file():
     row = catalog_to_row(_gguf_model(), installed=True)
     shown = with_installed_formats(row, [_MLX_REF, "acme/Qwen3-8B"])
-    assert (shown.formats, shown.engine, shown.engine_auto) == (("MLX",), "mlx", True)
+    assert (shown.formats, shown.engine, shown.engine_tag) == (("MLX",), "mlx", EngineTag.DEFAULT)
 
 
 def test_library_row_shows_the_file_of_the_listed_format():
@@ -303,7 +304,7 @@ def test_library_row_marks_a_saved_engine_as_not_automatic(monkeypatch):
     monkeypatch.setattr(cfg, "engine_choices", json.dumps({_GGUF_REF: "ik_llama"}))
     row = catalog_to_row(_gguf_model(), installed=True)
     shown = with_installed_formats(row, [_GGUF_REF])
-    assert (shown.engine, shown.engine_auto) == ("ik_llama", False)
+    assert (shown.engine, shown.engine_tag) == ("ik_llama", None)
 
 
 def test_a_role_that_no_engine_serves_names_no_engine():

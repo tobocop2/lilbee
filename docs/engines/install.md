@@ -327,7 +327,7 @@ cleanup of old builds shows a warning with the folder.
 ## Install and remove engines in Settings
 
 The Engines tab in Settings sits after the Models tab. It holds the preferred
-engine, the `choose_engine_on_pick` setting and a table with one row per engine: the
+engine and a table with one row per engine: the
 version, the backend, the size, the state, and the roles that use it. Move to a row
 and press Enter to install the engine, or to remove an installed build. Remove asks
 first, and names the roles when a role uses the engine. An install runs as a task in

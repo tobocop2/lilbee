@@ -142,6 +142,7 @@ _NOT_SETTINGS: dict[str, str] = {
     # llama-server reads it only under split mode none, which no fleet launch uses.
     "main_gpu": "choose the cards with gpu_devices or placement",
     "token_sizing": "chunk_size always counts the embedding model's tokens",
+    "choose_engine_on_pick": "press e on a model in the model picker to change its engine",
 }
 
 # A field no environment string parses into, by name, and what to use instead.
@@ -1159,15 +1160,6 @@ class Config(BaseSettings):
             f"{', '.join(EngineSetting)}. auto picks one "
             "from the model format and the host. Change it with the engine commands, "
             "not the settings list"
-        ),
-    )
-
-    choose_engine_on_pick: bool = ConfigField(
-        default=True,
-        writable=True,
-        description=(
-            "Ask which engine runs a model when you pick it in the model picker. "
-            "Off means the picked model uses its saved engine, or auto"
         ),
     )
 

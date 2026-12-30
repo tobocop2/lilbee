@@ -851,11 +851,7 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
                 *options,
             ]
         self.app.push_screen(
-            ModelPickerModal(
-                scope=scope,
-                options=options,
-                pick_later=lambda ref: self._on_model_picker_dismissed(key, ref),
-            ),
+            ModelPickerModal(scope=scope, options=options),
             lambda ref: self._on_model_picker_dismissed(key, ref),
         )
 

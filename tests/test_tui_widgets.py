@@ -42,10 +42,6 @@ from tests._lilbee_app_test_host import ready_services as _ready_services
 pytestmark = pytest.mark.usefixtures("source_files_exist")
 
 
-def _no_late_pick(_ref: str) -> None:
-    """The model picker in these tests never changes an engine, so no pick comes late."""
-
-
 def _refs(*sources: str) -> list[SourceRef]:
     """A Sources list of local files, each labelled by its path and numbered by its position."""
     return [SourceRef(s, s, i) for i, s in enumerate(sources, 1)]
@@ -1972,9 +1968,7 @@ class TestModelPickerModal:
             def _capture(value: str | None) -> None:
                 results.append(value)
 
-            app.push_screen(
-                ModelPickerModal(scope="chat", options=opts, pick_later=_no_late_pick), _capture
-            )
+            app.push_screen(ModelPickerModal(scope="chat", options=opts), _capture)
             await pilot.pause()
             modal = app.screen
             assert isinstance(modal, ModelPickerModal)
@@ -1999,7 +1993,7 @@ class TestModelPickerModal:
         app = _App()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            app.push_screen(ModelPickerModal(scope="chat", options=opts, pick_later=_no_late_pick))
+            app.push_screen(ModelPickerModal(scope="chat", options=opts))
             await pilot.pause()
             modal = app.screen
             assert isinstance(modal, ModelPickerModal)
@@ -2030,7 +2024,7 @@ class TestModelPickerModal:
         app = _App()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            app.push_screen(ModelPickerModal(scope="chat", options=opts, pick_later=_no_late_pick))
+            app.push_screen(ModelPickerModal(scope="chat", options=opts))
             await pilot.pause()
             modal = app.screen
             assert isinstance(modal, ModelPickerModal)
@@ -2059,9 +2053,7 @@ class TestModelPickerModal:
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             app.push_screen(
-                ModelPickerModal(
-                    scope="embed", options=[ModelOption("X", "x")], pick_later=_no_late_pick
-                ),
+                ModelPickerModal(scope="embed", options=[ModelOption("X", "x")]),
                 _capture,
             )
             await pilot.pause()
@@ -2085,7 +2077,7 @@ class TestModelPickerModal:
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             app.push_screen(
-                ModelPickerModal(scope="chat", options=opts, pick_later=_no_late_pick),
+                ModelPickerModal(scope="chat", options=opts),
                 lambda v: results.append(v),
             )
             await pilot.pause()
@@ -2110,7 +2102,7 @@ class TestModelPickerModal:
         app = _App()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            app.push_screen(ModelPickerModal(scope="chat", options=[], pick_later=_no_late_pick))
+            app.push_screen(ModelPickerModal(scope="chat", options=[]))
             await pilot.pause()
             modal = app.screen
             assert isinstance(modal, ModelPickerModal)
@@ -2133,11 +2125,7 @@ class TestModelPickerModal:
         app = _App()
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
-            app.push_screen(
-                ModelPickerModal(
-                    scope="embed", options=[ModelOption("X", "x")], pick_later=_no_late_pick
-                )
-            )
+            app.push_screen(ModelPickerModal(scope="embed", options=[ModelOption("X", "x")]))
             await pilot.pause()
             modal = app.screen
             assert isinstance(modal, ModelPickerModal)

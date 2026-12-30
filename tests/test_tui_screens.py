@@ -30,6 +30,7 @@ from lilbee.catalog import (
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui import _silence_stderr_log_handlers
 from lilbee.cli.tui import app as tui_app
+from lilbee.cli.tui.pick_order import PickOrder
 from lilbee.cli.tui.screens.catalog import (
     _WORKER_FETCH_HF,
     _WORKER_FETCH_MORE_HF,
@@ -15183,6 +15184,9 @@ class _SyncWorkerApp:
     """
 
     is_running = True
+
+    def __init__(self) -> None:
+        self.model_picks = PickOrder()
 
     def notify(self, *_args, **_kwargs) -> None:
         pass

@@ -226,7 +226,7 @@ async def test_the_key_e_opens_the_picker_and_saves_the_pick(size: tuple[int, in
         options = app.screen.query_one(OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
         assert labels == [
-            "auto (now llama.cpp)",
+            "default (llama.cpp)",
             "■ llama.cpp (now)  bundled · metal",
             "■ openvino  bundled",
         ]
@@ -809,7 +809,7 @@ async def test_the_picker_rows_show_state_and_backend_and_the_size_of_a_missing_
         options = app.screen.query_one(OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
         assert labels == [
-            "auto (now llama.cpp)",
+            "default (llama.cpp)",
             "■ llama.cpp (now)  bundled · metal",
             "■ openvino  download 180 MB · cpu",
         ]

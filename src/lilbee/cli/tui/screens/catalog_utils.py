@@ -34,6 +34,13 @@ from lilbee.runtime.hardware import FitChip
 NATIVE_BACKEND = "native"
 
 
+class EngineTag(StrEnum):
+    """The word after the engine of a row: who decided on it."""
+
+    DEFAULT = "default"
+    PICK = "pick"
+
+
 class CatalogRowKind(StrEnum):
     """Discriminator for the sealed CatalogRow union."""
 
@@ -156,10 +163,10 @@ class LocalCatalogRow:
     compat: ModelCompat = ModelCompat.UNKNOWN
     safety_stripped: bool = False
     # The model picker sets these three. ``engine`` is None when the row shows no engine, and ""
-    # when the model has no engine. ``engine_auto`` says lilbee chose the engine, and
+    # when the model has no engine. ``engine_tag`` is the word after the engine, and
     # ``engine_choosable`` says an installed engine loads a model that has none.
     engine: str | None = None
-    engine_auto: bool = False
+    engine_tag: EngineTag | None = None
     engine_choosable: bool = False
     # The display names of the installed weight formats; set on Library rows.
     formats: tuple[str, ...] = ()
@@ -313,7 +320,7 @@ def catalog_to_row(
         compat=ModelCompat.SUPPORTED if installed else m.compat,
         safety_stripped=m.safety_stripped,
         engine=engine or "",
-        engine_auto=True,
+        engine_tag=EngineTag.DEFAULT,
         listed_by=m.listed_by,
     )
 
@@ -351,7 +358,7 @@ def with_installed_formats(
         row,
         formats=formats,
         engine=target.engine or "",
-        engine_auto=engine_service.saved_engine(shown) is None,
+        engine_tag=EngineTag.DEFAULT if engine_service.saved_engine(shown) is None else None,
     )
 
 

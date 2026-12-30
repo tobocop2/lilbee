@@ -70,6 +70,9 @@ def apply_model_pick(
     index. ``on_done`` runs after a successful write and reload, never after a
     cancel, a refused write, a failed reload or the catalog jump.
 
+    A pick that waits for an engine to download runs after the install only while no
+    newer pick was made for the role.
+
     Pass ``reload_worker=False`` when the caller resets the worker another
     way (the chat screen cancels its stream and resets services on a chat
     swap, so reloading the chat role here too would tear that work down twice).
@@ -84,10 +87,12 @@ def apply_model_pick(
     defn = SETTINGS_MAP.get(key)
     if not ref and (defn is None or not defn.nullable):
         return
+    app = cast("LilbeeApp", host.app)
     retry = partial(
         apply_model_pick, host, key=key, ref=ref, on_done=on_done, reload_worker=reload_worker
     )
-    if offer_missing_engine(cast("LilbeeApp", host.app), key, ref, retry):
+    number = app.model_picks.take(key, ref)
+    if offer_missing_engine(app, key, ref, partial(_run_if_newest, app, key, number, ref, retry)):
         return
     if key == "embedding_model" and ref != cfg.embedding_model:
         try:
@@ -99,6 +104,21 @@ def apply_model_pick(
             _ask_embed_swap(host.app, key, ref, on_done, reload_worker)
             return
     _swap(host.app, key, ref, on_done, reload_worker, asked=False)
+
+
+def _run_if_newest(
+    app: LilbeeApp, key: str, number: int, ref: str, then: Callable[[], object]
+) -> None:
+    """Run *then* only while the pick *number* is the newest of the role *key*.
+
+    The user can pick again for the role while the engine of *ref* installs. The newest
+    pick wins, and a toast names the model that is not used. A newer pick of the same
+    model needs no toast.
+    """
+    if app.model_picks.is_newest(key, number):
+        then()
+    elif app.model_picks.newest_ref(key) != ref:
+        app.notify(msg.MODEL_PICKER_LATE_PICK_SKIPPED.format(model=ref), severity="warning")
 
 
 def offer_missing_engine(app: LilbeeApp, key: str, ref: str, then: Callable[[], object]) -> bool:

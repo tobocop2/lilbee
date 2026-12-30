@@ -53,7 +53,6 @@ def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg.reranker_model = ""
     cfg.preferred_engine = EngineSetting.AUTO
     cfg.engine_choices = None
-    cfg.choose_engine_on_pick = True
     yield
     for field in type(snapshot).model_fields:
         setattr(cfg, field, getattr(snapshot, field))
@@ -82,11 +81,9 @@ def _rows(*engines: EngineOption) -> list[EngineOption]:
 # --- the opener ---------------------------------------------------------------------------------
 
 
-async def _open(
-    app: LilbeeAppHost, rows: list[EngineOption], notice: str | None
-) -> tuple[bool, list[Any]]:
+async def _open(app: LilbeeAppHost, rows: list[EngineOption], notice: str) -> list[Any]:
     picked: list[Any] = []
-    opened = open_engine_picker(
+    open_engine_picker(
         app,
         title="Engine",
         subtitle="model",
@@ -96,15 +93,14 @@ async def _open(
         picked=picked.append,
         notice=notice,
     )
-    return opened, picked
+    return picked
 
 
 async def test_the_opener_opens_the_modal_for_two_engines_that_can_be_chosen() -> None:
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        opened, picked = await _open(app, _rows(LLAMA, OPENVINO, LEMONADE_BY_HAND), "none")
+        picked = await _open(app, _rows(LLAMA, OPENVINO, LEMONADE_BY_HAND), "none")
         assert await wait_until(pilot, lambda: _picker_count(app) == 1)
-        assert opened is True
         assert picked == []
         assert _toasts() == []
 
@@ -112,17 +108,15 @@ async def test_the_opener_opens_the_modal_for_two_engines_that_can_be_chosen() -
 async def test_a_download_row_counts_as_a_choice() -> None:
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        opened, _ = await _open(app, _rows(LLAMA, OPENVINO_DOWNLOAD), "none")
+        await _open(app, _rows(LLAMA, OPENVINO_DOWNLOAD), "none")
         assert await wait_until(pilot, lambda: _picker_count(app) == 1)
-        assert opened is True
 
 
 async def test_the_opener_hands_the_only_choice_to_the_caller_and_opens_no_modal() -> None:
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        opened, picked = await _open(app, _rows(LLAMA, LEMONADE_BY_HAND, MLX_NO_PACK), "none")
+        picked = await _open(app, _rows(LLAMA, LEMONADE_BY_HAND, MLX_NO_PACK), "none")
         await pilot.pause()
-        assert opened is False
         assert picked == [LLAMA]
         assert _picker_count(app) == 0
         assert _toasts() == []
@@ -131,9 +125,8 @@ async def test_the_opener_hands_the_only_choice_to_the_caller_and_opens_no_modal
 async def test_the_opener_names_each_engine_that_cannot_be_chosen_and_why() -> None:
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        opened, picked = await _open(app, _rows(LEMONADE_BY_HAND, MLX_NO_PACK), "none")
+        picked = await _open(app, _rows(LEMONADE_BY_HAND, MLX_NO_PACK), "none")
         await pilot.pause()
-        assert opened is False
         assert picked == []
         assert _picker_count(app) == 0
         assert _toasts() == [
@@ -148,30 +141,11 @@ async def test_the_opener_names_each_engine_that_cannot_be_chosen_and_why() -> N
 async def test_the_opener_shows_the_notice_when_the_model_has_no_engine_row() -> None:
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
-        opened, picked = await _open(app, _rows(), "No engine here.")
+        picked = await _open(app, _rows(), "No engine here.")
         await pilot.pause()
-        assert opened is False
         assert picked == []
         assert _toasts() == ["No engine here."]
         assert _severities() == ["warning"]
-
-
-@pytest.mark.parametrize(
-    "rows",
-    [_rows(), _rows(LEMONADE_BY_HAND), _rows(LLAMA), _rows(LLAMA, LEMONADE_BY_HAND)],
-    ids=["no-engine", "none-live", "one-live", "one-live-one-disabled"],
-)
-async def test_a_pick_that_is_not_an_engine_request_stays_silent_below_two_choices(
-    rows: list[EngineOption],
-) -> None:
-    app = LilbeeAppHost()
-    async with app.run_test(size=(120, 40)) as pilot:
-        opened, picked = await _open(app, rows, None)
-        await pilot.pause()
-        assert opened is False
-        assert picked == []
-        assert _picker_count(app) == 0
-        assert _toasts() == []
 
 
 async def test_a_second_request_while_the_picker_is_open_opens_no_second_one() -> None:
@@ -179,9 +153,8 @@ async def test_a_second_request_while_the_picker_is_open_opens_no_second_one() -
     async with app.run_test(size=(120, 40)) as pilot:
         await _open(app, _rows(LLAMA, OPENVINO), "none")
         assert await wait_until(pilot, lambda: _picker_count(app) == 1)
-        opened, picked = await _open(app, _rows(LLAMA, OPENVINO), "none")
+        picked = await _open(app, _rows(LLAMA, OPENVINO), "none")
         await pilot.pause()
-        assert opened is True
         assert picked == []
         assert _picker_count(app) == 1
 
@@ -196,11 +169,7 @@ class _PickerApp(LilbeeAppHost):
 
     def on_mount(self) -> None:
         self.push_screen(
-            ModelPickerModal(
-                scope="chat",
-                options=[ModelOption("Gemma", GGUF_REF)],
-                pick_later=lambda _ref: None,
-            ),
+            ModelPickerModal(scope="chat", options=[ModelOption("Gemma", GGUF_REF)]),
             self.results.append,
         )
 
@@ -210,7 +179,7 @@ class _InfoApp(LilbeeAppHost):
         yield Static("")
 
     def on_mount(self) -> None:
-        row = _option_to_row(ModelOption("Gemma", GGUF_REF), "Gemma", None, False)
+        row = _option_to_row(ModelOption("Gemma", GGUF_REF), "Gemma", None, None)
         self.push_screen(ModelInfoModal(replace(row, task="chat")))
 
 
@@ -487,11 +456,15 @@ async def test_two_choices_open_the_picker(
         assert _toasts() == []
 
 
-async def test_enter_on_a_model_with_one_choice_returns_the_model_and_pins_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "rows",
+    [_rows(LLAMA, LEMONADE_BY_HAND), _rows(LLAMA, OPENVINO)],
+    ids=["one-choice", "two-choices"],
+)
+async def test_enter_returns_the_model_and_pins_nothing(
+    rows: list[EngineOption], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app = _PickerApp()
-    rows = _rows(LLAMA, LEMONADE_BY_HAND)
     async with await _drive(app, _picker_e, rows, monkeypatch) as pilot:
         ml = app.screen.query_one("#picker-list", ModelList)
         assert await wait_until(pilot, lambda: ml.row_count > 0)
@@ -503,21 +476,6 @@ async def test_enter_on_a_model_with_one_choice_returns_the_model_and_pins_nothi
         assert _picker_count(app) == 0
         assert _stored() == {}
         assert _toasts() == []
-
-
-async def test_enter_on_a_model_with_two_choices_opens_the_picker(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _PickerApp()
-    async with await _drive(app, _picker_e, _rows(LLAMA, OPENVINO), monkeypatch) as pilot:
-        ml = app.screen.query_one("#picker-list", ModelList)
-        assert await wait_until(pilot, lambda: ml.row_count > 0)
-        ml.focus()
-        ml.highlighted = 0
-        await pilot.pause()
-        await pilot.press("enter")
-        assert await wait_until(pilot, lambda: _picker_count(app) == 1)
-        assert app.results == []
 
 
 async def test_a_hosted_model_says_no_engine_can_change_on_the_e_key(

@@ -32,6 +32,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     NATIVE_BACKEND,
     CatalogRow,
     CatalogRowKind,
+    EngineTag,
     FrontierCatalogRow,
     LocalCatalogRow,
     row_key,
@@ -58,6 +59,10 @@ _INFO_MARK_HIT = 3
 # The hint starts at the indent of a row's second line, inside the left padding.
 _HINT_COLUMN = 4
 _HINT_STYLE = Style(dim=True, italic=True)
+_ENGINE_TAG_TEXT = {
+    EngineTag.DEFAULT: msg.MODEL_PICKER_ENGINE_DEFAULT,
+    EngineTag.PICK: msg.MODEL_PICKER_ENGINE_PICK,
+}
 
 
 class ModelListSection(NamedTuple):
@@ -315,7 +320,7 @@ def _render_local_headline(row: LocalCatalogRow) -> list[Content]:
 
 
 def _engine_tag(row: LocalCatalogRow) -> list[Content]:
-    """The labelled engine of a picker row: ``engine: ■ llama.cpp (auto)``; empty off the picker."""
+    """The labelled engine of a picker row: ``engine: ■ llama.cpp (default)``; empty off it."""
     if row.engine is None:
         return []
     label = Content.styled(f"    {msg.MODEL_PICKER_ENGINE_LABEL} ", "$text-muted")
@@ -327,8 +332,8 @@ def _engine_tag(row: LocalCatalogRow) -> list[Content]:
         )
         return [label, Content.styled(reason, "$text-muted")]
     parts = [label, engine_pill(row.engine)]
-    if row.engine_auto:
-        parts.append(Content.styled(f" {msg.MODEL_PICKER_ENGINE_AUTO}", "$text-muted"))
+    if row.engine_tag is not None:
+        parts.append(Content.styled(f" {_ENGINE_TAG_TEXT[row.engine_tag]}", "$text-muted"))
     return parts
 
 

@@ -8,7 +8,6 @@ selected ref via ``dismiss``; the caller routes it through
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal
 
@@ -27,6 +26,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_install_flow import choose_for_model
 from lilbee.cli.tui.screens.catalog_utils import (
     CatalogRow,
+    EngineTag,
     LocalCatalogRow,
 )
 from lilbee.cli.tui.screens.engine_picker import open_engine_picker
@@ -36,7 +36,7 @@ from lilbee.cli.tui.widgets.model_list import ModelList, ModelListSection
 from lilbee.cli.tui.widgets.model_pick import config_key_for_scope
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
-from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError, loadable_refs
+from lilbee.providers.fleet.engines.choice import NoEngineError, loadable_refs
 from lilbee.providers.model_ref import routes_to_native_model
 from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
 
@@ -49,21 +49,6 @@ PickerScope = Literal["chat", "embed", "vision", "rerank"]
 # to download" row. apply_model_pick intercepts it and navigates to the
 # Catalog focused on the role's task tab; it is never persisted as a real ref.
 BROWSE_CATALOG_REF = "__browse_catalog__"
-
-
-def _pick_if_newest(
-    app: LilbeeApp, key: str, number: int, ref: str, pick_later: Callable[[str], object]
-) -> None:
-    """Give *ref* to *pick_later* only while the pick *number* is the newest of the role *key*.
-
-    The user can pick again for the role while the engine of *ref* installs. The newest
-    pick wins, and a toast names the model that is not used. A newer pick of the same
-    model needs no toast.
-    """
-    if app.model_picks.is_newest(key, number):
-        pick_later(ref)
-    elif app.model_picks.newest_ref(key) != ref:
-        app.notify(msg.MODEL_PICKER_LATE_PICK_SKIPPED.format(model=ref), severity="warning")
 
 
 def _picker_title(scope: PickerScope) -> str:
@@ -96,20 +81,34 @@ def _browse_catalog_row() -> CatalogRow:
     )
 
 
-def _engine_of(ref: str) -> tuple[str | None, bool]:
-    """The engine that runs *ref* now, and whether lilbee chose it.
+def _engine_of(ref: str) -> tuple[str | None, EngineTag | None]:
+    """The engine that runs *ref* now, and the word the row puts after it.
 
     The engine is None for a row that has no engine to show (a remote model or an action
     row), and "" when no engine can load the model.
     """
     if not ref or not routes_to_native_model(ref):
-        return None, False
+        return None, None
     try:
         name = str(engine_for_ref(ref, cfg).name)
     except NoEngineError:
-        return "", False
-    auto = engine_service.saved_engine(ref) is None and cfg.preferred_engine is EngineSetting.AUTO
-    return name, auto
+        return "", None
+    return name, _engine_tag(ref, name)
+
+
+def _engine_tag(ref: str, name: str) -> EngineTag | None:
+    """DEFAULT when *ref* runs the engine it gets with no saved one, PICK for another engine.
+
+    A preferred engine is a setting of the user, so a row under one gets no word
+    unless the model has a saved engine of its own.
+    """
+    if engine_service.saved_engine(ref) is None:
+        return EngineTag.DEFAULT if cfg.preferred_engine is EngineSetting.AUTO else None
+    try:
+        default = engine_for_ref(ref, cfg.model_copy(update={"engine_choices": None})).name
+    except NoEngineError:
+        return EngineTag.PICK
+    return EngineTag.DEFAULT if str(default) == name else EngineTag.PICK
 
 
 def _display_labels(options: list[ModelOption]) -> dict[str, str]:
@@ -131,7 +130,7 @@ class _PickerOptions:
 
     options: list[ModelOption]
     labels: dict[str, str] = field(init=False)
-    engines: dict[str, tuple[str | None, bool]] = field(init=False)
+    engines: dict[str, tuple[str | None, EngineTag | None]] = field(init=False)
 
     def __post_init__(self) -> None:
         self.labels = _display_labels(self.options)
@@ -155,7 +154,7 @@ class _PickerOptions:
 
 
 def _option_to_row(
-    option: ModelOption, label: str, engine: str | None, engine_auto: bool
+    option: ModelOption, label: str, engine: str | None, engine_tag: EngineTag | None
 ) -> CatalogRow:
     # Picker options are already-available models; mark SUPPORTED so the list
     # doesn't tag every row with the "?" unknown-compat indicator.
@@ -174,7 +173,7 @@ def _option_to_row(
         backend="",
         compat=ModelCompat.SUPPORTED,
         engine=engine,
-        engine_auto=engine_auto,
+        engine_tag=engine_tag,
         engine_choosable=engine == "" and bool(loadable_refs([option.ref])),
     )
 
@@ -189,11 +188,8 @@ def _matches(option: ModelOption, search: str) -> bool:
 class ModelPickerModal(Dialog[str | None]):
     """Searchable model list. Returns the selected ref, or None on cancel.
 
-    A pick that changes the engine of the model returns None at once, and the role keeps
-    its old model. *pick_later* gets the ref once the new engine is saved, which can wait
-    on a download, and only while no newer pick was made for the role. Every pick takes
-    a number from the app for that. The picker has closed by then, so it owns no action
-    that ends late.
+    Enter returns the model and never asks for an engine; ``e`` and ``ctrl+l`` change
+    the engine of the highlighted model.
     """
 
     CSS_PATH: ClassVar[str] = "model_picker.tcss"
@@ -216,16 +212,9 @@ class ModelPickerModal(Dialog[str | None]):
 
     _SEARCH_DEBOUNCE_SECONDS = 0.08
 
-    def __init__(
-        self,
-        *,
-        scope: PickerScope,
-        options: list[ModelOption],
-        pick_later: Callable[[str], object],
-    ) -> None:
+    def __init__(self, *, scope: PickerScope, options: list[ModelOption]) -> None:
         super().__init__()
         self._scope: PickerScope = scope
-        self._pick_later = pick_later
         self._options = _PickerOptions(options=options)
         self._search_timer: Timer | None = None
 
@@ -282,83 +271,45 @@ class ModelPickerModal(Dialog[str | None]):
     @on(ModelList.Selected)
     def _on_model_list_selected(self, event: ModelList.Selected) -> None:
         event.stop()
-        ref = event.row.ref
-        if cfg.choose_engine_on_pick and self._open_engine_picker(
-            ref, lambda option: self._use_with_engine(ref, option), notice=None
-        ):
-            return
-        self._pick_now(ref)
+        self._pick_now(event.row.ref)
 
     def _pick_now(self, ref: str) -> None:
-        """Return the model *ref* at once; a pick that is still to end late loses to it."""
+        """Return the model *ref*; a pick that still waits on its engine loses to it."""
         if ref != BROWSE_CATALOG_REF:
             self.app.model_picks.take(config_key_for_scope(self._scope), ref)
         self.dismiss(ref)
 
-    def _open_engine_picker(
-        self,
-        ref: str,
-        picked: Callable[[engine_service.EngineOption], object],
-        notice: str | None,
-    ) -> bool:
+    def _open_engine_picker(self, ref: str) -> None:
         """Open the engine picker for *ref* when two engines can be chosen; see the opener.
 
-        The saved engine, or auto when none is saved, is the highlighted row. Esc leaves
-        the picker and the model list stays as it was.
+        The saved engine, or the default when none is saved, is the highlighted row. Esc
+        leaves the picker and the model list stays as it was.
         """
         native = bool(ref) and routes_to_native_model(ref)
 
         def answered(option: engine_service.EngineOption | None) -> None:
             if option is not None:
-                picked(option)
+                self._save_engine(ref, option)
 
-        return open_engine_picker(
+        open_engine_picker(
             self.app,
             title=msg.MODEL_INFO_PICKER_TITLE,
             subtitle=self._options.labels.get(ref, ref),
             model=ref,
-            current=self._options.engines.get(ref, (None, False))[0] or None,
+            current=self._options.engines.get(ref, (None, None))[0] or None,
             options=engine_service.engine_options(
                 ref, role=MODEL_FIELD_TO_ROLE[config_key_for_scope(self._scope)]
             )
             if native
             else [],
             picked=answered,
-            notice=notice,
-        )
-
-    def _use_with_engine(self, ref: str, option: engine_service.EngineOption) -> None:
-        """Return the model; a new engine is saved first, outside the picker.
-
-        Keeping the saved engine writes nothing and returns the model at once. A new
-        engine closes the picker with no model, and the model goes to *pick_later* once
-        the engine is saved. A refused download or a failed install leaves the role as it was.
-        """
-        if option.name == (engine_service.saved_engine(ref) or AUTO):
-            self._pick_now(ref)
-            return
-        app, pick_later, key = self.app, self._pick_later, config_key_for_scope(self._scope)
-        number = app.model_picks.take(key, ref)
-        self.dismiss(None)
-        # The app runs the save: a dialog pushed from the closed picker would send its answer
-        # to the picker, which no longer reads its messages.
-        app.call_later(
-            choose_for_model,
-            app,
-            ref,
-            option,
-            lambda: _pick_if_newest(app, key, number, ref, pick_later),
+            notice=msg.MODEL_INFO_NO_ENGINE_CHOICE,
         )
 
     def action_change_engine(self) -> None:
         """Open the engine picker for the highlighted model; the model stays unchanged."""
         row = self.query_one("#picker-list", ModelList).highlighted_row()
-        ref = row.ref if row is not None else ""
-        self._open_engine_picker(
-            ref,
-            lambda option: self._save_engine(ref, option),
-            notice=msg.MODEL_INFO_NO_ENGINE_CHOICE,
-        )
+        self._open_engine_picker(row.ref if row is not None else "")
 
     def _save_engine(self, ref: str, option: engine_service.EngineOption) -> None:
         choose_for_model(self.app, ref, option, self._repaint)
