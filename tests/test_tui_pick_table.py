@@ -453,8 +453,11 @@ class _Play:
         await late._confirm(self.app, self.pilot, "n")
 
     async def _install(self, word: str) -> None:
+        task_id = self._task(word).task_id
         self.world.installs[word].set()
         await self._task_ends(word, TaskStatus.DONE)
+        # The pick is applied after DONE, and the task bar drops the task after that.
+        await self._ends(lambda: task_id not in self.app.task_bar._task_targets)
 
     async def _refuse(self, word: str) -> None:
         self.world.refused.add(word)
