@@ -61,6 +61,20 @@ def test_the_clean_up_of_a_test_ends_a_restore_timer_that_still_waits() -> None:
     assert collector_restore_timers() == []
 
 
+def test_the_clean_up_of_a_test_ends_a_restore_timer_that_is_just_starting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timer = threading.Timer(0.0, gc.set_threshold, (1, 1, 1))
+    timer.daemon = True
+    thresholds = gc.get_threshold()
+    with monkeypatch.context() as patched:
+        patched.setattr(threading, "enumerate", lambda: [timer])
+        end_collector_restore_timers()
+    timer.start()
+    timer.join()
+    assert gc.get_threshold() == thresholds
+
+
 class TestTheFixtureOfEachTest:
     @pytest.fixture(scope="class", autouse=True)
     def no_timer_is_left(self):

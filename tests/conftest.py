@@ -306,7 +306,9 @@ def end_collector_restore_timers() -> None:
     """End each restore timer, so that none changes the thresholds of a later test."""
     for timer in collector_restore_timers():
         timer.cancel()
-        timer.join()
+        # A timer that another thread is starting cannot be joined; once cancelled, it does nothing.
+        if timer.is_alive():
+            timer.join()
 
 
 @pytest.fixture(autouse=True)
