@@ -6,8 +6,9 @@ import pytest
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
+from textual.geometry import Offset, Region
 
-from _async_wait import wait_until
+from _async_wait import laid_out, wait_until
 from lilbee.catalog.models import CatalogResult
 from lilbee.catalog.types import KeyStatus
 from lilbee.cli.tui import messages as msg
@@ -78,6 +79,36 @@ def _grid_text(grid: ModelGrid) -> list[str]:
     return ["".join(segment.text for segment in grid.render_line(y)) for y in range(8)]
 
 
+def _drawn_mark(grid: ModelGrid) -> Offset | None:
+    """The place of the info mark within *grid*, once the screen shows it there."""
+    if not grid.region.size:
+        return None
+    for y, line in enumerate(_grid_text(grid)):
+        if MARK in line:
+            place = Offset(line.index(MARK), y)
+            x, screen_y = grid.region.offset + place
+            frame = grid.screen._compositor.render_strips()
+            shown = 0 <= screen_y < len(frame) and frame[screen_y].crop(x, x + 1).text == MARK
+            return place if shown else None
+    return None
+
+
+async def _aim_at_mark(pilot, grid: ModelGrid) -> Offset:
+    """Return the place of the mark within *grid*, once two frames in a row show it there."""
+    seen: list[tuple[Region, Offset | None]] = []
+
+    def steady() -> bool:
+        seen.append((grid.region, _drawn_mark(grid)))
+        return seen[-1][1] is not None and seen[-1:] == seen[-2:-1]
+
+    assert await wait_until(pilot, steady, timeout=10.0), (
+        f"the grid at {grid.region} never showed its mark in one place"
+    )
+    place = seen[-1][1]
+    assert place is not None
+    return place
+
+
 async def test_a_card_at_rest_has_no_mark_and_hover_shows_it_without_moving_anything() -> None:
     app = _GridHost([_row(LONG_NAME), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
@@ -127,6 +158,7 @@ async def test_the_selected_card_shows_the_mark_and_an_installed_one_names_both_
 async def test_a_click_on_the_mark_asks_for_details_and_installs_nothing(clicks: int) -> None:
     app = _GridHost([_row("first"), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         await pilot.click(app.grid, offset=MARK_AT, times=clicks)
         await pilot.pause()
         assert app.info == ["first"] * clicks
@@ -137,7 +169,7 @@ async def test_a_click_on_the_mark_asks_for_details_and_installs_nothing(clicks:
 async def test_the_mark_of_a_second_card_asks_for_that_card_only_on_its_line() -> None:
     app = _GridHost([_row("first"), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
+        await laid_out(pilot, app.grid)
         app.grid.focus()
         await pilot.press("right")
         await pilot.pause()
@@ -154,6 +186,7 @@ async def test_the_mark_of_a_second_card_asks_for_that_card_only_on_its_line() -
 async def test_a_double_click_elsewhere_on_the_card_still_installs() -> None:
     app = _GridHost([_row("first")])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         await pilot.click(app.grid, offset=CARD_AT, times=2)
         await pilot.pause()
         assert app.installs == ["first"]
@@ -172,6 +205,7 @@ async def test_the_tooltip_shows_only_over_the_mark() -> None:
 async def test_a_cloud_card_has_no_mark() -> None:
     app = _GridHost([_cloud_row()])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         await pilot.hover(app.grid, offset=CARD_AT)
         assert not any(MARK in line for line in _grid_text(app.grid))
         await pilot.click(app.grid, offset=MARK_AT)
@@ -406,11 +440,16 @@ async def test_the_footer_names_the_info_key(
 async def test_a_click_on_a_card_mark_opens_the_details(_no_listing) -> None:
     async with _CatalogHost().run_test(size=(120, 40)) as pilot:
         grid = await _focused_card(pilot)
-        column = grid.size.width // grid.columns_per_row
-        # The last body column of the first card holds the mark.
-        await pilot.click(grid, offset=(column - 3, 1))
-        await wait_until(pilot, lambda: isinstance(pilot.app.screen, ModelInfoModal))
-        assert isinstance(pilot.app.screen, ModelInfoModal)
+        place = await _aim_at_mark(pilot, grid)
+        region = grid.region
+        point = region.offset + place
+        landed = await pilot.click(grid, offset=place)
+        opened = await wait_until(pilot, lambda: isinstance(pilot.app.screen, ModelInfoModal))
+        assert opened, (
+            f"no details after a click at {point}, on the grid: {landed}; "
+            f"the grid was at {region}, is at {grid.region}; "
+            f"under the click now: {pilot.app.screen.get_widget_at(*point)[0]}"
+        )
 
 
 async def test_a_click_on_a_row_mark_opens_the_details(_no_listing) -> None:
