@@ -119,62 +119,21 @@ async def test_update_for_row_renders_fit_chip_text() -> None:
     async with _App().run_test(size=(80, 20)) as pilot:
         await pilot.pause()
         drawer = pilot.app.query_one(CatalogDetailDrawer)
-        chip = FitChip(level=FitLevel.FITS, headroom_gb=8.0)
+        chip = FitChip(level=FitLevel.FITS)
         drawer.update_for_row(_local_row("Llama", fit=chip))
         await pilot.pause()
         rendered = str(drawer.query_one("#catalog-detail-fit", Static).render())
-        assert "fits" in rendered.lower() or "+8" in rendered
+        assert rendered.strip() == "fits"
 
 
-async def test_render_fit_pill_handles_tight_branch() -> None:
-    from lilbee.cli.tui.widgets.catalog_detail import _render_fit_pill
-
-    chip = FitChip(level=FitLevel.TIGHT, headroom_gb=0.5)
-    rendered = _render_fit_pill(chip)
-    assert "tight" in rendered.plain.lower()
-    assert "+0.5 GB" in rendered.plain
-
-
-async def test_render_fit_pill_handles_wont_run_branch() -> None:
-    from lilbee.cli.tui.widgets.catalog_detail import _render_fit_pill
-
-    chip = FitChip(level=FitLevel.WONT_RUN, headroom_gb=-2.0)
-    rendered = _render_fit_pill(chip)
-    # Grammatical, with a positive shortfall (not the bare "won't -2.0 GB").
-    assert "won't run, short by 2.0 GB" in rendered.plain
-
-
-async def test_render_sizes_block_marks_each_fit_level() -> None:
-    """The drawer's Sizes block annotates each variant with ✓/⚠/✗ glyphs."""
+def test_the_sizes_block_gives_no_fit_for_a_size_that_was_not_judged() -> None:
     from lilbee.cli.tui.widgets.catalog_detail import _render_sizes_block
 
     variants = [
-        SizeVariant(
-            label="Q4_K_M",
-            quant="Q4_K_M",
-            size_gb=4.6,
-            ref="r/q4",
-            fit=FitChip(level=FitLevel.FITS, headroom_gb=8.0),
-        ),
-        SizeVariant(
-            label="Q5_K_M",
-            quant="Q5_K_M",
-            size_gb=5.7,
-            ref="r/q5",
-            fit=FitChip(level=FitLevel.TIGHT, headroom_gb=0.5),
-        ),
-        SizeVariant(
-            label="F16",
-            quant="F16",
-            size_gb=16.0,
-            ref="r/f16",
-            fit=FitChip(level=FitLevel.WONT_RUN, headroom_gb=-2.0),
-        ),
+        SizeVariant(label="Q4_K_M", quant="Q4_K_M", size_gb=4.6, ref="r/q4"),
+        SizeVariant(label="F16", quant="F16", size_gb=16.0, ref="r/f16"),
     ]
-    rendered = _render_sizes_block(variants)
-    assert "✓" in rendered
-    assert "⚠" in rendered
-    assert "✗" in rendered
+    assert _render_sizes_block(variants) == "Sizes\n  Q4_K_M  4.6 GB\n  F16  16.0 GB"
 
 
 async def test_description_falls_back_to_family_when_no_catalog_model() -> None:

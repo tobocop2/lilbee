@@ -21,12 +21,12 @@ class KeptAnswers:
 
     def get(self, key: str) -> dict[str, str] | None:
         """The answer kept for *key*; None when there is none or the file is damaged."""
-        return self._all().get(key)
+        return self.all().get(key)
 
     def keep(self, key: str, answer: dict[str, str]) -> None:
         """Add one answer."""
         with self._lock:
-            answers = {**self._all(), key: answer}
+            answers = {**self.all(), key: answer}
             folder = self._path.parent
             try:
                 folder.mkdir(parents=True, exist_ok=True)
@@ -41,7 +41,8 @@ class KeptAnswers:
             except OSError as exc:
                 log.debug("Could not keep an answer: %s", exc)
 
-    def _all(self) -> dict[str, dict[str, str]]:
+    def all(self) -> dict[str, dict[str, str]]:
+        """Every kept answer by key; none when the file is missing or damaged."""
         try:
             return dict(json.loads(self._path.read_text(encoding="utf-8")))
         except (OSError, ValueError, TypeError):

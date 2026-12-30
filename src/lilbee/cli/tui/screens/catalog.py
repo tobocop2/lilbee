@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
@@ -25,6 +26,7 @@ from textual.widgets import Footer, Input, Static, TabbedContent, TabPane
 from textual.worker import Worker, WorkerState
 
 from lilbee.app import engine_service
+from lilbee.app.fit import fit_judge
 from lilbee.app.models import remove_model_data
 from lilbee.app.services import get_services
 from lilbee.catalog import (
@@ -37,7 +39,6 @@ from lilbee.catalog import (
     listed_models,
     with_hub_data,
 )
-from lilbee.catalog.compat import LayoutProbes, is_probeable_file
 from lilbee.catalog.download import (
     _BYTES_PER_GB,
     ListingFailedError,
@@ -46,10 +47,9 @@ from lilbee.catalog.download import (
     preflight,
 )
 from lilbee.catalog.formatting import search_key
-from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.hf_client import hf_token
-from lilbee.catalog.models import CatalogResult, dedupe_models, estimate_min_ram_gb
-from lilbee.catalog.picks import load_answer, unchecked_picks
+from lilbee.catalog.models import CatalogResult, dedupe_models
+from lilbee.catalog.picks import peek_pick
 from lilbee.catalog.refs import (
     canonical_ref,
     first_file_ref,
@@ -73,10 +73,22 @@ from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.engine_install_flow import confirm_and_install, install_then
 from lilbee.cli.tui.format_rows import FormatRow, format_rows
 from lilbee.cli.tui.mount_guard import CallWhileOpen
+from lilbee.cli.tui.screens.catalog_fit import (
+    FitBoard,
+    FitWork,
+    Rails,
+    RowKey,
+    is_refused,
+    key_of,
+    refused_keys,
+    variant_model,
+    work_for,
+)
 from lilbee.cli.tui.screens.catalog_grouping import (
     GridSection,
     flatten_sections,
     for_you_by_role,
+    for_you_candidates,
     group_frontier_rows,
     group_task_rows_with_picks,
     listed_sections,
@@ -124,13 +136,12 @@ from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.cli.tui.widgets.task_bar_controller import download_label
 from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
+from lilbee.modelhub.fit_judge import FileAnswer, KeptFits
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
-from lilbee.modelhub.pick_check import AUTOMATIC_HEADER_BYTES, check_picks
+from lilbee.modelhub.pick_check import judge_models, runs
 from lilbee.providers.fleet.engines.base import EngineName
-from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import FitBudget, FitLevel, chip_for_size, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +218,19 @@ def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | _PullState
     return None if shortfall is None else (shortfall, "warning")
 
 
+def _unfit_reason(model: CatalogModel) -> str | None:
+    """Why *model* does not run here; None when it runs or nobody can tell.
+
+    A file that the engine refuses is left to the download, which says so itself.
+    """
+    if model.compat is ModelCompat.UNSUPPORTED:
+        return None
+    answer = fit_judge().check(model)
+    if answer is None or answer.fit is None or runs(answer.fit):
+        return None
+    return None if answer.load.answer is LoadAnswer.REFUSED else answer.fit.reason
+
+
 def _use_installed(app: LilbeeApp, model: CatalogModel) -> None:
     """Make the installed *model* the model of its role."""
     apply_model_pick(
@@ -225,13 +249,11 @@ _WORKER_FETCH_FRONTIER = "fetch_frontier_models"
 _WORKER_FETCH_FAMILIES = "fetch_families"
 _WORKER_FETCH_INSTALLED = "fetch_installed_hub_rows"
 _WORKER_CHECK_PULL = "check_pull"
-_WORKER_CHECK_PICKS = "check_picks"
-
-# Seconds after which the layout worker starts no further GGUF header read.
-_LAYOUT_PROBE_DEADLINE_S = 60.0
+_WORKER_CHECK_FITS = "check_fits"
 
 _GRID_PAGE_ROWS = 3
 _LIST_PAGE_ROWS = 10
+_RAIL_ROWS = 6
 
 # Per-tab DOM ids: f"grid-{tab_id}" / f"list-{tab_id}". Memoized on the
 # screen so each access is one dict lookup, not a DOM walk.
@@ -299,22 +321,9 @@ def _list_sections(
     return sections
 
 
-def _is_unchecked(row: LocalCatalogRow) -> bool:
-    """A pick to download that the engine has not accepted, so no chip says that it fits."""
-    if not row.featured or row.installed or row.fit is None:
-        return False
-    if row.fit.level is FitLevel.WONT_RUN:
-        return False
-    return load_answer(row.ref) is not LoadAnswer.ACCEPTED
-
-
-def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
-    """The repo and file name of the GGUF file *row* stands for; empty when it names none."""
-    if row.catalog_model is not None:
-        return row.catalog_model.hf_repo, row.catalog_model.gguf_filename
-    if row.variant is not None:
-        return row.variant.hf_repo, row.variant.filename
-    return "", ""
+def _local_rows(rows: Iterable[CatalogRow]) -> list[LocalCatalogRow]:
+    """The *rows* that are no cloud model."""
+    return [r for r in rows if r.kind == CatalogRowKind.LOCAL]
 
 
 def _shown_children(container: Widget) -> list[Widget]:
@@ -349,16 +358,6 @@ class _CatalogPane(TabPane):
         event.prevent_default()
 
 
-class _PickChecks:
-    """What one catalog has asked the engine, and the header bytes it may still read."""
-
-    def __init__(self) -> None:
-        self.running = False
-        self.shown: set[str] = set()
-        self.highlighted: set[str] = set()
-        self.budget = ByteBudget(AUTOMATIC_HEADER_BYTES)
-
-
 class CatalogScreen(CallWhileOpen, Screen[None]):
     """Model catalog with grid (default) and list views."""
 
@@ -391,11 +390,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         "- n: load more HF rows (or just keep scrolling).\n\n"
         "## Detail drawer\n"
         "- Ctrl+B: toggle the right-pane detail drawer.\n"
-        "  Shows fit chip, size variants with per-variant fit, license, description.\n\n"
+        "  Shows fit chip, size variants, license, description.\n\n"
         "## Fit chip\n"
-        "- Green 'fits +N GB': model fits with at least 1 GB headroom.\n"
-        "- Amber 'tight +N GB': model fits but within the 0..1 GB band.\n"
-        '- Red "won\'t N GB": model overflows available memory by N GB.\n\n'
+        "- Green 'fits': lilbee loads this model on this computer.\n"
+        "- Amber 'tight': lilbee loads it, with little memory left.\n"
+        '- Red "won\'t run": lilbee cannot load it here. The drawer says why.\n'
+        "- 'not checked', or no chip: lilbee did not check this model yet.\n\n"
         "## Other\n"
         "- q / Esc: back."
     )
@@ -489,7 +489,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # which hits HuggingFace on the first call of a session. Building it
         # here would block screen construction on the network.
         self._families: list[ModelFamily] = []
-        self._picks = _PickChecks()
+        self._fit = FitBoard()
         self._hf_models: list[CatalogModel] = []
         # One read of the engines, taken by the worker that fetches a page of rows.
         self._engine_reads: engine_service.EngineReads | None = None
@@ -560,12 +560,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._source_modes: dict[str, SourceMode] = {
             tab_id: SourceMode.LOCAL for tab_id in TASK_TAB_IDS
         }
-        # Hardware-fit baseline. Captured once at construction so the
-        # cached row-build path can stamp each row's fit chip without
-        # re-probing on every refresh.
-        self._fit_budget: FitBudget | None = fit_budget()
-        # GGUF files whose header the layout worker already read or tried to read.
-        self._layout_probed: set[tuple[str, str]] = set()
 
     def _grid_for_tab(self, tab_id: str) -> VerticalScroll:
         """Return (and memoize) the scroll container hosting *tab_id*'s grids.
@@ -782,8 +776,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._stop_spinner_timer()
 
     def on_screen_resume(self) -> None:
-        """Re-arm the spinner if a fetch is in flight, and go on checking the picks."""
-        self._start_pick_check()
+        """Re-arm the spinner if a fetch is in flight, and go on judging the rows."""
+        self._resume_fits()
         if self._loading_more or self._search_in_flight:
             self._sync_loading_spinner()
 
@@ -1200,33 +1194,64 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         first call of a session. Doing it during screen construction froze the
         catalog on open for as long as HuggingFace took to answer.
         """
+        self._read_kept_fits()
         try:
             return get_families(hf_client=get_services().hf_client)
         except Exception:
             log.debug("get_families failed in worker", exc_info=True)
             return []
 
-    def _start_pick_check(self) -> None:
-        """Ask the engine about the picks in front, unless a check already runs.
+    @work(thread=True, exit_on_error=False)
+    def _resume_fits(self) -> None:
+        """Take the kept answers again: a setting can change on another screen."""
+        self._read_kept_fits()
+        call_from_thread(self.app, self._start_fit_check)
 
-        The first run asks about the first pick of the tab and those on the screen,
-        inside the header limit of this catalog. Later, the highlighted pick is read
-        whatever the limit.
+    def _read_kept_fits(self) -> None:
+        """Read the kept answers off the UI thread; the catalog shows its rows without them."""
+        try:
+            call_from_thread(self.app, self._take_kept_fits, fit_judge().kept())
+        except Exception:
+            log.debug("The kept fit answers were not read", exc_info=True)
+
+    def _take_kept_fits(self, kept: KeptFits) -> None:
+        if self._fit.renew(kept):
+            self._restamp_fit()
+
+    def _start_fit_check(self) -> None:
+        """Judge the rows in front, unless a run already goes on.
+
+        The first run of a tab takes its first row, the rows on the screen, and each section up
+        to its first row that runs, inside the header limit of this catalog. Later, the
+        highlighted row is judged whatever the limit.
         """
-        if self._picks.running or not self.is_attached or self.app.screen is not self:
+        if self._fit.running or not self.is_attached or self.app.screen is not self:
             return
-        waiting = {m.hf_repo for m in unchecked_picks()}
-        chosen = [r for r in self._highlighted_refs() if r in waiting - self._picks.highlighted]
-        shown = [r for r in self._refs_on_screen() if r in waiting - self._picks.shown]
-        if not self._picks.shown:
-            chosen = []
-        shown = [r for r in shown if r not in chosen]
-        if self._picks.budget.remaining <= 0:
-            shown = []
-        if not chosen and not shown:
-            return
-        self._picks.running = True
-        self._check_picks(chosen, shown)
+        tab, board = self._active_tab_id(), self._fit
+        chosen = self._highlighted_rows() if tab in board.finished else []
+        chosen = [r for r in chosen if r.fit is None and key_of(r) not in board.chosen]
+        shown: list[LocalCatalogRow] = []
+        sections: list[list[LocalCatalogRow]] = []
+        if board.budget.remaining > 0:
+            shown = [r for r in self._rows_in_front() if key_of(r) not in board.shown]
+            sections = self._judged_sections(tab)
+            sections = [s for s in sections if board.needs_lead(s, self._installed_ref_of)]
+        chosen_work = work_for(chosen, [], self._installed_ref_of)
+        shown_work = work_for(shown, sections, self._installed_ref_of)
+        if chosen_work or shown_work:
+            board.start()
+            self._check_fits(
+                chosen_work, shown_work, {key_of(r) for r in chosen}, {key_of(r) for r in shown}
+            )
+        elif not self._families_in_flight and board.settle(tab, self._held_rows()):
+            self._restamp_fit()
+
+    def _judged_sections(self, tab: str) -> list[list[LocalCatalogRow]]:
+        """The groups of *tab* that must each lead with a row that runs."""
+        if tab == TAB_DISCOVER:
+            for_you, _collection, fresh = self._discover_sources()
+            return [*for_you_candidates(for_you), fresh]
+        return [_local_rows(grid.rows) for grid in self._active_grids()]
 
     def _active_grids(self) -> list[ModelGrid]:
         """The grids of the tab in front."""
@@ -1236,52 +1261,70 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 return list(pane.query(ModelGrid))
         return []
 
-    def _highlighted_refs(self) -> list[str]:
-        """The repo under the cursor of the focused grid."""
-        return [
-            row.ref
-            for grid in self._active_grids()
-            if grid.has_focus and grid.highlighted is not None
-            for row in grid.rows[grid.highlighted : grid.highlighted + 1]
-        ]
+    def _highlighted_rows(self) -> list[LocalCatalogRow]:
+        """The model under the cursor of the focused grid or list."""
+        row = self._highlighted_row()
+        return [] if row is None else _local_rows([row])
 
-    def _refs_on_screen(self) -> list[str]:
-        """The repo of the first row of the tab, then of each row that shows."""
+    def _rows_in_front(self) -> list[LocalCatalogRow]:
+        """The first row of the tab, then each row that shows."""
         grids = self._active_grids()
-        first = [row.ref for grid in grids for row in grid.rows[:1]][:1]
-        return list(dict.fromkeys(first + [r.ref for g in grids for r in g.rows_on_screen()]))
+        first = [row for grid in grids for row in grid.rows[:1]][:1]
+        rows = _local_rows(first + [r for grid in grids for r in grid.rows_on_screen()])
+        return list({key_of(r): r for r in rows}.values())
 
-    @work(thread=True, name=_WORKER_CHECK_PICKS, exit_on_error=False)
-    def _check_picks(self, chosen: list[str], shown: list[str]) -> None:
-        """Check *chosen*, then *shown* inside the header limit, while the catalog is in front."""
-        app = self.app
-        refused: list[str] = []
+    def _held_rows(self) -> frozenset[RowKey]:
+        """The rows under the cursor of the focused grid and under the pointer."""
+        held = [row for grid in self._active_grids() for row in grid.held_rows()]
+        return frozenset(key_of(r) for r in _local_rows(held))
 
-        def _answer(model: CatalogModel, verdict: LoadVerdict) -> None:
-            if verdict.answer is LoadAnswer.REFUSED:
-                refused.append(model.hf_repo)
-                text = msg.CATALOG_PICK_REFUSED.format(name=model.display_name)
-                call_from_thread(app, self.notify, text, severity="warning")
-                call_from_thread(app, self._fetch_families)
+    @work(thread=True, name=_WORKER_CHECK_FITS, exit_on_error=False)
+    def _check_fits(
+        self,
+        chosen: FitWork,
+        shown: FitWork,
+        chosen_keys: set[RowKey],
+        shown_keys: set[RowKey],
+    ) -> None:
+        """Judge *chosen*, then *shown* inside the header limit, while the catalog is in front."""
+        app, board = self.app, self._fit
+        refused: list[CatalogModel] = []
+
+        def _answer(model: CatalogModel, answer: FileAnswer) -> None:
+            board.record((model.ref, str(model.task)), answer.fit)
+            if answer.load.answer is LoadAnswer.REFUSED and peek_pick(model.hf_repo) is not None:
+                refused.append(model)
             else:
                 call_from_thread(app, self._restamp_fit)
 
         def _left() -> bool:
             return app.screen is not self
 
-        engine_of = get_services().model_manager.require_engine
         try:
-            check_picks(chosen, engine_of, _answer, stopped=_left)
-            budget = self._picks.budget
-            check_picks(shown, engine_of, _answer, budget=budget, stopped=_left)
+            judge = fit_judge()
+            call_from_thread(app, self._take_kept_fits, judge.kept())
+            for key, ref in chosen.installed + shown.installed:
+                board.record(key, judge.check_installed(ref, TASK_ROLE[ModelTask(key[1])]))
+            judge_models(chosen.walks, judge, _answer, stopped=_left)
+            judge_models(shown.walks, judge, _answer, budget=board.budget, stopped=_left)
             if not _left():
-                self._picks.highlighted.update(chosen)
-                self._picks.shown.update(shown)
+                board.chosen |= chosen_keys
+                board.shown |= shown_keys
         finally:
-            self._picks.running = False
+            board.running = False
+        if not _left():
+            call_from_thread(app, self._fits_landed, refused)
+
+    def _fits_landed(self, refused: list[CatalogModel]) -> None:
+        """Paint the answers of a run; the picks that replace *refused* ones are judged next."""
+        for model in refused:
+            text = msg.CATALOG_PICK_REFUSED.format(name=model.display_name)
+            self.notify(text, severity="warning")
+        self._restamp_fit()
         if refused:
-            # The picks that took the places of the refused ones have no answer yet.
-            call_from_thread(app, self._start_pick_check)
+            self._families_in_flight = True
+            self._fetch_families()
+        self.call_after_refresh(self._start_fit_check)
 
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
     def _fetch_frontier_models(self) -> list[FrontierCatalogRow]:
@@ -1444,9 +1487,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         elif name == _WORKER_FETCH_FAMILIES:
             self._families = result
             self._families_in_flight = False
-            self.call_after_refresh(self._start_pick_check)
         else:
             return False
+        self.call_after_refresh(self._start_fit_check)
         self._data_version += 1
         self._sync_loading_spinner()
         # If the user is parked on Discover, re-populate the rails so the
@@ -1624,53 +1667,22 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if cached is not None and cached.key == key:
             return cached.rows
         rows = [remote_to_row(rm) for rm in self._remote_models]
-        # Remote rows don't carry a known size; _stamp_fit no-ops on those.
+        # Another server runs these rows, so they get no chip.
         self._stamp_fit(rows)
         self._remote_rows_cache = _RowCacheEntry(key=key, rows=rows)
         return rows
 
     def _stamp_fit(self, rows: list[LocalCatalogRow]) -> None:
-        """Stamp each row's hardware-fit chip in place.
-
-        Runs only inside the cached row builders, so this is one pass per
-        data refresh, not per render. Rows whose ``sort_size`` is zero
-        (remote / unknown size) leave ``fit`` as ``None`` and the card
-        renderer omits the chip. Available-memory probe is captured once
-        at __init__; if the probe failed, every row falls through chip-less.
-        Reads only cached expert layouts: a row not yet probed gets no offload
-        credit until the layout worker restamps it.
-        """
-        cached_layouts = LayoutProbes(get_services().hf_client, cap=0)
-        for row in rows:
-            layout_of = partial(cached_layouts.layout, *_row_entry_file(row))
-            row.fit = chip_for_size(row.sort_size, self._fit_budget, layout_of)
-            row.unchecked = _is_unchecked(row)
-        self._probe_layouts_in_background(rows)
-
-    def _probe_layouts_in_background(self, rows: list[LocalCatalogRow]) -> None:
-        """Start a worker that reads the GGUF header of each row the offload room can help."""
-        budget = self._fit_budget
-        if budget is None or not budget.offload_headroom_bytes:
-            return
-        files = {_row_entry_file(row) for row in rows if row.sort_size > 0}
-        files = {f for f in files if is_probeable_file(f[1]) and f not in self._layout_probed}
-        if not files:
-            return
-        self._layout_probed |= files
-        self.run_worker(partial(self._probe_layouts, sorted(files)), thread=True)
-
-    def _probe_layouts(self, files: list[tuple[str, str]]) -> None:
-        """Read the layouts of *files* off the UI thread, then restamp the rows."""
-        probes = LayoutProbes(
-            get_services().hf_client, cap=len(files), deadline_s=_LAYOUT_PROBE_DEADLINE_S
-        )
-        probes.prefetch(files)
-        call_from_thread(self, self._restamp_fit)
+        """Stamp each row with the answer there is now; it reads no file and no network."""
+        self._fit.stamp(rows, self._installed_ref_of)
 
     def _restamp_fit(self) -> None:
-        """Rebuild the cached rows so their fit chips read the probed layouts."""
+        """Rebuild the cached rows, and the drawer, with the answers there are now."""
         self._data_version += 1
         self._refresh_view()
+        grid = self._focused_grid()
+        if grid is not None and grid.highlighted is not None:
+            self._update_drawer_for_grid(grid, grid.highlighted)
 
     def _build_rows(self) -> list[LocalCatalogRow]:
         """Build filtered table rows from current data sources."""
@@ -1841,7 +1853,14 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # "Cloud" section appended below.
         frontier_only = [r for r in tab_rows if r.kind == CatalogRowKind.FRONTIER]
         unlisted = [r for r in local_tab_rows if r.listed_by is None]
-        sections = [s for s in group_task_rows_with_picks(unlisted, task_label) if s.rows]
+        checked = active_tab in self._fit.finished
+        grouped = group_task_rows_with_picks(unlisted, task_label, checked)
+        sections = [s for s in grouped if s.rows]
+        if not search:
+            held = self._held_rows()
+            for section in sections:
+                place = (active_tab, section.heading)
+                section.rows = list(self._fit.arrange(place, _local_rows(section.rows), held))
         listed = listed_sections(local_tab_rows, self._list_notes())
         cloud = [GridSection(heading="Cloud", rows=list(frontier_only))] if frontier_only else []
         hf_count = _hf_count(hf_rows, active_task)
@@ -2025,7 +2044,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._maybe_prefetch_on_grid_nav()
         self._reveal_scroll_hint_at_catalog_end()
         self._update_drawer_for_grid(event.grid, event.index)
-        self._start_pick_check()
+        self.call_after_refresh(self._start_fit_check)
+
+    @on(ModelList.OptionHighlighted)
+    def _on_list_highlighted(self) -> None:
+        """Judge the model under the cursor of the list."""
+        self._start_fit_check()
 
     def _update_drawer_for_grid(self, grid: ModelGrid, index: int) -> None:
         """Push the focused row into the drawer; no-op if drawer is detached."""
@@ -2475,6 +2499,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if not self._activation_settled:
             return
         self._active_tab_id_cache = new_tab
+        if self._fit.open_tab(new_tab, self._all_judged_rows()):
+            self._grid_cache_keys.pop(new_tab, None)
+        self.call_after_refresh(self._start_fit_check)
         # Stale per-tab widget caches survive across tab activations,
         # but if the user switched after a remount, the cached handle
         # may be detached. _grid_for_tab/_list_for_tab validate via
@@ -2512,50 +2539,69 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _populate_discover_rails(self) -> None:
         """Push three curated row slices into the Discover landing.
 
-        - For You: one runnable pick per role, in role order. Only rows the
-          engine can load and the host cannot prove will not run, measured
-          rows first, so every card is a one-click install rather than a
-          coin flip.
+        - For You: one pick per role, in role order, without the rows that do
+          not run here.
         - Your Collection: every installed local row + every activated
           cloud API. Mirrors the Library tab's spirit but capped to a
           single rail-friendly slice.
         - Fresh on the Hub: most-downloaded non-featured HF rows as a
           recency-ish proxy (the API doesn't expose 'newly uploaded' as
           a sort key today; downloads-desc surfaces buzzy recent uploads),
-          skipping rows For You already took.
+          skipping rows For You already took and rows that do not run here.
         """
         try:
             rails = self.query_one("#discover-rails", DiscoverRails)
         except Exception:
             return
+        judged = self._all_judged_rows()
+        rows = self._fit.arrange_rails(
+            TAB_DISCOVER,
+            rails.shown_rows(),
+            refused_keys(judged),
+            self._offered_rows,
+            self._held_rows(),
+        )
+        _sources, collection, _fresh = self._discover_sources()
+        none_left = not rows["for_you"] and any(map(is_refused, judged))
+        rails.set_rails(
+            for_you=rows["for_you"],
+            collection=collection[:_RAIL_ROWS],
+            fresh=rows["fresh"],
+            for_you_note=msg.CATALOG_NONE_RUNS if none_left else "",
+        )
+
+    def _all_judged_rows(self) -> list[LocalCatalogRow]:
+        """Every row that Discover can offer for a download."""
+        hf_rows = self._all_hf_rows() if self._hf_fetched_any() else []
+        return self._all_family_rows() + self._all_installed_rows() + hf_rows
+
+    def _discover_sources(
+        self,
+    ) -> tuple[list[LocalCatalogRow], list[LocalCatalogRow], list[LocalCatalogRow]]:
+        """The rows that each rail chooses from: For You, Your Collection, Fresh."""
         family_rows = self._all_family_rows()
         hf_rows = self._all_hf_rows() if self._hf_fetched_any() else []
-        remote_rows = self._all_remote_rows()
         installed_rows = self._all_installed_rows()
-        for_you = for_you_by_role(family_rows + installed_rows + hf_rows)
         listed_rows = [r for r in hf_rows if r.listed_by is not None]
-        local_rows = family_rows + installed_rows + listed_rows + remote_rows
-        collection = [r for r in local_rows if r.installed][:6]
-        taken_refs = {r.ref for r in for_you}
-        fresh = sorted(
-            (r for r in hf_rows if not r.featured and r.ref not in taken_refs),
-            key=lambda r: -r.sort_downloads,
-        )[:6]
-        rails.set_rails(for_you=for_you, collection=collection, fresh=fresh)
+        local_rows = family_rows + installed_rows + listed_rows + self._all_remote_rows()
+        fresh = sorted((r for r in hf_rows if not r.featured), key=lambda r: -r.sort_downloads)
+        return (
+            family_rows + installed_rows + hf_rows,
+            [r for r in local_rows if r.installed],
+            fresh,
+        )
+
+    def _offered_rows(self, hidden: frozenset[RowKey]) -> Rails:
+        """The rows of the two rails that offer a download, without the *hidden* ones."""
+        sources, _collection, fresh = self._discover_sources()
+        for_you = for_you_by_role(sources, hidden)
+        taken = {r.ref for r in for_you}
+        left = [r for r in fresh if r.ref not in taken and key_of(r) not in hidden]
+        return {"for_you": for_you, "fresh": left[:_RAIL_ROWS]}
 
     def _install_variant(self, variant: ModelVariant, family: ModelFamily) -> None:
         """Convert a variant back to a CatalogModel and trigger install."""
-        entry = CatalogModel(
-            hf_repo=variant.hf_repo,
-            gguf_filename=variant.filename,
-            size_gb=variant.size_mb / 1024,
-            min_ram_gb=estimate_min_ram_gb(variant.size_mb / 1024),
-            description=family.description,
-            featured=True,
-            downloads=0,
-            task=family.task,
-        )
-        self._install_model(entry)
+        self._install_model(variant_model(variant, family))
 
     def _install_model(self, model: CatalogModel) -> None:
         if len(model.formats) > 1:
@@ -2565,9 +2611,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
 
     def _offer_formats(self, model: CatalogModel) -> None:
         """Work out the format rows off the UI thread (a safetensors row reads the Hub)."""
-        rows = format_rows(model, self._fit_budget, LayoutProbes(get_services().hf_client))
-        if model.featured and load_answer(model.hf_repo) is not LoadAnswer.ACCEPTED:
-            rows = [r if r.fit is FitLevel.WONT_RUN else replace(r, fit=None) for r in rows]
+        rows = format_rows(model, fit_judge().kept())
         call_from_thread(self, self._pick_format, model, rows)
 
     def _pick_format(self, model: CatalogModel, rows: list[FormatRow]) -> None:
@@ -2590,10 +2634,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _install_format(self, model: CatalogModel) -> None:
         if self._is_pending(model):
             return
+        self._start_pull_check(self.app, model)
+
+    def _start_pull_check(
+        self, app: LilbeeApp, model: CatalogModel, confirmed: bool = False
+    ) -> None:
+        """Check the pull of *model* in a worker; *confirmed* after a yes to a bad fit."""
         # The pull is the app's task, so the check is an app worker: closing the
         # catalog during the check must not cancel it or drop its verdict.
-        app = self.app
-        app.run_worker(partial(self._check_pull, app, model), thread=True, name=_WORKER_CHECK_PULL)
+        check = partial(self._check_pull, app, model, confirmed)
+        app.run_worker(check, thread=True, name=_WORKER_CHECK_PULL)
 
     def _is_pending(self, model: CatalogModel) -> bool:
         """Say so and return True when a pull of *model* is queued or running."""
@@ -2612,7 +2662,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if not self._is_pending(model):
             self._enqueue_download(model)
 
-    def _check_pull(self, app: LilbeeApp, model: CatalogModel) -> None:
+    def _confirm_unfit(self, app: LilbeeApp, model: CatalogModel, reason: str) -> None:
+        """Ask before the download of a model that does not run here."""
+
+        def _after_confirm(verdict: bool | None) -> None:
+            if verdict:
+                self._start_pull_check(app, model, confirmed=True)
+
+        body = msg.CATALOG_UNFIT_BODY.format(name=model.display_name, reason=reason)
+        app.push_screen(ConfirmDialog(msg.CATALOG_UNFIT_TITLE, body), _after_confirm)
+
+    def _check_pull(self, app: LilbeeApp, model: CatalogModel, confirmed: bool = False) -> None:
         """Run the pull plan off the UI thread, then enqueue *model* or say why not.
 
         The plan asks the Hub, so the UI thread must not wait on it. The check
@@ -2622,6 +2682,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """
         refusal = _pull_refusal(model)
         if refusal is None:
+            if not confirmed and (reason := _unfit_reason(model)) is not None:
+                call_from_thread(app, self._confirm_unfit, app, model, reason)
+                return
             role = TASK_ROLE.get(model.task)
             if role is not None and self._offer_or_save_engine(app, model, role):
                 return

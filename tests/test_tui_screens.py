@@ -15438,6 +15438,7 @@ def test_catalog_on_screen_resume_re_arms_only_when_loading():
     screen = CatalogScreen()
     screen._loading_more = False
     screen._search_in_flight = False
+    screen._resume_fits = lambda: None  # no app runs, so no worker can
     with patch.object(screen, "_sync_loading_spinner") as sync:
         screen.on_screen_resume()
         sync.assert_not_called()

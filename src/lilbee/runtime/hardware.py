@@ -3,23 +3,20 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 from cachetools import TTLCache, cached
 from pydantic import BaseModel
 
-from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import CatalogModel, ModelFamily
 from lilbee.core.config import cfg
 
 if TYPE_CHECKING:
     from lilbee.providers.model_cache import CardMemory
 
-_BYTES_PER_GB = 1024**3
-_FITS_HEADROOM_BYTES = 1 * _BYTES_PER_GB
 _MEMORY_PROBE_TTL_S = 60.0
 
 # The probe is an nvidia-smi subprocess; the catalog stamps a fit
@@ -41,177 +38,42 @@ FIT_RANK: dict[FitLevel, int] = {level: rank for rank, level in enumerate(FitLev
 
 @dataclass(frozen=True)
 class FitChip:
+    """What the planner says about one model on this computer."""
+
     level: FitLevel
-    headroom_gb: float
-
-
-def compute_fit(model_size_bytes: int, available_bytes: int) -> FitChip:
-    """Classify how a model footprint fits the available memory budget.
-
-    Headroom_gb is positive when the model fits and negative when it
-    won't. The 1 GB band between FITS and TIGHT leaves room for the
-    inference runtime, KV cache, and OS overhead beyond the raw weight
-    file.
-    """
-    headroom_bytes = available_bytes - model_size_bytes
-    headroom_gb = headroom_bytes / _BYTES_PER_GB
-    if headroom_bytes >= _FITS_HEADROOM_BYTES:
-        level = FitLevel.FITS
-    elif headroom_bytes >= 0:
-        level = FitLevel.TIGHT
-    else:
-        level = FitLevel.WONT_RUN
-    return FitChip(level=level, headroom_gb=headroom_gb)
-
-
-def size_bytes_of(size_gb: float) -> int:
-    """The whole bytes in a footprint of *size_gb*."""
-    return int(size_gb * _BYTES_PER_GB)
-
-
-def chip_for_size(
-    size_gb: float, budget: FitBudget | None, layout_of: Callable[[], ExpertLayout]
-) -> FitChip | None:
-    """Fit chip for a *size_gb* footprint, or None when it cannot be measured.
-
-    The chip shows the room left, so it reads the layout at every size.
-    """
-    if budget is None or size_gb <= 0:
-        return None
-    return compute_fit(size_bytes_of(size_gb), budget.pool_for(False, layout_of))
-
-
-def fit_for_size(
-    size_gb: float, budget: FitBudget | None, layout_of: Callable[[], ExpertLayout]
-) -> FitLevel | None:
-    """Fit level for a *size_gb* footprint, or None when it cannot be measured.
-
-    The layout is read only where it can change the level.
-    """
-    if budget is None or size_gb <= 0:
-        return None
-    size_bytes = size_bytes_of(size_gb)
-    return compute_fit(size_bytes, budget.bytes_for(size_bytes, layout_of)).level
+    reason: str = ""
+    """Why the model does not run; empty for one that runs."""
 
 
 def make_fit_filter(
-    worst: FitLevel | None,
-    budget: FitBudget | None,
-    layout_of: Callable[[CatalogModel], ExpertLayout],
+    worst: FitLevel | None, fit_of: Callable[[CatalogModel], FitChip | None]
 ) -> Callable[[CatalogModel], bool] | None:
     """Row predicate for a *worst* acceptable fit, or None when no fit was asked for.
 
-    A row whose fit cannot be measured is kept.
+    A row that was not judged is kept.
     """
     if worst is None:
         return None
     worst_rank = FIT_RANK[worst]
 
     def keep(model: CatalogModel) -> bool:
-        level = fit_for_size(model.size_gb, budget, lambda: layout_of(model))
-        return level is None or FIT_RANK[level] <= worst_rank
+        chip = fit_of(model)
+        return chip is None or FIT_RANK[chip.level] <= worst_rank
 
     return keep
 
 
-class _LayoutFile(Protocol):
-    """A catalog row that names one GGUF file and its size."""
-
-    @property
-    def hf_repo(self) -> str: ...
-
-    @property
-    def gguf_filename(self) -> str: ...
-
-    @property
-    def size_gb(self) -> float: ...
-
-
-def make_fit_warmup(
-    budget: FitBudget | None,
-    prefetch: Callable[[Iterable[tuple[str, str]]], None],
-) -> Callable[[Iterable[_LayoutFile]], None] | None:
-    """Reader of the layouts that *budget* needs for a batch of rows, or None without a budget.
-
-    Only a row inside the layout window is read, so the batch reads at once what the
-    fit check would otherwise read one row at a time.
-    """
-    if budget is None:
-        return None
-
-    def warm(rows: Iterable[_LayoutFile]) -> None:
-        prefetch(
-            (row.hf_repo, row.gguf_filename)
-            for row in rows
-            if row.size_gb > 0 and budget.needs_layout(size_bytes_of(row.size_gb))
-        )
-
-    return warm
-
-
 @dataclass(frozen=True)
 class FitBudget:
-    """The memory a model may use: every card, the largest card, and the RAM expert offload adds.
-
-    Neither card figure holds the offload headroom. ``pool`` is the only place that adds it.
-    """
+    """The memory of this computer that a fit answer was given for."""
 
     fleet_bytes: int
     card_bytes: int
     offload_headroom_bytes: int = 0
 
-    def pool(self, one_card: bool, layout: ExpertLayout) -> int:
-        """The bytes a model may use.
-
-        An engine that runs a model on one card never offloads experts, so it gets the card
-        alone. Any other engine gets every card, plus the offload headroom only when the GGUF
-        header names experts. A model whose layout is unknown reads as dense.
-        """
-        if one_card:
-            return self.card_bytes
-        if layout is ExpertLayout.SPARSE:
-            return self.fleet_bytes + self.offload_headroom_bytes
-        return self.fleet_bytes
-
-    def pool_for(self, one_card: bool, layout_of: Callable[[], ExpertLayout]) -> int:
-        """The bytes a model may use, asking *layout_of* only when the headroom can count."""
-        if one_card or not self.offload_headroom_bytes:
-            return self.pool(one_card, ExpertLayout.UNKNOWN)
-        return self.pool(False, layout_of())
-
-    def needs_layout(self, size_bytes: int) -> bool:
-        """True when the expert layout can change the fit level of a model of *size_bytes*.
-
-        A model that fits the cards with room to spare, or does not fit even with the
-        offload headroom, reads the same level for every layout.
-        """
-        return (
-            self.offload_headroom_bytes > 0
-            and self.fleet_bytes - size_bytes < _FITS_HEADROOM_BYTES
-            and size_bytes <= self.fleet_bytes + self.offload_headroom_bytes
-        )
-
-    def bytes_for(self, size_bytes: int, layout_of: Callable[[], ExpertLayout]) -> int:
-        """The bytes that give a model of *size_bytes* its fit level.
-
-        The layout is read only where it can change that level.
-        """
-        if self.needs_layout(size_bytes):
-            return self.pool_for(False, layout_of)
-        return self.fleet_bytes + self.offload_headroom_bytes
-
 
 def fit_budget() -> FitBudget | None:
-    """Memory available to a model after ``cfg.gpu_memory_fraction``, or None on probe failure.
-
-    A model that an engine splits across cards is sized against every card together; a
-    model that an engine runs on one card is sized against the largest card. The engine
-    of the model picks the figure, and the fleet planner decides the exact placement at
-    load time.
-
-    Single entry point so the TUI, the HTTP catalog handler and MCP classify fit against the
-    same numbers; otherwise the same model would chip differently in each surface.
-    """
+    """Memory available to a model after ``cfg.gpu_memory_fraction``, or None on probe failure."""
     try:
         memory = _probe_available_memory(cfg.gpu_memory_fraction)
     except Exception:

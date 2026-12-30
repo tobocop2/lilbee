@@ -2,7 +2,7 @@
 
 Focus-following: the catalog screen wires ``ModelGrid.Highlighted`` to
 ``CatalogDetailDrawer.update_for_row``. The drawer renders the focused
-row's name, fit chip, every size variant with its per-variant fit, the
+row's name, fit chip, every size variant, the
 license, and a description preview. Visibility toggles via the
 ``-collapsed`` CSS class so width changes are a single layout pass.
 """
@@ -32,7 +32,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     LocalCatalogRow,
     SizeVariant,
 )
-from lilbee.cli.tui.widgets.catalog_card_shared import _render_fit_pill
+from lilbee.cli.tui.widgets.catalog_card_shared import _render_fit_line
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -105,11 +105,11 @@ class CatalogDetailDrawer(Vertical):
         if row.unchecked:
             fit_widget.update(msg.CATALOG_NOT_CHECKED)
         elif row.fit is not None:
-            fit_widget.update(_render_fit_pill(row.fit))
+            fit_widget.update(_render_fit_line(row.fit))
         else:
             fit_widget.update("")
         sizes = self.query_one("#catalog-detail-sizes", Static)
-        sizes.update(_render_sizes_block(row.size_variants, chips=not row.unchecked))
+        sizes.update(_render_sizes_block(row.size_variants))
         license_widget = self.query_one("#catalog-detail-license", Static)
         license_widget.update(_license_text(row))
         compat_widget = self.query_one("#catalog-detail-compat", Static)
@@ -132,14 +132,13 @@ class CatalogDetailDrawer(Vertical):
         )
 
 
-def _render_sizes_block(variants: list[SizeVariant], *, chips: bool = True) -> str:
+def _render_sizes_block(variants: list[SizeVariant]) -> str:
     """Multi-line plain-text listing of every variant the row carries."""
     if not variants:
         return ""
     lines = ["Sizes"]
     for v in variants:
-        suffix = f"  {_fit_glyph(v.fit)}" if chips and v.fit is not None else ""
-        lines.append(f"  {v.label}  {v.size_gb:.1f} GB{suffix}")
+        lines.append(f"  {v.label}  {v.size_gb:.1f} GB")
     return "\n".join(lines)
 
 
@@ -233,7 +232,7 @@ def _formats_block(row: LocalCatalogRow, installed_ref: str | None = None) -> Co
         parts: list[str | Content] = [f"  {fmt.value}  "]
         if fmt == model.format:
             parts.append(f"{model.size_gb:.1f} GB  ")
-            if row.fit is not None and not row.unchecked:
+            if row.fit is not None:
                 parts.append(f"{_fit_glyph(row.fit)}  ")
         parts.append(_format_engine(model, fmt, installed_ref if fmt == model.format else None))
         lines.append(Content.assemble(*parts))

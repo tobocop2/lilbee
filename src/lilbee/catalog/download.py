@@ -1026,6 +1026,12 @@ def _mmproj_rank(filename: str) -> tuple[bool, str]:
     return (quant_label(filename) not in FLOAT_QUANTS, filename)
 
 
+def pick_projector(names: Iterable[str], pattern: str = DEFAULT_MMPROJ_PATTERN) -> str | None:
+    """The projector among the repo files *names* that a pull fetches; None without one."""
+    matches = [name for name in names if fnmatch.fnmatch(name, pattern)]
+    return min(matches, key=_mmproj_rank) if matches else None
+
+
 class ProjectorListingError(RuntimeError):
     """The Hub listing that names a repo's projector could not be read."""
 
@@ -1041,8 +1047,7 @@ def _resolve_mmproj_filename(hf_repo: str, pattern: str) -> str | None:
             f"Could not look for the vision projector of {hf_repo}: {str(exc).rstrip('.')}. "
             "Run the pull again to fetch it."
         ) from exc
-    matches = [name for name in names if fnmatch.fnmatch(name, pattern)]
-    return min(matches, key=_mmproj_rank) if matches else None
+    return pick_projector(names, pattern)
 
 
 def engine_load_check(engine: EngineAdapter, token: HfToken) -> LoadCheck:

@@ -489,9 +489,10 @@ class ModelManager:
     def _require_loadable(entry: CatalogModel, on_notice: Callable[[str], None] | None) -> None:
         """Refuse an offered model that the engine cannot load, before its weights download."""
         # heavy: lilbee.catalog (>50ms; huggingface_hub fanout)
+        from lilbee.app.fit import fit_judge
         from lilbee.modelhub.pick_check import require_loadable
 
-        require_loadable(entry, on_notice)
+        require_loadable(entry, fit_judge(), on_notice)
 
     @staticmethod
     def _log_memory_need(entry: CatalogModel, engine: "EngineAdapter | None") -> str | None:

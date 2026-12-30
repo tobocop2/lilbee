@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import pytest
 
 from conftest import make_test_catalog_model
-from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.models import ModelFamily, ModelVariant
-from lilbee.catalog.types import ModelTask
 from lilbee.providers.model_cache import CardMemory
 from lilbee.runtime.hardware import (
     FIT_RANK,
@@ -15,99 +13,12 @@ from lilbee.runtime.hardware import (
     FitChip,
     FitLevel,
     SizeVariantInfo,
-    chip_for_size,
-    compute_fit,
     family_size_variants,
     fit_budget,
-    fit_for_size,
     make_fit_filter,
-    make_fit_warmup,
-    size_bytes_of,
 )
 
 _GB = 1024**3
-
-
-def _unknown() -> ExpertLayout:
-    return ExpertLayout.UNKNOWN
-
-
-def _unknown_of(_model: object) -> ExpertLayout:
-    return ExpertLayout.UNKNOWN
-
-
-def _flat(total: int) -> FitBudget:
-    """A budget whose fleet and largest card are the same *total* bytes, with no offload."""
-    return FitBudget(fleet_bytes=total, card_bytes=total)
-
-
-def test_fits_when_headroom_at_least_one_gb() -> None:
-    chip = compute_fit(model_size_bytes=4 * _GB, available_bytes=8 * _GB)
-    assert chip.level is FitLevel.FITS
-    assert chip.headroom_gb == 4.0
-
-
-def test_tight_when_headroom_under_one_gb() -> None:
-    chip = compute_fit(model_size_bytes=int(7.5 * _GB), available_bytes=8 * _GB)
-    assert chip.level is FitLevel.TIGHT
-    assert 0 <= chip.headroom_gb < 1
-
-
-def test_tight_at_exact_zero_headroom() -> None:
-    chip = compute_fit(model_size_bytes=8 * _GB, available_bytes=8 * _GB)
-    assert chip.level is FitLevel.TIGHT
-    assert chip.headroom_gb == 0.0
-
-
-def test_wont_run_when_oversized() -> None:
-    chip = compute_fit(model_size_bytes=10 * _GB, available_bytes=8 * _GB)
-    assert chip.level is FitLevel.WONT_RUN
-    assert chip.headroom_gb == -2.0
-
-
-def test_fits_at_exact_one_gb_boundary() -> None:
-    chip = compute_fit(model_size_bytes=7 * _GB, available_bytes=8 * _GB)
-    assert chip.level is FitLevel.FITS
-    assert chip.headroom_gb == 1.0
-
-
-def test_chip_is_immutable() -> None:
-    import dataclasses
-
-    chip = compute_fit(model_size_bytes=4 * _GB, available_bytes=8 * _GB)
-    try:
-        chip.level = FitLevel.WONT_RUN  # type: ignore[misc]
-    except dataclasses.FrozenInstanceError:
-        return
-    raise AssertionError("FitChip should be frozen")
-
-
-def test_fit_for_size_classifies_a_footprint_against_the_budget() -> None:
-    assert fit_for_size(4.0, _flat(8 * _GB), _unknown) is FitLevel.FITS
-    assert fit_for_size(7.5, _flat(8 * _GB), _unknown) is FitLevel.TIGHT
-    assert fit_for_size(10.0, _flat(8 * _GB), _unknown) is FitLevel.WONT_RUN
-
-
-def test_fit_for_size_is_unknown_without_a_budget() -> None:
-    assert fit_for_size(4.0, None, _unknown) is None
-
-
-def test_fit_for_size_is_unknown_without_a_size() -> None:
-    assert fit_for_size(0.0, _flat(8 * _GB), _unknown) is None
-
-
-def test_chip_for_size_returns_the_full_chip_for_a_footprint() -> None:
-    eight = _flat(8 * _GB)
-    assert chip_for_size(4.0, eight, _unknown) == FitChip(level=FitLevel.FITS, headroom_gb=4.0)
-    assert chip_for_size(10.0, eight, _unknown) == FitChip(
-        level=FitLevel.WONT_RUN, headroom_gb=-2.0
-    )
-
-
-def test_chip_for_size_is_unknown_without_a_budget_or_size() -> None:
-    assert chip_for_size(4.0, None, _unknown) is None
-    assert chip_for_size(0.0, _flat(8 * _GB), _unknown) is None
-    assert chip_for_size(-1.0, _flat(8 * _GB), _unknown) is None
 
 
 def test_fit_rank_covers_every_level_best_first() -> None:
@@ -115,35 +26,26 @@ def test_fit_rank_covers_every_level_best_first() -> None:
     assert [FIT_RANK[level] for level in FitLevel] == [0, 1, 2]
 
 
-def test_make_fit_filter_returns_no_predicate_without_a_threshold() -> None:
-    assert make_fit_filter(None, _flat(8 * _GB), _unknown_of) is None
+def test_no_threshold_makes_no_filter() -> None:
+    assert make_fit_filter(None, lambda model: FitChip(FitLevel.FITS)) is None
 
 
-def test_fit_filter_keeps_rows_no_worse_than_the_threshold() -> None:
-    keep = make_fit_filter(FitLevel.TIGHT, _flat(8 * _GB), _unknown_of)
+@pytest.mark.parametrize(
+    ("worst", "kept"),
+    [
+        (FitLevel.FITS, ["fits", "not judged"]),
+        (FitLevel.TIGHT, ["fits", "tight", "not judged"]),
+        (FitLevel.WONT_RUN, ["fits", "tight", "wont_run", "not judged"]),
+    ],
+)
+def test_the_filter_keeps_the_rows_no_worse_than_the_threshold_and_the_unjudged(
+    worst: FitLevel, kept: list[str]
+) -> None:
+    chips = {str(level): FitChip(level) for level in FitLevel}
+    keep = make_fit_filter(worst, lambda model: chips.get(model.hf_repo))
     assert keep is not None
-    assert keep(make_test_catalog_model(size_gb=4.0)) is True
-    assert keep(make_test_catalog_model(size_gb=7.5)) is True
-    assert keep(make_test_catalog_model(size_gb=10.0)) is False
-
-
-def test_fit_filter_at_fits_drops_a_tight_row() -> None:
-    keep = make_fit_filter(FitLevel.FITS, _flat(8 * _GB), _unknown_of)
-    assert keep is not None
-    assert keep(make_test_catalog_model(size_gb=7.5)) is False
-
-
-def test_fit_filter_keeps_a_row_whose_size_is_unknown() -> None:
-    """An unmeasurable row is kept: the host cannot prove it will not run."""
-    keep = make_fit_filter(FitLevel.FITS, _flat(8 * _GB), _unknown_of)
-    assert keep is not None
-    assert keep(make_test_catalog_model(size_gb=0.0)) is True
-
-
-def test_fit_filter_keeps_every_row_when_the_memory_probe_failed() -> None:
-    keep = make_fit_filter(FitLevel.FITS, None, _unknown_of)
-    assert keep is not None
-    assert keep(make_test_catalog_model(size_gb=500.0)) is True
+    names = [*chips, "not judged"]
+    assert [n for n in names if keep(make_test_catalog_model(hf_repo=n))] == kept
 
 
 def _fake_card_memory(monkeypatch, *, fleet_gb: int, card_gb: int) -> None:
@@ -308,115 +210,3 @@ def test_fit_budget_keeps_the_offload_headroom_out_of_both_figures(monkeypatch) 
     _fake_card_memory(monkeypatch, fleet_gb=64, card_gb=16)
     monkeypatch.setattr(hardware, "_expert_offload_headroom", lambda: 3 * _GB)
     assert fit_budget() == FitBudget(32 * _GB, 8 * _GB, offload_headroom_bytes=3 * _GB)
-
-
-# A host with one 8 GiB card at 0.75 (6 GiB usable) and 24 GiB of RAM headroom for offload.
-_CARD = 6 * _GB
-_ROOM = 24 * _GB
-_OFFLOAD = FitBudget(fleet_bytes=_CARD, card_bytes=_CARD, offload_headroom_bytes=_ROOM)
-
-
-def test_pool_gives_a_one_card_engine_the_card_and_never_the_headroom() -> None:
-    for layout in ExpertLayout:
-        assert _OFFLOAD.pool(True, layout) == _CARD
-
-
-def test_pool_adds_the_headroom_for_a_sparse_header() -> None:
-    assert _OFFLOAD.pool(False, ExpertLayout.SPARSE) == _CARD + _ROOM
-
-
-def test_pool_withholds_the_headroom_from_a_dense_or_unknown_header() -> None:
-    assert _OFFLOAD.pool(False, ExpertLayout.DENSE) == _CARD
-    assert _OFFLOAD.pool(False, ExpertLayout.UNKNOWN) == _CARD
-
-
-def test_pool_without_offload_is_the_plain_figure_for_every_layout() -> None:
-    plain = FitBudget(fleet_bytes=_CARD, card_bytes=_CARD)
-    for layout in ExpertLayout:
-        assert plain.pool(False, layout) == _CARD
-
-
-def _layout(layout: ExpertLayout) -> tuple[Callable[[], ExpertLayout], list[int]]:
-    """A layout reader that answers *layout*; the list counts its calls."""
-    calls: list[int] = []
-
-    def read() -> ExpertLayout:
-        calls.append(1)
-        return layout
-
-    return read, calls
-
-
-def test_pool_for_asks_for_the_layout_only_where_the_headroom_can_count() -> None:
-    read, calls = _layout(ExpertLayout.SPARSE)
-    assert _OFFLOAD.pool_for(True, read) == _CARD
-    assert FitBudget(fleet_bytes=_CARD, card_bytes=_CARD).pool_for(False, read) == _CARD
-    assert calls == []
-    assert _OFFLOAD.pool_for(False, read) == _CARD + _ROOM
-    assert calls == [1]
-
-
-def test_a_dense_header_gets_no_headroom_whatever_the_model_does() -> None:
-    read, _ = _layout(ExpertLayout.DENSE)
-    assert _OFFLOAD.pool_for(False, read) == _CARD
-
-
-def test_the_layout_window_is_where_the_headroom_changes_the_fit_level() -> None:
-    assert _OFFLOAD.needs_layout(int(0.5 * _GB)) is False  # fits the card with room to spare
-    assert _OFFLOAD.needs_layout(int(8.5 * _GB)) is True  # wont_run on the card alone
-    assert _OFFLOAD.needs_layout(int(60 * _GB)) is False  # wont_run even with the room
-    plain = FitBudget(fleet_bytes=_CARD, card_bytes=_CARD)
-    assert plain.needs_layout(int(8.5 * _GB)) is False
-
-
-def test_bytes_for_reads_the_layout_inside_the_window_only() -> None:
-    read, calls = _layout(ExpertLayout.DENSE)
-    assert _OFFLOAD.bytes_for(int(8.5 * _GB), read) == _CARD
-    assert calls == [1]
-    assert _OFFLOAD.bytes_for(int(0.5 * _GB), read) == _CARD + _ROOM
-    assert calls == [1]
-
-
-def test_fit_for_size_reads_no_layout_where_it_cannot_change_the_level() -> None:
-    read, calls = _layout(ExpertLayout.DENSE)
-    assert fit_for_size(0.5, _OFFLOAD, read) is FitLevel.FITS
-    assert fit_for_size(60.0, _OFFLOAD, read) is FitLevel.WONT_RUN
-    assert calls == []
-    assert fit_for_size(8.5, _OFFLOAD, read) is FitLevel.WONT_RUN
-    assert calls == [1]
-
-
-def test_the_chip_reads_the_layout_at_every_size() -> None:
-    read, calls = _layout(ExpertLayout.SPARSE)
-    chip = chip_for_size(0.5, _OFFLOAD, read)
-    assert chip == FitChip(level=FitLevel.FITS, headroom_gb=29.5)
-    assert calls == [1]
-
-
-def test_the_fit_filter_drops_a_dense_model_the_headroom_would_have_kept() -> None:
-    layouts = {"dense": ExpertLayout.DENSE, "sparse": ExpertLayout.SPARSE}
-    keep = make_fit_filter(FitLevel.FITS, _OFFLOAD, lambda model: layouts[model.hf_repo])
-    assert keep is not None
-    for task in (ModelTask.CHAT, ModelTask.EMBEDDING):
-        assert keep(make_test_catalog_model(size_gb=8.5, task=task, hf_repo="dense")) is False
-        assert keep(make_test_catalog_model(size_gb=8.5, task=task, hf_repo="sparse")) is True
-
-
-def test_size_bytes_of_is_whole_bytes() -> None:
-    assert size_bytes_of(8.5) == int(8.5 * _GB)
-
-
-def test_the_warmup_is_none_without_a_budget() -> None:
-    assert make_fit_warmup(None, lambda files: None) is None
-
-
-def test_the_warmup_reads_only_rows_inside_the_layout_window() -> None:
-    seen: list[tuple[str, str]] = []
-    warm = make_fit_warmup(_OFFLOAD, lambda files: seen.extend(files))
-    assert warm is not None
-    inside = make_test_catalog_model(size_gb=8.5, hf_repo="in", gguf_filename="a.gguf")
-    small = make_test_catalog_model(size_gb=0.5, hf_repo="small", gguf_filename="b.gguf")
-    huge = make_test_catalog_model(size_gb=60.0, hf_repo="huge", gguf_filename="c.gguf")
-    unsized = make_test_catalog_model(size_gb=0.0, hf_repo="zero", gguf_filename="d.gguf")
-    warm([inside, small, huge, unsized])
-    assert seen == [("in", "a.gguf")]

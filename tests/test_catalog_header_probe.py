@@ -358,16 +358,10 @@ class TestExpertCount:
         blob = _hdr([_arch(b"qwen3moe"), _experts(b"qwen3moe", 128)])
         header = header_probe._parse_header(blob)
         assert (header.architecture, header.expert_count) == ("qwen3moe", 128)
-        assert header_probe.header_layout(header) is header_probe.ExpertLayout.SPARSE
 
     def test_header_without_expert_key_is_dense(self) -> None:
         header = header_probe._parse_header(_hdr([_arch(b"qwen3")]))
         assert header.expert_count == 0
-        assert header_probe.header_layout(header) is header_probe.ExpertLayout.DENSE
-
-    def test_a_zero_expert_count_is_dense(self) -> None:
-        header = header_probe._parse_header(_hdr([_arch(b"llama"), _experts(b"llama", 0)]))
-        assert header_probe.header_layout(header) is header_probe.ExpertLayout.DENSE
 
     @pytest.mark.parametrize("vtype", [_GGUF_UINT32, _GGUF_INT32, _GGUF_UINT64, _GGUF_INT64])
     def test_expert_count_is_read_from_every_integer_width(self, vtype: int) -> None:
@@ -410,19 +404,6 @@ class TestExpertCount:
         full = _hdr([_arch(b"qwen3moe"), _floats(30000), _experts(b"qwen3moe", 128)])
         header = header_probe._parse_header(full[:GGUF_HEADER_PROBE_BYTES])
         assert (header.architecture, header.expert_count) == ("qwen3moe", 0)
-        assert header_probe.header_layout(header) is header_probe.ExpertLayout.DENSE
-
-    def test_header_without_arch_in_window_is_unknown(self) -> None:
-        blob = _hdr([_kv(b"general.name", 8, _gstr(b"m"))], kv_count=5)
-        header = header_probe._parse_header(blob)
-        assert header_probe.header_layout(header) is header_probe.ExpertLayout.UNKNOWN
-
-    def test_truncated_header_before_expert_key_is_unknown_not_dense(self) -> None:
-        """A header cut before the architecture reads UNKNOWN, never DENSE."""
-        assert (
-            header_probe.header_layout(header_probe._parse_header(b"GGUF"))
-            is header_probe.ExpertLayout.UNKNOWN
-        )
 
     def test_gguf_header_positional_fields_unchanged(self) -> None:
         header = header_probe.GgufHeader("llama", "model")

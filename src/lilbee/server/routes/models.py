@@ -111,7 +111,8 @@ async def models_catalog_route(
     """Browse the model catalog with optional filters, applied before paging.
 
     ``max_fit`` is the worst hardware fit to return: ``fits``, ``tight``, or
-    ``wont_run``. ``source`` keeps one row source, e.g. ``native`` for local
+    ``wont_run``. A row whose ``fit`` is null was not judged yet, and ``max_fit``
+    keeps it. ``source`` keeps one row source, e.g. ``native`` for local
     GGUF rows only.
     """
     try:

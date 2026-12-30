@@ -37,7 +37,7 @@ from tests._lilbee_app_test_host import LilbeeAppHost
 from tests.conformance.fake_adapter import BundledFakeAdapter
 
 _BOTH = frozenset({ModelFormat.GGUF, ModelFormat.MLX})
-_FITS = FitChip(level=FitLevel.FITS, headroom_gb=4.0)
+_FITS = FitChip(level=FitLevel.FITS)
 
 
 def _row(
@@ -261,7 +261,7 @@ def test_a_missing_engine_shows_its_download_size(monkeypatch: pytest.MonkeyPatc
     [(FitLevel.FITS, "✓"), (FitLevel.TIGHT, "⚠"), (FitLevel.WONT_RUN, "✗")],
 )
 def test_each_fit_level_has_its_own_glyph(level: FitLevel, glyph: str) -> None:
-    assert catalog_detail._fit_glyph(FitChip(level=level, headroom_gb=1.0)) == glyph
+    assert catalog_detail._fit_glyph(FitChip(level=level)) == glyph
 
 
 @pytest.mark.parametrize("compat", [ModelCompat.UNSUPPORTED, ModelCompat.UNKNOWN])
@@ -278,8 +278,8 @@ def test_a_row_with_no_catalog_model_says_the_architecture_is_unknown(
         assert sentence == msg.COMPAT_DETAIL_SENTENCE_UNKNOWN
 
 
-def test_a_size_variant_with_no_fit_has_no_glyph() -> None:
-    variant = SizeVariant(label="Q4_K_M", quant="Q4_K_M", size_gb=4.6, ref="r/q4", fit=None)
+def test_a_size_line_gives_the_label_and_the_size() -> None:
+    variant = SizeVariant(label="Q4_K_M", quant="Q4_K_M", size_gb=4.6, ref="r/q4")
     assert catalog_detail._render_sizes_block([variant]) == "Sizes\n  Q4_K_M  4.6 GB"
 
 

@@ -1,34 +1,36 @@
-"""Offered picks are checked against the engine, and a refused one is replaced."""
+"""Offered picks are judged, and one that the engine refuses is replaced."""
 
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 
 from lilbee.app.services import get_services
 from lilbee.catalog import header_standin
 from lilbee.catalog import picks as picks_mod
-from lilbee.catalog.compat import UnsupportedQuantError
+from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.models import CatalogModel, HfPage
 from lilbee.catalog.query import pipeline_to_task
 from lilbee.catalog.types import LoadAnswer, ModelCompat, ModelFormat, ModelTask
-from lilbee.core.config import cfg
-from lilbee.modelhub import pick_check
-from lilbee.modelhub.fit_judge import ListedFile
-from lilbee.providers.base import ProviderError
+from lilbee.modelhub import fit_judge, pick_check
+from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, FitJudge
+from lilbee.modelhub.pick_check import Walk, judge_models
+from lilbee.providers.fleet.judgement import Judgement
 from lilbee.providers.fleet.load_check import LoadVerdict
+from lilbee.runtime.hardware import FitChip, FitLevel
 
-pytestmark = pytest.mark.live_picks
+pytestmark = [pytest.mark.live_picks, pytest.mark.live_fits]
 
-_REFUSED = LoadVerdict(LoadAnswer.REFUSED, "tensor missing")
-_ACCEPTED = LoadVerdict(LoadAnswer.ACCEPTED)
-_UNANSWERED = LoadVerdict(LoadAnswer.NO_ANSWER)
-# Captured before conftest switches the background check off for other tests.
-_REAL_UNCHECKED = pick_check.unchecked_picks
+_FITS = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.FITS))
+_TOO_BIG = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.WONT_RUN, "No room."))
+_REFUSED = FileAnswer(
+    LoadVerdict(LoadAnswer.REFUSED, "tensor missing"), FitChip(FitLevel.WONT_RUN, "It is broken.")
+)
 
 
 def _model(repo: str) -> CatalogModel:
@@ -40,7 +42,7 @@ def _model(repo: str) -> CatalogModel:
         description="",
         featured=False,
         downloads=1,
-        task="embedding",
+        task=ModelTask.EMBEDDING,
         architecture="llama",
         compat=ModelCompat.SUPPORTED,
         params=1,
@@ -52,11 +54,8 @@ _NAMES = [m.hf_repo for m in _MODELS]
 
 
 @pytest.fixture(autouse=True)
-def _picks(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """Eleven embedding candidates for eight places, checked for real."""
-    monkeypatch.setattr(pick_check, "unchecked_picks", _REAL_UNCHECKED)
-    monkeypatch.setattr(cfg, "data_root", tmp_path)
-    monkeypatch.setattr(pick_check, "installed_llama_server", lambda: Path("llama-server"))
+def _picks(monkeypatch: pytest.MonkeyPatch):
+    """Eleven embedding candidates for eight places."""
 
     def fetch(**kw: object) -> HfPage:
         task = pipeline_to_task(str(kw.get("pipeline_tag", "")))
@@ -73,77 +72,110 @@ def _offered() -> list[str]:
     return [m.hf_repo for m in picks]
 
 
-def _answers(monkeypatch: pytest.MonkeyPatch, **by_index: LoadVerdict) -> list[str]:
-    """Answer each pick by its place among the candidates; return the order asked."""
-    verdicts = {_NAMES[int(key[1:])]: value for key, value in by_index.items()}
-    asked: list[str] = []
+class _Judge(FitJudge):
+    """Gives a set answer for each candidate by its place, and notes the order asked."""
 
-    def check(model: CatalogModel, engine_of: object, budget: object) -> LoadVerdict:
-        asked.append(model.hf_repo)
-        return verdicts.get(model.hf_repo, _ACCEPTED)
+    def __init__(self, **by_index: FileAnswer | None) -> None:
+        self.answers = {_NAMES[int(key[1:])]: value for key, value in by_index.items()}
+        self.asked: list[str] = []
 
-    monkeypatch.setattr(pick_check, "check_pick", check)
-    return asked
+    def check(
+        self,
+        model: CatalogModel,
+        *,
+        budget: ByteBudget | None = None,
+        on_fetch: Callable[[], None] | None = None,
+    ) -> FileAnswer | None:
+        self.asked.append(model.hf_repo)
+        if on_fetch is not None:
+            on_fetch()
+        return self.answers.get(model.hf_repo, _FITS)
 
 
-def _run(on_answer=lambda m, v: None, **kwargs) -> None:
-    """Check the offered picks until none that can be checked is left."""
-    asked: set[str] = set()
-    while waiting := [m.hf_repo for m in picks_mod.unchecked_picks() if m.hf_repo not in asked]:
-        asked.update(waiting)
-        pick_check.check_picks(waiting, MagicMock(), on_answer, **kwargs)
+def _judge_all(judge: _Judge) -> None:
+    judge_models([Walk(tuple(_MODELS), len(_MODELS))], judge, lambda model, answer: None)
 
 
-def test_a_refused_pick_gives_its_place_to_the_next_candidate(monkeypatch) -> None:
+def test_a_refused_pick_gives_its_place_to_the_next_candidate() -> None:
     assert _offered() == _NAMES[:8]
-    asked = _answers(monkeypatch, m1=_REFUSED, m8=_REFUSED)
-    refused: list[str] = []
 
-    _run(lambda m, v: refused.append(m.hf_repo) if v.answer is LoadAnswer.REFUSED else None)
+    _judge_all(_Judge(m1=_REFUSED, m8=_REFUSED))
 
-    assert refused == [_NAMES[1], _NAMES[8]]
     assert _offered() == [_NAMES[0], *_NAMES[2:8], _NAMES[9]]
-    assert sorted(asked) == sorted(_NAMES[:10])
 
 
-def test_a_pick_with_no_answer_is_offered_behind_the_others(monkeypatch) -> None:
+def test_a_pick_that_is_too_large_keeps_its_place() -> None:
     _offered()
-    _answers(monkeypatch, m0=_UNANSWERED)
 
-    _run()
+    _judge_all(_Judge(m1=_TOO_BIG))
+
+    assert _offered() == _NAMES[:8]
+
+
+def test_a_pick_with_no_answer_is_offered_behind_the_others() -> None:
+    _offered()
+
+    _judge_all(_Judge(m0=NO_ANSWER))
+
     assert _offered() == [*_NAMES[1:8], _NAMES[0]]
 
 
-def test_with_no_answer_at_all_the_list_is_unchanged(monkeypatch) -> None:
+def test_with_no_answer_at_all_the_list_is_unchanged() -> None:
     _offered()
-    _answers(monkeypatch, **{f"m{n}": _UNANSWERED for n in range(8)})
 
-    _run()
+    _judge_all(_Judge(**{f"m{n}": NO_ANSWER for n in range(11)}))
 
     assert _offered() == _NAMES[:8]
 
 
-def test_only_the_named_picks_are_checked_and_a_stop_ends_the_run(monkeypatch) -> None:
-    _offered()
-    asked = _answers(monkeypatch)
-    wanted = [_NAMES[3], "z/not-a-pick", _NAMES[0], _NAMES[1]]
+def test_a_walk_ends_at_the_wanted_number_of_models_that_run() -> None:
+    judge = _Judge(m0=_TOO_BIG, m1=NO_ANSWER, m2=_FITS)
+    answers: list[tuple[str, FileAnswer]] = []
 
-    pick_check.check_picks(wanted, MagicMock(), lambda m, v: None, stopped=lambda: len(asked) == 2)
+    judge_models(
+        [Walk(tuple(_MODELS), 1)], judge, lambda m, answer: answers.append((m.hf_repo, answer))
+    )
 
-    assert asked == [_NAMES[3], _NAMES[0]]
-    assert picks_mod.load_answer(_NAMES[3]) is LoadAnswer.ACCEPTED
-    assert picks_mod.load_answer(_NAMES[1]) is None
+    assert judge.asked == _NAMES[:3]
+    assert answers == list(zip(_NAMES, [_TOO_BIG, NO_ANSWER, _FITS], strict=False))
 
 
-def test_an_opening_downloads_no_more_header_than_its_limit(monkeypatch) -> None:
+def test_a_model_in_two_walks_is_judged_once_and_counts_in_both() -> None:
+    judge = _Judge()
+
+    judge_models(
+        [Walk((_MODELS[0],), 1), Walk((_MODELS[0], _MODELS[1]), 1)], judge, lambda m, a: None
+    )
+
+    assert judge.asked == _NAMES[:1]
+
+
+def test_a_stop_ends_the_run() -> None:
+    judge = _Judge()
+
+    judge_models(
+        [Walk(tuple(_MODELS), 9)], judge, lambda m, a: None, stopped=lambda: len(judge.asked) == 2
+    )
+
+    assert judge.asked == _NAMES[:2]
+
+
+def test_a_spent_budget_ends_the_run_and_an_unread_model_gets_no_answer() -> None:
+    answered: list[str] = []
+    judge = _Judge(m0=None)
+    walks = [Walk((_MODELS[0],), 1)]
+
+    judge_models(walks, judge, lambda m, a: answered.append(m.hf_repo), budget=ByteBudget(5))
+    judge_models(walks, judge, lambda m, a: answered.append(m.hf_repo), budget=ByteBudget(0))
+
+    assert judge.asked == _NAMES[:1]
+    assert answered == []
+
+
+def test_an_opening_downloads_no_more_header_than_its_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Eight picks with 10 MB headers: the headers stop at the limit."""
-    _offered()
-    monkeypatch.setattr(pick_check, "resolve_filename", lambda *a, **k: "m.gguf")
-    monkeypatch.setattr(pick_check, "listed_file", lambda r, f: ListedFile("rev", 10**9, False))
-    monkeypatch.setattr(pick_check, "size_alone_refuses", lambda size: False)
-    monkeypatch.setattr(pick_check, "installed_llama_server", lambda: Path("llama-server"))
-    monkeypatch.setattr(pick_check, "engine_build_identity", lambda: "build-1")
-    monkeypatch.setattr(pick_check, "check_load", lambda path, binary: _ACCEPTED)
     header, block, downloaded = 10_000_000, 1_000_000, []
 
     class Response:
@@ -158,159 +190,43 @@ def test_an_opening_downloads_no_more_header_than_its_limit(monkeypatch) -> None
     def stream(*args: object, **kwargs: object):
         yield Response()
 
+    info = SimpleNamespace(sha="r", siblings=[SimpleNamespace(rfilename="m.gguf", size=10**9)])
     monkeypatch.setattr(header_standin.httpx, "stream", stream)
     monkeypatch.setattr(
         header_standin,
         "complete_header",
         lambda blob, size: blob[:header] if len(blob) >= header else None,
     )
-    budget = header_standin.ByteBudget(pick_check.AUTOMATIC_HEADER_BYTES)
-
-    pick_check.check_picks(_NAMES[:8], MagicMock(), lambda m, v: None, budget=budget)
-
-    assert sum(downloaded) <= 60_000_000
-    checked = [n for n in _NAMES[:8] if picks_mod.load_answer(n) is not None]
-    assert checked == _NAMES[:5]
-
-
-def test_a_file_past_all_memory_has_no_header_read(monkeypatch) -> None:
-    checked = _engine_stubs(monkeypatch, _ACCEPTED)
-    monkeypatch.setattr(pick_check, "size_alone_refuses", lambda size: True)
-    monkeypatch.setattr(pick_check, "fetch_header", MagicMock(side_effect=AssertionError))
-
-    assert pick_check.check_file("a/b", "m.gguf") == _UNANSWERED
-    assert checked == []
-
-
-def _engine_stubs(monkeypatch, verdict: LoadVerdict, *, split: bool = False) -> list[Path]:
-    """Stand in for the Hub listing, the header and the engine; return the files checked."""
-    checked: list[Path] = []
-
-    @contextlib.contextmanager
-    def standin(header: bytes, size: int, folder: Path):
-        yield folder / "standin.gguf"
-
-    def check(path: Path, *, binary: Path) -> LoadVerdict:
-        checked.append(path)
-        return verdict
-
-    monkeypatch.setattr(pick_check, "listed_file", lambda r, f: ListedFile("rev", 10, split))
-    monkeypatch.setattr(pick_check, "installed_llama_server", lambda: Path("llama-server"))
-    monkeypatch.setattr(pick_check, "fetch_header", lambda *a, **k: b"header")
-    monkeypatch.setattr(pick_check, "sparse_standin", standin)
-    monkeypatch.setattr(pick_check, "check_load", check)
-    monkeypatch.setattr(pick_check, "engine_build_identity", lambda: "build-1")
-    return checked
-
-
-@pytest.mark.parametrize(("verdict", "runs"), [(_ACCEPTED, 1), (_REFUSED, 1), (_UNANSWERED, 2)])
-def test_an_answer_is_kept_and_no_answer_is_asked_again(monkeypatch, verdict, runs) -> None:
-    checked = _engine_stubs(monkeypatch, verdict)
-
-    first = pick_check.check_file("a/b", "m.gguf")
-    second = pick_check.check_file("a/b", "m.gguf")
-
-    assert (first, second) == (verdict, verdict)
-    assert len(checked) == runs
-
-
-def test_a_new_engine_build_asks_again(monkeypatch) -> None:
-    checked = _engine_stubs(monkeypatch, _ACCEPTED)
-    pick_check.check_file("a/b", "m.gguf")
-    monkeypatch.setattr(pick_check, "engine_build_identity", lambda: "build-2")
-    pick_check.check_file("a/b", "m.gguf")
-
-    assert len(checked) == 2
-
-
-def test_a_split_model_and_a_missing_engine_give_no_answer(monkeypatch) -> None:
-    checked = _engine_stubs(monkeypatch, _ACCEPTED, split=True)
-    assert pick_check.check_file("a/b", "m.gguf") == _UNANSWERED
-
-    _engine_stubs(monkeypatch, _ACCEPTED)
-
-    def missing() -> Path:
-        raise ProviderError("llama-server binary not found.")
-
-    monkeypatch.setattr(pick_check, "installed_llama_server", missing)
-
-    assert pick_check.check_file("a/b", "m.gguf") == _UNANSWERED
-    assert checked == []
-
-
-@pytest.mark.parametrize("missing", ["listed_file", "fetch_header"])
-def test_no_listing_or_no_header_gives_no_answer(monkeypatch, missing: str) -> None:
-    _engine_stubs(monkeypatch, _ACCEPTED)
-    monkeypatch.setattr(pick_check, missing, lambda *a, **k: None)
-
-    assert pick_check.check_file("a/b", "m.gguf") == _UNANSWERED
-
-
-def test_no_standin_gives_no_answer(monkeypatch) -> None:
-    _engine_stubs(monkeypatch, _ACCEPTED)
-
-    @contextlib.contextmanager
-    def none(header: bytes, size: int, folder: Path):
-        yield None
-
-    monkeypatch.setattr(pick_check, "sparse_standin", none)
-
-    assert pick_check.check_file("a/b", "m.gguf") == _UNANSWERED
-
-
-def test_a_pick_whose_every_file_cannot_be_decoded_is_refused(monkeypatch) -> None:
-    def resolve(*a: object, **k: object) -> str:
-        raise UnsupportedQuantError("model-Q4_K_M.gguf", "GGMLType 144")
-
-    monkeypatch.setattr(pick_check, "resolve_filename", resolve)
-
-    verdict = pick_check.check_pick(_MODELS[0], MagicMock())
-
-    assert verdict.answer is LoadAnswer.REFUSED
-
-
-def test_a_pick_is_checked_on_the_file_a_pull_fetches(monkeypatch) -> None:
-    monkeypatch.setattr(pick_check, "resolve_filename", lambda *a, **k: "other.gguf")
-    asked: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        pick_check, "check_file", lambda r, f, budget: asked.append((r, f)) or _ACCEPTED
+        fit_judge, "HfApi", lambda: SimpleNamespace(model_info=lambda repo, **kwargs: info)
+    )
+    monkeypatch.setattr(fit_judge, "resolve_filename", lambda *a, **k: "m.gguf")
+    monkeypatch.setattr(fit_judge, "engine_load_check", lambda engine, token: None)
+    monkeypatch.setattr(fit_judge, "size_alone_refuses", lambda size: False)
+    monkeypatch.setattr(fit_judge, "installed_llama_server", lambda: Path("llama-server"))
+    monkeypatch.setattr(fit_judge, "engine_build_identity", lambda: "build-1")
+    monkeypatch.setattr(fit_judge, "check_load", lambda path, *, binary: _FITS.load)
+    monkeypatch.setattr(fit_judge, "judge_file", lambda *a, **k: Judgement(served=True))
+    judge = FitJudge(tmp_path / "fit", engines=dict, engine_of=lambda ref: "engine")
+    answered: list[str] = []
+
+    judge_models(
+        [Walk(tuple(_MODELS[:8]), 8)],
+        judge,
+        lambda model, answer: answered.append(model.hf_repo),
+        budget=ByteBudget(pick_check.AUTOMATIC_HEADER_BYTES),
     )
 
-    assert pick_check.check_pick(_MODELS[0], MagicMock()) == _ACCEPTED
-    assert asked == [(_NAMES[0], "other.gguf")]
+    assert answered == _NAMES[:5]
+    assert sum(downloaded) <= 60_000_000
 
 
-def test_a_pick_that_is_not_a_gguf_gets_no_answer() -> None:
-    model = replace(_MODELS[0], format=ModelFormat.SAFETENSORS)
-
-    assert pick_check.check_pick(model, MagicMock()) == _UNANSWERED
-
-
-def test_without_an_installed_engine_a_pick_is_not_resolved(monkeypatch) -> None:
-    def missing() -> Path:
-        raise ProviderError("llama-server binary not found.")
-
-    monkeypatch.setattr(pick_check, "installed_llama_server", missing)
-    engine_of = MagicMock()
-
-    assert pick_check.check_pick(_MODELS[0], engine_of) == _UNANSWERED
-    engine_of.assert_not_called()
-
-
-def test_a_pick_that_no_engine_serves_gets_no_answer() -> None:
-    def engine_of(repo: str) -> object:
-        raise ProviderError("no engine")
-
-    assert pick_check.check_pick(_MODELS[0], engine_of) == _UNANSWERED
-
-
-def test_a_pull_waits_for_the_answer_and_refuses_in_plain_words(monkeypatch) -> None:
+def test_a_pull_of_a_refused_pick_ends_in_plain_words() -> None:
     _offered()
-    _engine_stubs(monkeypatch, _REFUSED)
     notices: list[str] = []
 
     with pytest.raises(pick_check.ModelNotLoadableError) as refusal:
-        pick_check.require_loadable(_MODELS[0], notices.append)
+        pick_check.require_loadable(_MODELS[0], _Judge(m0=_REFUSED), notices.append)
 
     assert _NAMES[0] in str(refusal.value) and "did not download" in str(refusal.value)
     assert "tensor" not in str(refusal.value)
@@ -318,12 +234,43 @@ def test_a_pull_waits_for_the_answer_and_refuses_in_plain_words(monkeypatch) -> 
     assert _NAMES[0] not in _offered()
 
 
-def test_a_pull_of_a_model_that_is_not_offered_is_not_checked(monkeypatch) -> None:
+def test_a_pull_of_a_refused_model_that_is_no_pick_only_warns() -> None:
     _offered()
-    checked = _engine_stubs(monkeypatch, _REFUSED)
+    other = _model("z/other-GGUF")
+    judge = _Judge()
+    judge.answers[other.hf_repo] = _REFUSED
+    notices: list[str] = []
 
-    pick_check.require_loadable(_model("z/other-GGUF"))
-    _engine_stubs(monkeypatch, _ACCEPTED)
-    pick_check.require_loadable(_MODELS[0])
+    pick_check.require_loadable(other, judge, notices.append)
 
-    assert checked == []
+    assert notices[1:] == ["z/other-GGUF does not run on this computer. It is broken."]
+
+
+def test_a_pull_of_a_model_that_is_too_large_goes_on_with_a_notice() -> None:
+    _offered()
+    notices: list[str] = []
+
+    pick_check.require_loadable(_MODELS[0], _Judge(m0=_TOO_BIG), notices.append)
+
+    assert notices[1:] == [f"{_NAMES[0]} does not run on this computer. No room."]
+    assert _NAMES[0] in _offered()
+
+
+@pytest.mark.parametrize("answer", [_FITS, NO_ANSWER, None])
+def test_a_pull_that_nothing_speaks_against_says_only_that_it_checks(
+    answer: FileAnswer | None,
+) -> None:
+    notices: list[str] = []
+
+    pick_check.require_loadable(_MODELS[0], _Judge(m0=answer), notices.append)
+    pick_check.require_loadable(_MODELS[0], _Judge(m0=answer))
+
+    assert notices == ["Checking that the engine can load this model."]
+
+
+def test_a_pull_of_another_format_is_not_judged() -> None:
+    judge = _Judge()
+
+    pick_check.require_loadable(replace(_MODELS[0], format=ModelFormat.SAFETENSORS), judge)
+
+    assert judge.asked == []

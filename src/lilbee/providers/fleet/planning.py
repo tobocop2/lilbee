@@ -1767,13 +1767,21 @@ def _weights_exceed_hardware(size: int, total_vram: int, *, is_moe: bool) -> boo
     )
 
 
-def size_alone_refuses(size: int) -> bool:
-    """True when a file of *size* bytes is refused without reading it.
+def largest_file_bytes() -> int | None:
+    """The size above which every launch refuses a file unread; None when no size does.
 
     The same bound as a launch, at its most lenient: the file may be a mixture of experts.
     """
-    total_vram = model_cache.get_card_memory(1.0).fleet
-    return _weights_exceed_hardware(size, total_vram, is_moe=True)
+    if active_config().n_gpu_layers is not None or _expert_offload_configured():
+        return None
+    total = model_cache.get_card_memory(1.0).fleet + model_cache.total_system_memory()
+    return total if total > 0 else None
+
+
+def size_alone_refuses(size: int) -> bool:
+    """True when a file of *size* bytes is refused without reading it."""
+    limit = largest_file_bytes()
+    return limit is not None and size > limit
 
 
 def _vision_lacks_mmproj(role: WorkerRole, ref: str) -> bool:

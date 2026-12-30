@@ -56,19 +56,10 @@ _FIT_LEVEL_LABEL_COMPACT: dict[FitLevel, str] = {
 }
 
 
-def _render_fit_pill(fit: FitChip) -> Content:
-    """Verbose fit chip with signed headroom GB, used by the detail drawer.
-
-    Negative headroom means the model overflows available memory; the won't-run
-    label reports the shortfall as a positive amount.
-    """
-    if fit.level is FitLevel.FITS:
-        text = f"fits +{fit.headroom_gb:.1f} GB"
-    elif fit.level is FitLevel.TIGHT:
-        text = f"tight +{max(0.0, fit.headroom_gb):.1f} GB"
-    else:
-        text = f"won't run, short by {abs(fit.headroom_gb):.1f} GB"
-    return pill(text, _FIT_LEVEL_BACKGROUND[fit.level], "$text")
+def _render_fit_line(fit: FitChip) -> Content:
+    """The fit chip and, for a model that does not run, the reason; used by the detail drawer."""
+    chip = _fit_pill_compact(fit)
+    return Content.assemble(chip, f"  {fit.reason}") if fit.reason else chip
 
 
 def _fit_pill_compact(fit: FitChip) -> Content:
@@ -77,7 +68,7 @@ def _fit_pill_compact(fit: FitChip) -> Content:
 
 
 def _unchecked_pill() -> Content:
-    """The chip of a pick that the engine has not accepted yet."""
+    """The chip of a model that was not judged yet."""
     return pill(msg.CATALOG_NOT_CHECKED, "$panel", "$text")
 
 
@@ -168,11 +159,11 @@ def _local_card_lines(
     primary_line = Content(" ").join(primary_pills)
 
     secondary_pills: list[Content] = []
-    if body_width is not None and row.fit is not None:
-        # Grid card uses the compact 'fits' / 'tight' / "won't run" label only;
-        # the headroom GB lives in the detail drawer where the wider pane
-        # can render it without competing for card width.
-        secondary_pills.append(_unchecked_pill() if row.unchecked else _fit_pill_compact(row.fit))
+    if body_width is not None and row.unchecked:
+        secondary_pills.append(_unchecked_pill())
+    elif body_width is not None and row.fit is not None:
+        # The reason of a refusal needs the wider detail drawer.
+        secondary_pills.append(_fit_pill_compact(row.fit))
     compat_chip = _compat_pill(row.compat)
     if compat_chip is not None:
         secondary_pills.append(compat_chip)
@@ -216,9 +207,7 @@ def _build_size_variant_strip(variants: list[SizeVariant], width: int) -> Conten
     Renders compact 'Q4 · Q5 · F16' style chips so the eye reads the
     available sizes at a glance. A family that varies by parameter count
     rather than quant would render identical chips, so colliding quants
-    fall back to the full per-variant label. Per-variant fit colors aren't
-    applied here; the drawer (right pane) carries the full fit-per-size
-    detail when a card is highlighted.
+    fall back to the full per-variant label.
 
     Duplicate labels collapse, then chips that do not fit *width* are dropped
     and counted as ``+N``: a family can hold more variants than a card column

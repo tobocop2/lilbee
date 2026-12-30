@@ -1,8 +1,7 @@
-"""Tests for providers.fleet.judgement: the planner's answer for a candidate chat model."""
+"""Tests for providers.fleet.judgement: the planner's answer for a candidate model."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,10 +9,11 @@ import pytest
 from lilbee.core.config import cfg
 from lilbee.core.config.context import active_config
 from lilbee.providers.fleet import judgement
-from lilbee.providers.fleet.judgement import judge_chat_file
+from lilbee.providers.fleet.judgement import judge_file
 from lilbee.providers.roles import WorkerRole
 
 _CHAT = WorkerRole.CHAT
+_FILE = "/data/x.standin"
 
 
 def _plan(
@@ -45,19 +45,19 @@ def _planner_returns(monkeypatch: pytest.MonkeyPatch, plan: SimpleNamespace) -> 
 
 
 def test_the_planner_sees_the_candidate_and_the_config_stays(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     before = cfg.chat_model
     seen = _planner_returns(monkeypatch, _plan())
-    answer = judge_chat_file(tmp_path / "x.standin", engines={})
-    assert seen == [str(tmp_path / "x.standin")]
+    answer = judge_file(_FILE, _CHAT, engines={})
+    assert seen == [_FILE]
     assert active_config().chat_model == before
     assert answer is not None and answer.served and not answer.tight
 
 
-def test_a_tight_plan_is_tight(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_tight_plan_is_tight(monkeypatch: pytest.MonkeyPatch) -> None:
     _planner_returns(monkeypatch, _plan(tight=True))
-    answer = judge_chat_file(tmp_path / "x", engines={})
+    answer = judge_file(_FILE, _CHAT, engines={})
     assert answer is not None and answer.served and answer.tight
 
 
@@ -70,10 +70,10 @@ def test_a_tight_plan_is_tight(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     ids=["unplaceable", "unlaunched"],
 )
 def test_a_refusal_carries_the_planner_reason(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plan: SimpleNamespace
+    monkeypatch: pytest.MonkeyPatch, plan: SimpleNamespace
 ) -> None:
     _planner_returns(monkeypatch, plan)
-    answer = judge_chat_file(tmp_path / "x", engines={})
+    answer = judge_file(_FILE, _CHAT, engines={})
     assert answer is not None and not answer.served
     assert answer.reason in ("no room", "window too small")
 
@@ -82,15 +82,31 @@ def test_a_refusal_carries_the_planner_reason(
     "plan", [_plan(served=False), _plan(size_known=False)], ids=["no-answer", "unknown-size"]
 )
 def test_no_answer_from_the_planner_is_no_judgement(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, plan: SimpleNamespace
+    monkeypatch: pytest.MonkeyPatch, plan: SimpleNamespace
 ) -> None:
     _planner_returns(monkeypatch, plan)
-    assert judge_chat_file(tmp_path / "x", engines={}) is None
+    assert judge_file(_FILE, _CHAT, engines={}) is None
 
 
-def test_a_failing_planner_is_no_judgement(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_a_failing_planner_is_no_judgement(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(placement: object, *, engines: object) -> None:
         raise OSError("broken header")
 
     monkeypatch.setattr(judgement, "resolve_placement_plan", _boom)
-    assert judge_chat_file(tmp_path / "x", engines={}) is None
+    assert judge_file(_FILE, _CHAT, engines={}) is None
+
+
+def test_the_candidate_takes_the_place_of_its_own_role_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cfg, "chat_model", "org/chat/chat.gguf")
+    seen: list[tuple[str, str]] = []
+
+    def _resolve(placement: object, *, engines: object) -> SimpleNamespace:
+        seen.append((active_config().chat_model, active_config().embedding_model))
+        return _plan()
+
+    monkeypatch.setattr(judgement, "resolve_placement_plan", _resolve)
+
+    assert judge_file("org/embed/embed.gguf", WorkerRole.EMBED, engines={}) is None
+    assert seen == [("org/chat/chat.gguf", "org/embed/embed.gguf")]

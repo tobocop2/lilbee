@@ -22,7 +22,6 @@ import os
 import re
 import struct
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import lru_cache
 from http import HTTPStatus
 from pathlib import Path
@@ -56,14 +55,6 @@ BAD_HUB_ADDRESS = (
 )
 
 
-class ExpertLayout(StrEnum):
-    """Whether a model routes tokens through experts, as its GGUF header says."""
-
-    DENSE = "dense"
-    SPARSE = "sparse"
-    UNKNOWN = "unknown"
-
-
 @dataclass(frozen=True)
 class GgufHeader:
     """What a GGUF file says it is. Empty fields mean the header was unreadable."""
@@ -78,13 +69,6 @@ class GgufHeader:
     def is_model(self) -> bool:
         """True unless the header says the file holds no model weights."""
         return self.file_type not in NON_MODEL_GGUF_TYPES
-
-
-def header_layout(header: GgufHeader) -> ExpertLayout:
-    """UNKNOWN without an architecture, SPARSE with experts, else DENSE."""
-    if not header.architecture:
-        return ExpertLayout.UNKNOWN
-    return ExpertLayout.SPARSE if header.expert_count > 0 else ExpertLayout.DENSE
 
 
 def hub_address_problem() -> str:

@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -27,24 +28,28 @@ _MAX_HEADER_BYTES = 64 * 1024**2
 _MAX_FILE_BYTES = 2 * 1024**4
 _FETCH_TIME_LIMIT_S = 60.0
 _REQUEST_TIMEOUT_S = 10.0
-_FIRST_PARSE_BYTES = 4 * 1024**2
+_FIRST_PARSE_BYTES = 256 * 1024
 _PARSE_STEP_BYTES = 2 * 1024**2
 _STANDIN_SUFFIX = ".standin"
+# The planner finds a projector by this name.
+PROJECTOR_SUFFIX = "-mmproj.gguf"
 _SPARSE_PROBE_BYTES = 16 * 1024**2
 # Disk blocks a sparse file may hold beyond its written bytes.
 _ALLOCATION_SLACK_BYTES = 1024**2
 
 
 class ByteBudget:
-    """The bytes that header reads may still download."""
+    """The bytes that header reads may still download, shared by threads."""
 
     def __init__(self, limit: int) -> None:
         self.remaining = limit
+        self._lock = threading.Lock()
 
     def spend(self, count: int) -> bool:
         """Take *count* bytes that were downloaded; False once more than the limit."""
-        self.remaining -= count
-        return self.remaining >= 0
+        with self._lock:
+            self.remaining -= count
+            return self.remaining >= 0
 
 
 def fetch_header(
@@ -101,12 +106,14 @@ def _read_header(chunks: Iterator[bytes], size: int, budget: ByteBudget | None) 
 
 
 @contextmanager
-def sparse_standin(header: bytes, size: int, folder: Path) -> Iterator[Path | None]:
+def sparse_standin(
+    header: bytes, size: int, folder: Path, *, suffix: str = _STANDIN_SUFFIX
+) -> Iterator[Path | None]:
     """A sparse file in *folder* with *header* at its start and *size* bytes, then removed.
 
     Yields None, and writes nothing large, where the file system makes no sparse file.
     """
-    path = _new_file(folder)
+    path = _new_file(folder, suffix)
     if path is None:
         yield None
         return
@@ -116,11 +123,11 @@ def sparse_standin(header: bytes, size: int, folder: Path) -> Iterator[Path | No
         path.unlink(missing_ok=True)
 
 
-def _new_file(folder: Path) -> Path | None:
+def _new_file(folder: Path, suffix: str) -> Path | None:
     """An empty file of its own in *folder*, or None when the folder takes no file."""
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        handle, name = tempfile.mkstemp(suffix=_STANDIN_SUFFIX, dir=folder)
+        handle, name = tempfile.mkstemp(suffix=suffix, dir=folder)
     except OSError:
         return None
     os.close(handle)
