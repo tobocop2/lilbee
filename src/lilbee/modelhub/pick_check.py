@@ -78,7 +78,7 @@ def check_file(
         wanted = build_hf_headers(token=hf_token())
         header = fetch_header(url, listed.size, headers=wanted, budget=budget)
         if header is None:
-            return None if budget is not None and budget.remaining < 0 else _UNANSWERED
+            return None if budget is not None and budget.remaining <= 0 else _UNANSWERED
         with sparse_standin(header, listed.size, folder) as path:
             if path is None:
                 return _UNANSWERED

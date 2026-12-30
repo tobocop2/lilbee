@@ -140,12 +140,22 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
         await screen.workers.wait_for_complete()
         await pilot.pause()
 
-        assert runs == [(["a/third"], False), (["a/first", "a/second"], True)]
+        assert runs == [([], False), (["a/first", "a/third", "a/second"], True)]
         assert notices == [msg.CATALOG_PICK_REFUSED.format(name="a/second")]
 
-        screen._start_pick_check()  # everything was asked
+        # A pick the limit left out is read when it is highlighted, and only once.
+        screen._start_pick_check()
         await screen.workers.wait_for_complete()
-        assert len(runs) == 2
+        assert runs[2:] == [(["a/third"], False), ([], True)]
+        screen._start_pick_check()
+        await screen.workers.wait_for_complete()
+        assert len(runs) == 4
+
+        screen._header_budget.remaining = 0
+        screen._picks_shown.discard("a/first")
+        screen._start_pick_check()
+        await screen.workers.wait_for_complete()
+        assert len(runs) == 4
 
 
 async def test_the_catalog_reads_its_rows_from_the_tab_in_front(monkeypatch) -> None:

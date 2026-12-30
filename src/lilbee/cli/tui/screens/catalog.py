@@ -478,7 +478,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # here would block screen construction on the network.
         self._families: list[ModelFamily] = []
         self._families_in_flight = True
-        self._picks_asked: set[str] = set()
+        self._picks_shown: set[str] = set()
+        self._picks_highlighted: set[str] = set()
         self._header_budget = ByteBudget(AUTOMATIC_HEADER_BYTES)
         self._hf_models: list[CatalogModel] = []
         # One read of the engines, taken by the worker that fetches a page of rows.
@@ -1201,17 +1202,21 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _start_pick_check(self) -> None:
         """Ask the engine about the picks in front, unless a check already runs.
 
-        The highlighted pick is asked for. The first pick of the tab and those on the
-        screen are asked unasked, inside the header limit of this catalog.
+        The first run asks about the first pick of the tab and those on the screen,
+        inside the header limit of this catalog. Later, the highlighted pick is read
+        whatever the limit.
         """
         if self._checking_picks or not self.is_attached or self.app.screen is not self:
             return
-        waiting = {m.hf_repo for m in unchecked_picks()} - self._picks_asked
-        if not waiting:
-            return
-        chosen = [ref for ref in self._highlighted_refs() if ref in waiting]
-        shown = [ref for ref in self._refs_on_screen() if ref in waiting and ref not in chosen]
-        if not chosen and (not shown or self._header_budget.remaining <= 0):
+        waiting = {m.hf_repo for m in unchecked_picks()}
+        chosen = [r for r in self._highlighted_refs() if r in waiting - self._picks_highlighted]
+        shown = [r for r in self._refs_on_screen() if r in waiting - self._picks_shown]
+        if not self._picks_shown:
+            chosen = []
+        shown = [r for r in shown if r not in chosen]
+        if self._header_budget.remaining <= 0:
+            shown = []
+        if not chosen and not shown:
             return
         self._checking_picks = True
         self._check_picks(chosen, shown)
@@ -1261,7 +1266,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             budget = self._header_budget
             check_picks(shown, engine_of, _answer, budget=budget, stopped=_left)
             if not _left():
-                self._picks_asked.update(chosen, shown)
+                self._picks_highlighted.update(chosen)
+                self._picks_shown.update(shown)
         finally:
             self._checking_picks = False
         if answered:

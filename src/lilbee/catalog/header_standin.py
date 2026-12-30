@@ -56,10 +56,13 @@ def fetch_header(
 ) -> bytes | None:
     """The header bytes of the GGUF of *size* bytes at *blob_url*, or None.
 
-    Stops at the end of the header, the time limit or the end of *budget*. Raises ``UnsoundHeaderError`` at once
-    for a header that cannot be sized, lies about *size* or passes the byte limit.
+    Stops at the end of the header, the time limit or the end of *budget*. Raises
+    ``UnsoundHeaderError`` at once for a header that cannot be sized, lies about *size*
+    or passes the byte limit.
     """
     if not 0 < size <= _MAX_FILE_BYTES:
+        return None
+    if budget is not None and budget.remaining <= 0:
         return None
     wanted = {**(headers or {}), "Range": f"bytes=0-{_MAX_HEADER_BYTES - 1}"}
     try:
