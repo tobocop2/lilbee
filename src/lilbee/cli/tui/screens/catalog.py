@@ -365,6 +365,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     app: LilbeeApp  # type: ignore[assignment]
 
     CSS_PATH = "catalog.tcss"
+    _families_in_flight: bool = True  # until the first read of the picks ends
     AUTO_FOCUS = ""  # the model grids are mounted dynamically; focused in on_mount
 
     HELP = (
@@ -488,7 +489,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # which hits HuggingFace on the first call of a session. Building it
         # here would block screen construction on the network.
         self._families: list[ModelFamily] = []
-        self._families_in_flight = True
         self._picks = _PickChecks()
         self._hf_models: list[CatalogModel] = []
         # One read of the engines, taken by the worker that fetches a page of rows.

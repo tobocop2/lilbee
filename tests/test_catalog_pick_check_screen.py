@@ -19,7 +19,7 @@ from lilbee.cli.tui.widgets import catalog_card_shared, catalog_detail, model_li
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.runtime.hardware import FitChip, FitLevel
-from tests._lilbee_app_test_host import LilbeeAppHost
+from tests._lilbee_app_test_host import LilbeeAppHost, settle_workers
 
 _FITS = FitChip(FitLevel.FITS, 5.0)
 
@@ -137,7 +137,7 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
         await pilot.app.push_screen(screen)
         await pilot.pause()
         screen._start_pick_check()
-        await screen.workers.wait_for_complete()
+        await settle_workers(pilot)
         await pilot.pause()
 
         # The first run is all inside the limit; the refusal starts one more run.
@@ -147,13 +147,13 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
         # A pick the limit left out is read when it is highlighted, and only once.
         assert runs[2:] == [(["a/third"], False), ([], True)]
         screen._start_pick_check()
-        await screen.workers.wait_for_complete()
+        await settle_workers(pilot)
         assert len(runs) == 4
 
         screen._picks.budget.remaining = 0
         screen._picks.shown.discard("a/first")
         screen._start_pick_check()
-        await screen.workers.wait_for_complete()
+        await settle_workers(pilot)
         assert len(runs) == 4
 
 
