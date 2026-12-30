@@ -426,6 +426,12 @@ def test_a_setup_takes_the_recorded_hub_unless_it_names_the_live_one() -> None:
         parse_scenario(_raw(setup={"hub": "offline"}), SOURCE)
 
 
+def test_a_broken_model_needs_the_recorded_hub() -> None:
+    assert parse_scenario(_raw(setup={"broken_model": "a/b"}), SOURCE).setup.broken_model == "a/b"
+    with pytest.raises(ScenarioError, match="broken_model needs the recorded hub"):
+        parse_scenario(_raw(setup={"broken_model": "a/b", "hub": "live"}), SOURCE)
+
+
 def test_a_step_that_waits_for_a_text_to_leave_needs_keys_and_the_text() -> None:
     step = {"kind": "tui", "keys": ["Enter"], "wait_for": "x", "wait_gone": True}
     cover = "tui-screen:S"

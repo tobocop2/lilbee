@@ -1,0 +1,24 @@
+# A pick whose files the engine cannot load is refused before its weights are downloaded.
+
+[[scenario]]
+id = "cli-broken-model:pull"
+title = "A pull of a pick that the engine cannot load says so and downloads nothing"
+frame = 4
+covers = ["cli:model pull", "cli:model list"]
+[scenario.setup]
+broken_model = "LiquidAI/LFM3-1.7B-GGUF"
+[scenario.setup.env]
+LILBEE_MODELS_DIR = "{data}/models"
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "pull", "LiquidAI/LFM3-1.7B-GGUF"]
+timeout = 300
+[scenario.steps.expect]
+rc = 1
+stdout_contains = ["The engine cannot load LiquidAI/LFM3-1.7B-GGUF.", "lilbee did not download it"]
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["model", "list"]
+expect = { stdout_not_contains = ["LFM3"] }

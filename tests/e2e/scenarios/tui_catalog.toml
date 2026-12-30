@@ -176,3 +176,46 @@ keys = ["q"]
 wait_for = "NORMAL"
 [scenario.steps.expect]
 screen_contains = ["NORMAL", "Press / for commands, or just ask."]
+
+# The recorded Hub holds the whole header of the Nomic model, so the planner judges it here. It holds
+# only the start of the other files, so the engine has no answer for them.
+[[scenario]]
+id = "tui-catalog:fit-label"
+title = "The Embeddings tab says fits for a model that the planner loads, and not checked for one it cannot read"
+frame = 3
+covers = ["tui-screen:CatalogScreen"]
+[scenario.setup]
+data = "fixture:harbor-inbox-chat"
+chat = "cited"
+
+# The screen ends above the installed models, so the only label that says fits is one of a pick.
+[[scenario.steps]]
+kind = "tui"
+wait_for = "Sessions"
+timeout = 90
+size = [120, 32]
+[scenario.steps.expect]
+screen_contains = ["Catalog"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["Escape", "m"]
+wait_for = "NemoChonk Nano 95B"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["3"]
+wait_for = "Nomic Text v1.5"
+[scenario.steps.expect]
+screen_not_contains = ["Installed"]
+
+[[scenario.steps]]
+kind = "tui"
+wait_for = "fits"
+timeout = 180
+[scenario.steps.expect]
+screen_contains = ["Nomic Text v1.5", "not checked"]
+screen_not_contains = ["won't run", "Installed"]
