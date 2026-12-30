@@ -385,6 +385,10 @@ async def test_cut_short_hint_counts_no_hidden_row(monkeypatch: pytest.MonkeyPat
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
+        assert await wait_until(pilot, lambda: ModelTask.CHAT in screen._hf_first_fetches)
+        # The fetch marks the listing as cut short before it notes the hidden rows.
+        await screen._hf_first_fetches[ModelTask.CHAT].wait()
+        await pilot.pause()
         shown = await wait_until(
             pilot,
             lambda: "the listing stops here" in _screen_text(screen),
