@@ -14327,10 +14327,12 @@ async def test_catalog_search_submit_never_installs_a_model():
             await _pilot.pause()
             screen._active_tab_id_cache = "chat"
             screen._activation_settled = True
-            for _ in range(3):
-                await _pilot.pause()
-            grids = [g for g in screen.query("#grid-chat ModelGrid") if g.rows]
-            assert grids, "chat grid should mount at least one populated ModelGrid"
+            landed = await wait_until(
+                _pilot,
+                lambda: any(g.rows for g in screen.query("#grid-chat ModelGrid")),
+                timeout=10,
+            )
+            assert landed, "chat grid should mount at least one populated ModelGrid"
 
             with (
                 patch.object(screen, "_select_row") as install,
