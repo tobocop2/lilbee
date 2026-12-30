@@ -76,7 +76,7 @@ from lilbee.data.types import HELD_REASON_FOR_CLIENT, SkippedSource
 from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet import provider as fleet_provider
-from lilbee.providers.fleet.build_use import BuildHolds, removing
+from lilbee.providers.fleet.build_use import BuildHolds
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.devices import _compose_visible
 from lilbee.providers.fleet.engine_store import EngineFolderError
@@ -580,12 +580,9 @@ def test_a_restarted_engine_says_so_to_a_client() -> None:
     assert client_text(error) == "The engine restarted."
 
 
-def test_a_build_being_removed_is_named_to_a_client(tmp_path) -> None:
-    build = tmp_path / "fx" / "2-cpu"
-    build.mkdir(parents=True)
-
-    with removing(build), pytest.raises(ProviderError) as raised:
-        BuildHolds([build])
+def test_a_launch_of_a_removed_build_is_named_to_a_client(tmp_path) -> None:
+    with pytest.raises(ProviderError) as raised:
+        BuildHolds([tmp_path / "fx" / "2-cpu"])
 
     assert client_text(raised.value).startswith("Engine fx 2 (cpu) is being removed.")
 
