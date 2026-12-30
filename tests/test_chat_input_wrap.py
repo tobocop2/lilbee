@@ -10,6 +10,7 @@ from textual.app import ComposeResult
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF
 from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 _LONG_PROMPT = (
@@ -67,7 +68,8 @@ async def test_long_prompt_wraps_and_grows_the_box():
         chat_input.value = _LONG_PROMPT
         await pilot.pause()
         assert chat_input.has_class("-multiline")
-        assert chat_input.size.height > 3
+        # The class lands first, and the layout that grows the box comes later.
+        assert await wait_until(pilot, lambda: chat_input.size.height > 3, timeout=30.0)
 
 
 async def test_grows_when_terminal_narrows_after_typing():

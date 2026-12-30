@@ -8,6 +8,8 @@ import weakref
 from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import patch
 
+from textual.worker import WorkerCancelled
+
 from lilbee.app.settings import SettingsUpdateResult
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.chat import ChatScreen
@@ -62,10 +64,17 @@ async def settle_workers(pilot) -> None:
     The first pause lets the pending edit reach its handler, which starts the
     worker. ``wait_for_complete`` then awaits that worker itself, however long a
     loaded host takes to run it. The last pause handles what the worker posted.
+    A worker that a newer one of its group replaced has ended too, so the wait
+    goes on with the workers that are left.
     No wall-clock limit applies: pytest's per-test timeout bounds a hang.
     """
     await pilot.pause()
-    await pilot.app.workers.wait_for_complete()
+    while True:
+        try:
+            await pilot.app.workers.wait_for_complete()
+            break
+        except WorkerCancelled:
+            await pilot.pause()
     await pilot.pause()
 
 
