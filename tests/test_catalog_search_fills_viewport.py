@@ -243,8 +243,8 @@ async def test_search_after_scrolling_starts_at_the_top(_mock_resolve):
                 f"(max_scroll_y={container.max_scroll_y})"
             )
             container.scroll_to(y=100, animate=False)
-            await pilot.pause()
-            assert container.scroll_y > 0
+            # The scroll runs after the next refresh, which one pause does not always reach.
+            assert await pump_until(pilot, lambda: container.scroll_y > 0)
 
             # "searchme 5" matches SearchMe 5 and SearchMe 50..59.
             await _type_search(pilot, "searchme 5")
