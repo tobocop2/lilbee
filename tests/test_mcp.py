@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import anyio
 import pytest
+from mcp.server.mcpserver import Context
 from mcp.shared.exceptions import MCPError
 
 import lilbee.app.services as svc_mod
@@ -2647,7 +2648,7 @@ class TestWikiProgressOverMcp:
 
     @staticmethod
     def _ctx():
-        ctx = MagicMock()
+        ctx = MagicMock(spec_set=Context)
         ctx.report_progress = AsyncMock()
         return ctx
 
@@ -4611,7 +4612,7 @@ class TestImportDataset:
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_ProgressStubEmbedder())
         )
-        ctx = MagicMock()
+        ctx = MagicMock(spec_set=Context)
         ctx.report_progress = AsyncMock()
 
         result = await import_dataset(str(out), ctx=ctx)

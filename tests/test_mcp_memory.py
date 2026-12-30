@@ -2,8 +2,15 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+from mcp.client.client import Client
+from mcp.server.mcpserver import Context
+from mcp.server.session import ServerSession
+from mcp.types import ClientCapabilities, Implementation, InitializeRequestParams
+
 from lilbee import mcp_server
 from lilbee.app.memory import MEMORY_DISABLED_HINT
+from lilbee.core.config import cfg
 from lilbee.data.store import MemoryKind, MemoryRow, MemorySource
 from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
 
@@ -23,11 +30,17 @@ def _row(text: str, *, kind: MemoryKind = MemoryKind.FACT, shared: bool = False)
 
 
 def _ctx(name: str | None) -> MagicMock:
-    ctx = MagicMock()
-    if name is None:
-        ctx.session.client_params = None
-    else:
-        ctx.session.client_params.clientInfo.name = name
+    """A context whose session holds the library's own initialize params."""
+    params = None
+    if name is not None:
+        params = InitializeRequestParams(
+            protocol_version="2025-06-18",
+            capabilities=ClientCapabilities(),
+            client_info=Implementation(name=name, version="1"),
+        )
+    ctx = MagicMock(spec_set=Context)
+    ctx.session = MagicMock(spec_set=ServerSession)
+    ctx.session.client_params = params
     return ctx
 
 
@@ -195,3 +208,45 @@ class TestMemoryForgetTool:
     def test_disabled_returns_hint(self, monkeypatch):
         monkeypatch.setattr(mcp_server, "memory_enabled", lambda: False)
         assert mcp_server.memory_forget("d1") == {"error": MEMORY_DISABLED_HINT}
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])
+class TestMemoryToolsOverASession:
+    """Each memory tool, called by a real client that gives no agent id."""
+
+    @pytest.fixture
+    def store(self, monkeypatch):
+        monkeypatch.delenv("LILBEE_AGENT_ID", raising=False)
+        # The server registers the memory tools from the config when it is built.
+        monkeypatch.setattr(cfg, "memory_enabled", True)
+        store = MagicMock()
+        store.remember.return_value = "mid"
+        store.recall.return_value = []
+        store.list_memories.return_value = []
+        store.forget.return_value = True
+        for name in ("remember", "recall", "list_memories", "forget"):
+            monkeypatch.setattr(mcp_server, name, getattr(store, name))
+        return store
+
+    @staticmethod
+    async def _call(mode: str, tool: str, arguments: dict[str, str]) -> None:
+        info = Implementation(name="Open Code", version="1")
+        async with Client(mcp_server.build_mcp_server(), client_info=info, mode=mode) as client:
+            result = await client.call_tool(tool, arguments)
+        assert not result.is_error, result.content
+
+    async def test_remember_stores_under_the_client_name(self, store, mode):
+        await self._call(mode, "memory_remember", {"text": "uses rust"})
+        assert store.remember.call_args.kwargs["owner"] == "agent:open-code"
+
+    async def test_recall_reads_under_the_client_name(self, store, mode):
+        await self._call(mode, "memory_recall", {"query": "rust"})
+        assert store.recall.call_args.args == ("rust", "agent:open-code")
+
+    async def test_list_reads_under_the_client_name(self, store, mode):
+        await self._call(mode, "memory_list", {})
+        store.list_memories.assert_called_once_with("agent:open-code")
+
+    async def test_forget_deletes_under_the_client_name(self, store, mode):
+        await self._call(mode, "memory_forget", {"memory_id": "d1"})
+        store.forget.assert_called_once_with("d1", owner="agent:open-code")

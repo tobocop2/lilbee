@@ -25,7 +25,7 @@ from weakref import WeakKeyDictionary
 import anyio
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.tools import Tool
-from mcp.types import CallToolResult, ContentBlock, TextContent
+from mcp.types import CallToolResult, ContentBlock, InitializeRequestParams, TextContent
 from mcp.types import Tool as MCPTool
 from pydantic import BaseModel, Field
 
@@ -2245,8 +2245,8 @@ def _client_name(ctx: Context | None) -> str:
     """The MCP client's self-reported name from the initialize handshake, or empty."""
     if ctx is None:
         return ""
-    params = ctx.session.client_params
-    return params.clientInfo.name if params is not None else ""
+    params: InitializeRequestParams | None = ctx.session.client_params
+    return params.client_info.name if params is not None else ""
 
 
 def _slug(value: str) -> str:

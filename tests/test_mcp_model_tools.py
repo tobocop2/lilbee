@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from mcp.server.mcpserver import Context
 
 from lilbee.app.models import (
     ListModelsResult,
@@ -113,7 +114,7 @@ class TestMcpRemove:
 class TestMcpPull:
     @staticmethod
     def _fake_ctx() -> MagicMock:
-        ctx = MagicMock()
+        ctx = MagicMock(spec_set=Context)
         ctx.report_progress = AsyncMock()
         return ctx
 
