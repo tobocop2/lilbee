@@ -788,6 +788,8 @@ class TestCliShowsTheUpgrade:
 
         clock = [100.0]
         monkeypatch.setattr(upgrade_line, "monotonic", lambda: clock[0])
+        # Rich draws no live line on a dumb or unknown terminal.
+        monkeypatch.setenv("TERM", "xterm")
         console, out = _console(terminal=True)
         line = UpgradeLine(console)
 
