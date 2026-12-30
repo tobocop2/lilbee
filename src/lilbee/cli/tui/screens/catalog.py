@@ -48,7 +48,8 @@ from lilbee.catalog.download import (
 from lilbee.catalog.formatting import search_key
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, dedupe_models, estimate_min_ram_gb
-from lilbee.catalog.picks import unchecked_picks
+from lilbee.catalog.header_standin import ByteBudget
+from lilbee.catalog.picks import load_answer, unchecked_picks
 from lilbee.catalog.refs import (
     canonical_ref,
     first_file_ref,
@@ -123,11 +124,12 @@ from lilbee.cli.tui.widgets.task_bar_controller import download_label
 from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
-from lilbee.modelhub.pick_check import check_offered
+from lilbee.modelhub.pick_check import AUTOMATIC_HEADER_BYTES, check_picks
 from lilbee.providers.fleet.engines.base import EngineName
+from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import FitBudget, chip_for_size, fit_budget
+from lilbee.runtime.hardware import FitBudget, FitLevel, chip_for_size, fit_budget
 
 log = logging.getLogger(__name__)
 
@@ -294,6 +296,15 @@ def _list_sections(
     for section in listed_sections(rows, sources):
         sections.append(ModelListSection(section.heading, section.rows, section.note))
     return sections
+
+
+def _is_unchecked(row: LocalCatalogRow) -> bool:
+    """A pick to download that the engine has not accepted, so no chip says that it fits."""
+    if not row.featured or row.installed or row.fit is None:
+        return False
+    if row.fit.level is FitLevel.WONT_RUN:
+        return False
+    return load_answer(row.ref) is not LoadAnswer.ACCEPTED
 
 
 def _row_entry_file(row: LocalCatalogRow) -> tuple[str, str]:
@@ -467,6 +478,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # here would block screen construction on the network.
         self._families: list[ModelFamily] = []
         self._families_in_flight = True
+        self._picks_asked: set[str] = set()
+        self._header_budget = ByteBudget(AUTOMATIC_HEADER_BYTES)
         self._hf_models: list[CatalogModel] = []
         # One read of the engines, taken by the worker that fetches a page of rows.
         self._engine_reads: engine_service.EngineReads | None = None
@@ -1186,31 +1199,78 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     _checking_picks: bool = False
 
     def _start_pick_check(self) -> None:
-        """Ask the engine about the offered picks, unless a check already runs."""
-        if not self._checking_picks and unchecked_picks():
-            self._checking_picks = True
-            self._check_picks()
+        """Ask the engine about the picks in front, unless a check already runs.
+
+        The highlighted pick is asked for. The first pick of the tab and those on the
+        screen are asked unasked, inside the header limit of this catalog.
+        """
+        if self._checking_picks or not self.is_attached or self.app.screen is not self:
+            return
+        waiting = {m.hf_repo for m in unchecked_picks()} - self._picks_asked
+        if not waiting:
+            return
+        chosen = [ref for ref in self._highlighted_refs() if ref in waiting]
+        shown = [ref for ref in self._refs_on_screen() if ref in waiting and ref not in chosen]
+        if not chosen and (not shown or self._header_budget.remaining <= 0):
+            return
+        self._checking_picks = True
+        self._check_picks(chosen, shown)
+
+    def _active_grids(self) -> list[ModelGrid]:
+        """The grids of the tab in front."""
+        with contextlib.suppress(NoMatches):
+            pane = self.query_one(TabbedContent).active_pane
+            if pane is not None:
+                return list(pane.query(ModelGrid))
+        return []
+
+    def _highlighted_refs(self) -> list[str]:
+        """The repo under the cursor of the focused grid."""
+        return [
+            row.ref
+            for grid in self._active_grids()
+            if grid.has_focus and grid.highlighted is not None
+            for row in grid.rows[grid.highlighted : grid.highlighted + 1]
+        ]
+
+    def _refs_on_screen(self) -> list[str]:
+        """The repo of the first row of the tab, then of each row that shows."""
+        grids = self._active_grids()
+        first = [row.ref for grid in grids for row in grid.rows[:1]][:1]
+        return list(dict.fromkeys(first + [r.ref for g in grids for r in g.rows_on_screen()]))
 
     @work(thread=True, name=_WORKER_CHECK_PICKS, exit_on_error=False)
-    def _check_picks(self) -> None:
-        """Check the offered picks while the catalog is in front; replace each refused one."""
+    def _check_picks(self, chosen: list[str], shown: list[str]) -> None:
+        """Check *chosen*, then *shown* inside the header limit, while the catalog is in front."""
         app = self.app
+        answered: list[str] = []
 
-        def _refused(model: CatalogModel) -> None:
-            text = msg.CATALOG_PICK_REFUSED.format(name=model.display_name)
-            call_from_thread(app, self.notify, text, severity="warning")
-            call_from_thread(app, self._fetch_families)
+        def _answer(model: CatalogModel, verdict: LoadVerdict) -> None:
+            answered.append(model.hf_repo)
+            if verdict.answer is LoadAnswer.REFUSED:
+                text = msg.CATALOG_PICK_REFUSED.format(name=model.display_name)
+                call_from_thread(app, self.notify, text, severity="warning")
+            call_from_thread(app, self._restamp_picks)
 
+        def _left() -> bool:
+            return app.screen is not self
+
+        engine_of = get_services().model_manager.require_engine
         try:
-            changed = check_offered(
-                get_services().model_manager.require_engine,
-                _refused,
-                stopped=lambda: app.screen is not self,
-            )
+            check_picks(chosen, engine_of, _answer, stopped=_left)
+            budget = self._header_budget
+            check_picks(shown, engine_of, _answer, budget=budget, stopped=_left)
+            if not _left():
+                self._picks_asked.update(chosen, shown)
         finally:
             self._checking_picks = False
-        if changed:
-            call_from_thread(app, self._fetch_families)
+        if answered:
+            call_from_thread(app, self._restamp_picks)
+
+    def _restamp_picks(self) -> None:
+        """Rebuild the rows so each pick shows what the engine said."""
+        if self.is_attached:
+            self._fetch_families()
 
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
     def _fetch_frontier_models(self) -> list[FrontierCatalogRow]:
@@ -1373,7 +1433,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         elif name == _WORKER_FETCH_FAMILIES:
             self._families = result
             self._families_in_flight = False
-            self._start_pick_check()
+            self.call_after_refresh(self._start_pick_check)
         else:
             return False
         self._data_version += 1
@@ -1573,6 +1633,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         for row in rows:
             layout_of = partial(cached_layouts.layout, *_row_entry_file(row))
             row.fit = chip_for_size(row.sort_size, self._fit_budget, layout_of)
+            row.unchecked = _is_unchecked(row)
         self._probe_layouts_in_background(rows)
 
     def _probe_layouts_in_background(self, rows: list[LocalCatalogRow]) -> None:
@@ -1953,6 +2014,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._maybe_prefetch_on_grid_nav()
         self._reveal_scroll_hint_at_catalog_end()
         self._update_drawer_for_grid(event.grid, event.index)
+        self._start_pick_check()
 
     def _update_drawer_for_grid(self, grid: ModelGrid, index: int) -> None:
         """Push the focused row into the drawer; no-op if drawer is detached."""

@@ -14,6 +14,7 @@ from typing import ClassVar
 from textual import events
 from textual.binding import Binding, BindingType
 from textual.content import Content
+from textual.errors import NoWidget
 from textual.geometry import Region, Size
 from textual.message import Message
 from textual.reactive import reactive
@@ -169,6 +170,20 @@ class ModelGrid(Widget, can_focus=True):
     def columns_per_row(self) -> int:
         """The column count for the current width; a frame can come before ``on_resize``."""
         return self._columns_for_width(self.size.width)
+
+    def rows_on_screen(self) -> list[CatalogRow]:
+        """The rows with a card that shows on the screen now."""
+        try:
+            geometry = self.screen.find_widget(self)
+        except NoWidget:
+            return []
+        shown = geometry.visible_region
+        if not shown:
+            return []
+        top = shown.y - geometry.region.y
+        cols = self.columns_per_row
+        first, last = top // _ROW_HEIGHT, (top + shown.height - 1) // _ROW_HEIGHT
+        return self._rows[first * cols : (last + 1) * cols]
 
     def set_rows(self, rows: list[CatalogRow]) -> None:
         """Replace the dataset, keeping the cursor on the same row when it survives.

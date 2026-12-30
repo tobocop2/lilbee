@@ -35,12 +35,28 @@ _SPARSE_PROBE_BYTES = 16 * 1024**2
 _ALLOCATION_SLACK_BYTES = 1024**2
 
 
+class ByteBudget:
+    """The bytes that header reads may still download."""
+
+    def __init__(self, limit: int) -> None:
+        self.remaining = limit
+
+    def spend(self, count: int) -> bool:
+        """Take *count* bytes that were downloaded; False once more than the limit."""
+        self.remaining -= count
+        return self.remaining >= 0
+
+
 def fetch_header(
-    blob_url: str, size: int, *, headers: Mapping[str, str] | None = None
+    blob_url: str,
+    size: int,
+    *,
+    headers: Mapping[str, str] | None = None,
+    budget: ByteBudget | None = None,
 ) -> bytes | None:
     """The header bytes of the GGUF of *size* bytes at *blob_url*, or None.
 
-    Stops at the end of the header or the time limit. Raises ``UnsoundHeaderError`` at once
+    Stops at the end of the header, the time limit or the end of *budget*. Raises ``UnsoundHeaderError`` at once
     for a header that cannot be sized, lies about *size* or passes the byte limit.
     """
     if not 0 < size <= _MAX_FILE_BYTES:
@@ -52,7 +68,7 @@ def fetch_header(
         ) as response:
             if response.status_code >= HTTPStatus.BAD_REQUEST:
                 return None
-            return _read_header(response.iter_bytes(), size)
+            return _read_header(response.iter_bytes(), size, budget)
     except UnsoundHeaderError:
         raise
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
@@ -60,13 +76,15 @@ def fetch_header(
         return None
 
 
-def _read_header(chunks: Iterator[bytes], size: int) -> bytes | None:
+def _read_header(chunks: Iterator[bytes], size: int, budget: ByteBudget | None) -> bytes | None:
     """The complete header at the front of *chunks*, or None within the limits."""
     deadline = time.monotonic() + _FETCH_TIME_LIMIT_S
     blob = bytearray()
     next_parse = _FIRST_PARSE_BYTES
     for chunk in chunks:
         blob += chunk
+        if budget is not None and not budget.spend(len(chunk)):
+            return None
         if time.monotonic() > deadline:
             return None
         if len(blob) > _MAX_HEADER_BYTES:

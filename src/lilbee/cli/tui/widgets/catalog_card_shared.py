@@ -76,6 +76,11 @@ def _fit_pill_compact(fit: FitChip) -> Content:
     return pill(_FIT_LEVEL_LABEL_COMPACT[fit.level], _FIT_LEVEL_BACKGROUND[fit.level], "$text")
 
 
+def _unchecked_pill() -> Content:
+    """The chip of a pick that the engine has not accepted yet."""
+    return pill(msg.CATALOG_NOT_CHECKED, "$panel", "$text")
+
+
 def _compat_label(compat: ModelCompat) -> str | None:
     """Compat text for non-SUPPORTED rows, or None for SUPPORTED."""
     if compat is ModelCompat.SUPPORTED:
@@ -167,7 +172,7 @@ def _local_card_lines(
         # Grid card uses the compact 'fits' / 'tight' / "won't run" label only;
         # the headroom GB lives in the detail drawer where the wider pane
         # can render it without competing for card width.
-        secondary_pills.append(_fit_pill_compact(row.fit))
+        secondary_pills.append(_unchecked_pill() if row.unchecked else _fit_pill_compact(row.fit))
     compat_chip = _compat_pill(row.compat)
     if compat_chip is not None:
         secondary_pills.append(compat_chip)

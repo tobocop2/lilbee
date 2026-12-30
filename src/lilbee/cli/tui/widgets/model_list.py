@@ -308,7 +308,10 @@ def _render_local_headline(row: LocalCatalogRow) -> list[Content]:
     ]
     if row.installed:
         parts.append(Content.styled("    installed", "$success italic"))
-    parts.extend(_fit_tag(row.fit))
+    if row.unchecked:
+        parts.append(Content.styled(f"    {msg.CATALOG_NOT_CHECKED}", "$text-muted"))
+    else:
+        parts.extend(_fit_tag(row.fit))
     parts.extend(_compat_tag(row.compat))
     parts.extend(_engine_tag(row))
     return parts

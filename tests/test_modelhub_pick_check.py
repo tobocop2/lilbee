@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from lilbee.app.services import get_services
+from lilbee.catalog import header_standin
 from lilbee.catalog import picks as picks_mod
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.models import CatalogModel, HfPage
@@ -77,7 +78,7 @@ def _answers(monkeypatch: pytest.MonkeyPatch, **by_index: LoadVerdict) -> list[s
     verdicts = {_NAMES[int(key[1:])]: value for key, value in by_index.items()}
     asked: list[str] = []
 
-    def check(model: CatalogModel, engine_of: object) -> LoadVerdict:
+    def check(model: CatalogModel, engine_of: object, budget: object) -> LoadVerdict:
         asked.append(model.hf_repo)
         return verdicts.get(model.hf_repo, _ACCEPTED)
 
@@ -85,14 +86,21 @@ def _answers(monkeypatch: pytest.MonkeyPatch, **by_index: LoadVerdict) -> list[s
     return asked
 
 
+def _run(on_answer=lambda m, v: None, **kwargs) -> None:
+    """Check the offered picks until none that can be checked is left."""
+    asked: set[str] = set()
+    while waiting := [m.hf_repo for m in picks_mod.unchecked_picks() if m.hf_repo not in asked]:
+        asked.update(waiting)
+        pick_check.check_picks(waiting, MagicMock(), on_answer, **kwargs)
+
+
 def test_a_refused_pick_gives_its_place_to_the_next_candidate(monkeypatch) -> None:
     assert _offered() == _NAMES[:8]
     asked = _answers(monkeypatch, m1=_REFUSED, m8=_REFUSED)
     refused: list[str] = []
 
-    changed = pick_check.check_offered(MagicMock(), lambda m: refused.append(m.hf_repo))
+    _run(lambda m, v: refused.append(m.hf_repo) if v.answer is LoadAnswer.REFUSED else None)
 
-    assert changed
     assert refused == [_NAMES[1], _NAMES[8]]
     assert _offered() == [_NAMES[0], *_NAMES[2:8], _NAMES[9]]
     assert sorted(asked) == sorted(_NAMES[:10])
@@ -102,7 +110,7 @@ def test_a_pick_with_no_answer_is_offered_behind_the_others(monkeypatch) -> None
     _offered()
     _answers(monkeypatch, m0=_UNANSWERED)
 
-    assert pick_check.check_offered(MagicMock(), lambda _: None)
+    _run()
     assert _offered() == [*_NAMES[1:8], _NAMES[0]]
 
 
@@ -110,19 +118,70 @@ def test_with_no_answer_at_all_the_list_is_unchanged(monkeypatch) -> None:
     _offered()
     _answers(monkeypatch, **{f"m{n}": _UNANSWERED for n in range(8)})
 
-    pick_check.check_offered(MagicMock(), lambda _: None)
+    _run()
 
     assert _offered() == _NAMES[:8]
 
 
-def test_accepted_picks_change_nothing_and_a_stop_ends_the_run(monkeypatch) -> None:
+def test_only_the_named_picks_are_checked_and_a_stop_ends_the_run(monkeypatch) -> None:
     _offered()
     asked = _answers(monkeypatch)
+    wanted = [_NAMES[3], "z/not-a-pick", _NAMES[0], _NAMES[1]]
 
-    assert not pick_check.check_offered(
-        MagicMock(), lambda _: None, stopped=lambda: len(asked) == 2
+    pick_check.check_picks(
+        wanted, MagicMock(), lambda m, v: None, stopped=lambda: len(asked) == 2
     )
-    assert asked == _NAMES[:2]
+
+    assert asked == [_NAMES[3], _NAMES[0]]
+    assert picks_mod.load_answer(_NAMES[3]) is LoadAnswer.ACCEPTED
+    assert picks_mod.load_answer(_NAMES[1]) is None
+
+
+def test_an_opening_downloads_no_more_header_than_its_limit(monkeypatch) -> None:
+    """Eight picks with 10 MB headers: the headers stop at the limit."""
+    _offered()
+    monkeypatch.setattr(pick_check, "resolve_filename", lambda *a, **k: "m.gguf")
+    monkeypatch.setattr(pick_check, "listed_file", lambda r, f: ListedFile("rev", 10**9, False))
+    monkeypatch.setattr(pick_check, "size_alone_refuses", lambda size: False)
+    monkeypatch.setattr(pick_check, "installed_llama_server", lambda: Path("llama-server"))
+    monkeypatch.setattr(pick_check, "engine_build_identity", lambda: "build-1")
+    monkeypatch.setattr(pick_check, "check_load", lambda path, binary: _ACCEPTED)
+    header, block, downloaded = 10_000_000, 1_000_000, []
+
+    class Response:
+        status_code = 200
+
+        def iter_bytes(self):
+            for _ in range(64):
+                downloaded.append(block)
+                yield bytes(block)
+
+    @contextlib.contextmanager
+    def stream(*args: object, **kwargs: object):
+        yield Response()
+
+    monkeypatch.setattr(header_standin.httpx, "stream", stream)
+    monkeypatch.setattr(
+        header_standin,
+        "complete_header",
+        lambda blob, size: blob[:header] if len(blob) >= header else None,
+    )
+    budget = header_standin.ByteBudget(pick_check.AUTOMATIC_HEADER_BYTES)
+
+    pick_check.check_picks(_NAMES[:8], MagicMock(), lambda m, v: None, budget=budget)
+
+    assert sum(downloaded) <= 60_000_000
+    checked = [n for n in _NAMES[:8] if picks_mod.load_answer(n) is not None]
+    assert checked == _NAMES[:5]
+
+
+def test_a_file_past_all_memory_has_no_header_read(monkeypatch) -> None:
+    checked = _engine_stubs(monkeypatch, _ACCEPTED)
+    monkeypatch.setattr(pick_check, "size_alone_refuses", lambda size: True)
+    monkeypatch.setattr(pick_check, "fetch_header", MagicMock(side_effect=AssertionError))
+
+    assert pick_check.check_file("a/b", "m.gguf") == _UNANSWERED
+    assert checked == []
 
 
 def _engine_stubs(monkeypatch, verdict: LoadVerdict, *, split: bool = False) -> list[Path]:
@@ -243,31 +302,6 @@ def test_a_pick_that_no_engine_serves_gets_no_answer() -> None:
         raise ProviderError("no engine")
 
     assert pick_check.check_pick(_MODELS[0], engine_of) == _UNANSWERED
-
-
-def test_one_background_check_runs_at_a_time(monkeypatch) -> None:
-    started: list[object] = []
-
-    class Thread:
-        def __init__(self, **kwargs: object) -> None:
-            self.kwargs = kwargs
-
-        def start(self) -> None:
-            started.append(self.kwargs)
-
-        def is_alive(self) -> bool:
-            return True
-
-    monkeypatch.setattr(pick_check.threading, "Thread", Thread)
-    background = pick_check._Background()
-    background.start(MagicMock())
-    assert started == []  # no picks read yet
-
-    _offered()
-    background.start(MagicMock())
-    background.start(MagicMock())
-
-    assert len(started) == 1
 
 
 def test_a_pull_waits_for_the_answer_and_refuses_in_plain_words(monkeypatch) -> None:

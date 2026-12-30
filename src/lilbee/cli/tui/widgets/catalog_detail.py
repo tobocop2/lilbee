@@ -102,12 +102,14 @@ class CatalogDetailDrawer(Vertical):
     def _render_local(self, row: LocalCatalogRow, installed_ref: str | None = None) -> None:
         self.query_one("#catalog-detail-name", Static).update(row.name)
         fit_widget = self.query_one("#catalog-detail-fit", Static)
-        if row.fit is not None:
+        if row.unchecked:
+            fit_widget.update(msg.CATALOG_NOT_CHECKED)
+        elif row.fit is not None:
             fit_widget.update(_render_fit_pill(row.fit))
         else:
             fit_widget.update("")
         sizes = self.query_one("#catalog-detail-sizes", Static)
-        sizes.update(_render_sizes_block(row.size_variants))
+        sizes.update(_render_sizes_block(row.size_variants, chips=not row.unchecked))
         license_widget = self.query_one("#catalog-detail-license", Static)
         license_widget.update(_license_text(row))
         compat_widget = self.query_one("#catalog-detail-compat", Static)
@@ -130,13 +132,13 @@ class CatalogDetailDrawer(Vertical):
         )
 
 
-def _render_sizes_block(variants: list[SizeVariant]) -> str:
+def _render_sizes_block(variants: list[SizeVariant], *, chips: bool = True) -> str:
     """Multi-line plain-text listing of every variant the row carries."""
     if not variants:
         return ""
     lines = ["Sizes"]
     for v in variants:
-        suffix = f"  {_fit_glyph(v.fit)}" if v.fit is not None else ""
+        suffix = f"  {_fit_glyph(v.fit)}" if chips and v.fit is not None else ""
         lines.append(f"  {v.label}  {v.size_gb:.1f} GB{suffix}")
     return "\n".join(lines)
 
@@ -231,7 +233,7 @@ def _formats_block(row: LocalCatalogRow, installed_ref: str | None = None) -> Co
         parts: list[str | Content] = [f"  {fmt.value}  "]
         if fmt == model.format:
             parts.append(f"{model.size_gb:.1f} GB  ")
-            if row.fit is not None:
+            if row.fit is not None and not row.unchecked:
                 parts.append(f"{_fit_glyph(row.fit)}  ")
         parts.append(_format_engine(model, fmt, installed_ref if fmt == model.format else None))
         lines.append(Content.assemble(*parts))

@@ -153,6 +153,8 @@ class LocalCatalogRow:
     remote_model: RemoteModel | None = None
     size_variants: list[SizeVariant] = field(default_factory=list)
     fit: FitChip | None = None
+    # A pick the engine has not accepted; its chip says so instead of *fit*.
+    unchecked: bool = False
     compat: ModelCompat = ModelCompat.UNKNOWN
     safety_stripped: bool = False
     # The model picker sets these three. ``engine`` is None when the row shows no engine, and ""

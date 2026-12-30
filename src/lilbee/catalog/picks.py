@@ -274,6 +274,11 @@ class ModelPicks:
         with self._lock:
             self._loads[hf_repo] = (answer, reason)
 
+    def load_answer(self, hf_repo: str) -> LoadAnswer | None:
+        """What the engine said about the pick *hf_repo*; None when it was not asked."""
+        with self._lock:
+            return self._loads.get(hf_repo, (None, ""))[0]
+
     def unchecked(self) -> tuple[CatalogModel, ...]:
         """The offered picks with no load answer yet; none before the picks are read."""
         with self._lock:
@@ -320,6 +325,11 @@ def find_pick(ref: str, *, hf_client: HfClient) -> CatalogModel | None:
 def record_load_answer(hf_repo: str, answer: LoadAnswer, reason: str = "") -> None:
     """Keep what the engine says about the pick *hf_repo*."""
     _PICKS.record_load(hf_repo, answer, reason)
+
+
+def load_answer(hf_repo: str) -> LoadAnswer | None:
+    """What the engine said about the pick *hf_repo*; None when it was not asked."""
+    return _PICKS.load_answer(hf_repo)
 
 
 def unchecked_picks() -> tuple[CatalogModel, ...]:

@@ -5,8 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from huggingface_hub import hf_hub_url
 from huggingface_hub.utils import build_hf_headers
@@ -14,7 +13,7 @@ from huggingface_hub.utils import build_hf_headers
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.download import engine_load_check, resolve_filename
 from lilbee.catalog.header_probe import UnsoundHeaderError
-from lilbee.catalog.header_standin import fetch_header, sparse_standin
+from lilbee.catalog.header_standin import ByteBudget, fetch_header, sparse_standin
 from lilbee.catalog.hf_client import HUB_READ_ERRORS, hf_token
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.picks import peek_pick, record_load_answer, unchecked_picks
@@ -27,11 +26,14 @@ from lilbee.providers.fleet.binary import installed_llama_server
 from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.fleet.load_check import LoadVerdict, check_load
+from lilbee.providers.fleet.planning import size_alone_refuses
 from lilbee.providers.fleet.vram import engine_build_identity
 
 log = logging.getLogger(__name__)
 
 _ANSWER_FILE = "loads.json"
+# Headers that one opening of the catalog reads unasked; the file probes take the rest of 60 MB.
+AUTOMATIC_HEADER_BYTES = 56_000_000
 _UNANSWERED = LoadVerdict(LoadAnswer.NO_ANSWER)
 _REFUSAL = (
     "The engine cannot load {repo}. The file is incomplete or made for another engine, "
@@ -46,15 +48,20 @@ class ModelNotLoadableError(RuntimeError):
 
 
 def check_file(
-    repo: str, filename: str, *, on_fetch: Callable[[], None] | None = None
-) -> LoadVerdict:
+    repo: str,
+    filename: str,
+    *,
+    on_fetch: Callable[[], None] | None = None,
+    budget: ByteBudget | None = None,
+) -> LoadVerdict | None:
     """Whether the engine loads *filename* of *repo*, read from its header alone.
 
     An accepted or refused answer is kept for the file revision and the engine build.
-    *on_fetch* runs when the answer is not kept and the header must be read.
+    *on_fetch* runs when the answer is not kept and the header must be read. None when
+    *budget* ended first. A file past all memory, or in parts, is not read.
     """
     listed = listed_file(repo, filename)
-    if listed is None or listed.split:
+    if listed is None or listed.split or size_alone_refuses(listed.size):
         return _UNANSWERED
     folder = active_config().data_root / "fit"
     answers = KeptAnswers(folder / _ANSWER_FILE)
@@ -68,9 +75,10 @@ def check_file(
     try:
         binary = installed_llama_server()
         url = hf_hub_url(repo, filename)
-        header = fetch_header(url, listed.size, headers=build_hf_headers(token=hf_token()))
+        wanted = build_hf_headers(token=hf_token())
+        header = fetch_header(url, listed.size, headers=wanted, budget=budget)
         if header is None:
-            return _UNANSWERED
+            return None if budget is not None and budget.remaining < 0 else _UNANSWERED
         with sparse_standin(header, listed.size, folder) as path:
             if path is None:
                 return _UNANSWERED
@@ -83,7 +91,9 @@ def check_file(
     return verdict
 
 
-def check_pick(model: CatalogModel, engine_of: EngineOf) -> LoadVerdict:
+def check_pick(
+    model: CatalogModel, engine_of: EngineOf, budget: ByteBudget | None = None
+) -> LoadVerdict | None:
     """Whether the engine loads the file that a pull of *model* fetches."""
     if model.format is not ModelFormat.GGUF:
         return _UNANSWERED
@@ -98,62 +108,35 @@ def check_pick(model: CatalogModel, engine_of: EngineOf) -> LoadVerdict:
     except (*HUB_READ_ERRORS, ProviderError, NoEngineError, RuntimeError, OSError) as exc:
         log.debug("No file to check for %s: %s", model.hf_repo, exc)
         return _UNANSWERED
-    return check_file(model.hf_repo, filename)
+    return check_file(model.hf_repo, filename, budget=budget)
 
 
-def check_offered(
+def check_picks(
+    repos: Sequence[str],
     engine_of: EngineOf,
-    on_refused: Callable[[CatalogModel], None],
+    on_answer: Callable[[CatalogModel, LoadVerdict], None],
     *,
+    budget: ByteBudget | None = None,
     stopped: Callable[[], bool] = lambda: False,
-) -> bool:
-    """Check each offered pick that has no answer, one at a time, until *stopped*.
+) -> None:
+    """Check the offered picks among *repos* that have no answer, one at a time.
 
-    A refused pick is replaced by the next candidate, which is checked in turn. True when
-    the offered picks or their order changed.
+    *on_answer* gets each answer. Stops when *stopped* is true; a pick whose header passes
+    what is left of *budget* stays unchecked.
     """
-    changed = False
-    while not stopped():
-        pending = unchecked_picks()
-        if not pending:
-            break
-        model = pending[0]
-        verdict = check_pick(model, engine_of)
+    for repo in repos:
+        if stopped():
+            return
+        model = next((m for m in unchecked_picks() if m.hf_repo == repo), None)
+        if model is None:
+            continue
+        verdict = check_pick(model, engine_of, budget)
+        if verdict is None:
+            continue
         record_load_answer(model.hf_repo, verdict.answer, verdict.reason)
-        changed = changed or verdict.answer is not LoadAnswer.ACCEPTED
         if verdict.answer is LoadAnswer.REFUSED:
-            log.warning(
-                "%s is not offered, the engine refuses it: %s", model.hf_repo, verdict.reason
-            )
-            on_refused(model)
-    return changed
-
-
-class _Background:
-    """At most one background check of the offered picks."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._thread: threading.Thread | None = None
-
-    def start(self, engine_of: EngineOf) -> None:
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                return
-            if not unchecked_picks():
-                return
-            self._thread = threading.Thread(
-                target=check_offered, args=(engine_of, lambda _: None), daemon=True
-            )
-            self._thread.start()
-
-
-_BACKGROUND = _Background()
-
-
-def start_checking(engine_of: EngineOf) -> None:
-    """Check the offered picks in the background, for a caller that does not wait."""
-    _BACKGROUND.start(engine_of)
+            log.warning("%s is not offered, the engine refuses it: %s", repo, verdict.reason)
+        on_answer(model, verdict)
 
 
 def require_loadable(entry: CatalogModel, on_notice: Callable[[str], None] | None = None) -> None:
@@ -169,7 +152,7 @@ def require_loadable(entry: CatalogModel, on_notice: Callable[[str], None] | Non
             on_notice("Checking that the engine can load this model.")
 
     verdict = check_file(entry.hf_repo, entry.gguf_filename, on_fetch=_say)
-    if verdict.answer is LoadAnswer.REFUSED:
+    if verdict is not None and verdict.answer is LoadAnswer.REFUSED:
         record_load_answer(entry.hf_repo, verdict.answer, verdict.reason)
         log.warning("Refused the pull of %s: %s", entry.hf_repo, verdict.reason)
         raise ModelNotLoadableError(_REFUSAL.format(repo=entry.hf_repo))
