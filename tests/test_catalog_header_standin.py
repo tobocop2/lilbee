@@ -221,9 +221,10 @@ def test_a_header_as_long_as_its_file_stays_whole(tmp_path: Path) -> None:
 
 
 def _record_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[int]]:
-    """The lengths of all writes, and the sizes of all truncate() calls."""
+    """The lengths of all writes, and the sizes of all truncate() calls; the trial file is small."""
     written: list[int] = []
     truncated: list[int] = []
+    monkeypatch.setattr(header_standin, "_SPARSE_PROBE_BYTES", _SMALL_SIZE)
 
     class _Recorder(io.BufferedWriter):
         def write(self, data: bytes) -> int:
@@ -231,9 +232,9 @@ def _record_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[int
             return super().write(data)
 
         def truncate(self, size: int | None = None) -> int:
-            assert size is not None
+            assert size == _SMALL_SIZE
             truncated.append(size)
-            return super().truncate(size)
+            return super().truncate(_SMALL_SIZE)
 
     monkeypatch.setattr(
         Path, "open", lambda path, mode: _Recorder(io.FileIO(path, mode.strip("b")))
