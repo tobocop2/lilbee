@@ -110,3 +110,11 @@ async def test_an_open_catalog_runs_its_cursor_move(
         monkeypatch.setattr(screen, "_focus_first_result", lambda: moved.append(True))
         await held.run(app, pilot)
         assert moved == [True]
+
+
+async def test_a_closed_catalog_has_no_rows_to_judge() -> None:
+    async with _settled_catalog() as (app, screen, pilot):
+        await _close(app, pilot, screen)
+        assert screen._active_grids() == []
+        assert screen._rows_in_front() == []
+        assert screen._held_rows() == frozenset()
