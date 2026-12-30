@@ -546,8 +546,7 @@ jobs:
           RCFILE: ${{ matrix.os == 'windows-latest' && '.coveragerc-windows' || 'pyproject.toml' }}
         run: uv run coverage combine --rcfile="${RCFILE}" shards/*/coverage.dat
 
-      # A test can load a lilbee module from a temporary folder of its own runner. Each report
-      # takes the source tree only, because that file does not exist here.
+      # Each report filters to src/lilbee, so a temporary module of a shard's runner is not in it.
       - name: Apply 100% to lines and branches
         if: matrix.os == 'ubuntu-latest'
         run: make coverage-gate
@@ -556,7 +555,7 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
         env:
           RCFILE: ${{ matrix.os == 'windows-latest' && '.coveragerc-windows' || 'pyproject.toml' }}
-        run: uv run coverage report --rcfile="${RCFILE}" --include='src/lilbee/*' --fail-under=100 --skip-covered
+        run: uv run coverage report --rcfile="${RCFILE}" --fail-under=100 --skip-covered
 
   integration:
     needs: [changes]

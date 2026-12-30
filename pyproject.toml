@@ -277,6 +277,8 @@ omit = ["src/lilbee/_generated/*"]
 lilbee = ['src/lilbee/', 'src\lilbee\', '*\src\lilbee\']
 
 [tool.coverage.report]
+# A test can load a lilbee module from a temporary folder. Each report takes the source tree only.
+include = ["src/lilbee/*"]
 show_missing = true
 fail_under = 100
 exclude_lines = [

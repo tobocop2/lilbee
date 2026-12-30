@@ -77,7 +77,7 @@ COV_FLAGS ?= --cov-branch --cov-fail-under=0
 BRANCH_CHECK ?= $(MAKE) --no-print-directory coverage-gate
 
 coverage-gate:
-	uv run coverage report --include='src/lilbee/*' --omit='src/lilbee/_generated/*,$(LINE_ONLY)' --fail-under=100 --skip-covered
+	uv run coverage report --omit='src/lilbee/_generated/*,$(LINE_ONLY)' --fail-under=100 --skip-covered
 	uv run coverage report --rcfile=.coveragerc-lineonly --include='$(LINE_ONLY)' --fail-under=100 --skip-covered
 
 setup:  ## Install the locked dependencies that make check needs
