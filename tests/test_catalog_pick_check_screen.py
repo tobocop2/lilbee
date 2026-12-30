@@ -348,16 +348,28 @@ async def test_the_highlighted_row_is_judged_past_the_header_limit_and_once(
 async def test_the_first_look_at_a_tab_keeps_to_the_header_limit_under_the_cursor(
     judge: _Judge, families: list[ModelFamily]
 ) -> None:
-    judge.late = {"org/a"}
     async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._fit.running = True
+        screen._fit.finished.clear()
+        families.append(_family("e", 9000))
+        screen._families = list(families)
+        screen._restamp_fit()
+        assert await wait_until(pilot, lambda: "e" in _names(screen).split())
         grid = _grid(screen)
         assert grid is not None
         grid.focus()
-        grid.highlighted = 1
-        judge.release.set()
-        await _judged(pilot, screen)
+        grid.highlighted = 4
+        assert await wait_until(
+            pilot, lambda: [r.name for r in screen._highlighted_rows()] == ["e"]
+        )
+        judge.unlimited.clear()
 
-        assert set(judge.asked) == {"org/a", "org/b", "org/c", "org/d"}
+        screen._fit.running = False
+        screen._start_fit_check()
+        assert await wait_until(pilot, lambda: _fits(screen)["e"] is FitLevel.FITS)
+
+        assert judge.asked.count("org/e") == 1
         assert judge.unlimited == []
 
 
