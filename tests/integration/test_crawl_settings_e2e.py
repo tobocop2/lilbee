@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import nullcontext
 from itertools import pairwise
 from pathlib import Path
 
@@ -40,6 +39,8 @@ JITTER_MIN_TOTAL_S = 0.5
 CONCURRENT_PREFIXES = ("/pool/", "/paced/")
 # Paces both crawls so each lasts far longer than the gap between their first requests.
 CONCURRENT_DELAY_S = 0.3
+# How long the first crawl waits at the site for one that the limit must keep away.
+QUEUED_BOUND_S = 3.0
 USER_EXCLUDES = [r"drop-me\.html$", r"\?lang=\d+"]
 
 
@@ -178,9 +179,18 @@ class TestRateLimitRetries:
 
 
 class TestConcurrentCrawls:
-    @pytest.mark.parametrize(("limit", "expect_overlap"), [(1, False), (0, True)])
+    @pytest.mark.parametrize(
+        ("limit", "expect_overlap", "bound_s"),
+        [(1, False, QUEUED_BOUND_S), (0, True, site_mod.MEETING_BOUND_S)],
+        ids=["one-at-a-time", "no-limit"],
+    )
     async def test_max_concurrent_crawls_queues_the_second_crawl(
-        self, tmp_path: Path, crawl_site: CrawlSite, limit: int, expect_overlap: bool
+        self,
+        tmp_path: Path,
+        crawl_site: CrawlSite,
+        limit: int,
+        expect_overlap: bool,
+        bound_s: float,
     ) -> None:
         with crawl_sandbox(tmp_path):
             cfg.crawl_max_concurrent = limit
@@ -188,14 +198,8 @@ class TestConcurrentCrawls:
             cfg.crawl_max_delay_range = 0.0
             reset_services()
             started = time.monotonic()
-            # With no limit the first crawl waits at the site for the second to arrive, so the
-            # overlap holds however long the second crawl takes to start.
-            hold = (
-                crawl_site.holding(CONCURRENT_PREFIXES[0], until_requested=CONCURRENT_PREFIXES[1])
-                if expect_overlap
-                else nullcontext()
-            )
-            with hold:
+            # The crawl that arrives first waits at the site for the other, in either order.
+            with crawl_site.meeting_of(*CONCURRENT_PREFIXES, bound_s=bound_s):
                 await asyncio.gather(
                     *(
                         crawl_and_save(crawl_site.url(prefix), depth=CONFIG_MAX_DEPTH)

@@ -46,8 +46,8 @@ SLOW_PAGE_DELAY_S = 0.4
 POOL_PAGE_COUNT = 12
 POOL_PAGE_DELAY_S = 0.3
 PACED_PAGE_COUNT = 5
-# The longest the site keeps a held request unanswered.
-HOLD_BOUND_S = 30.0
+# The longest the site keeps the crawls of a meeting unanswered.
+MEETING_BOUND_S = 30.0
 STALL_DELAY_S = 6.0
 RATE_LIMITED_ATTEMPTS = 2
 FULL_CRAWL_ENV = "LILBEE_TEST_FULL_CRAWL"
@@ -138,6 +138,15 @@ class SiteRequest:
     host: str
     path: str
     end: float = float("inf")
+
+
+@dataclass(frozen=True)
+class Meeting:
+    """Path prefixes whose requests wait for each other, for *bound_s* after the first one."""
+
+    prefixes: tuple[str, ...]
+    since: float
+    bound_s: float
 
 
 def _page(title: str, body: str, head: str = "") -> Response:
@@ -305,7 +314,7 @@ class CrawlSite:
     requests: list[SiteRequest] = field(default_factory=list)
     lock: threading.Lock = field(default_factory=threading.Lock)
     arrivals: threading.Condition = field(default_factory=threading.Condition)
-    holds: dict[str, tuple[str, float]] = field(default_factory=dict)
+    meeting: Meeting | None = None
 
     def url(self, path: str = "/", host: str = LOOPBACK) -> str:
         """Absolute URL of *path* on *host* at this site's port."""
@@ -322,24 +331,24 @@ class CrawlSite:
         return request, attempt
 
     @contextmanager
-    def holding(self, prefix: str, until_requested: str) -> Iterator[None]:
-        """Keep each request under *prefix* unanswered until one under *until_requested* arrives."""
-        self.holds[prefix] = (until_requested, time.monotonic())
+    def meeting_of(self, *prefixes: str, bound_s: float = MEETING_BOUND_S) -> Iterator[None]:
+        """Answer no request under *prefixes* until each prefix has one, or the bound ends."""
+        self.meeting = Meeting(prefixes, time.monotonic(), bound_s)
         try:
             yield
         finally:
-            self.holds.pop(prefix, None)
+            self.meeting = None
 
     def hold(self, path: str) -> None:
-        """Block a request to a held prefix until its awaited request arrives, or the bound ends."""
-        for prefix, (awaited, since) in list(self.holds.items()):
-            if path.startswith(prefix):
-                self._wait_for_arrival(awaited, since)
-
-    def _wait_for_arrival(self, prefix: str, since: float) -> None:
+        """Block a request of the meeting until every prefix has a request, or the bound ends."""
+        meeting = self.meeting
+        if meeting is None or not path.startswith(meeting.prefixes):
+            return
+        first = min(r.at for p in meeting.prefixes for r in self.requests_under(p, meeting.since))
         with self.arrivals:
             self.arrivals.wait_for(
-                lambda: bool(self.requests_under(prefix, since)), timeout=HOLD_BOUND_S
+                lambda: all(self.requests_under(p, meeting.since) for p in meeting.prefixes),
+                timeout=max(0.0, first + meeting.bound_s - time.monotonic()),
             )
 
     def finish(self, request: SiteRequest) -> None:
