@@ -39,7 +39,11 @@ _ACCESS_FAILURE_MARKERS = (
     "connection refused",
     "context deadline exceeded",
     "no such file or directory",
+    # A range read that fails in the connection names its request: EOF, a reset, a timeout.
+    'Get "',
 )
+# A server that refuses a read after the file is open: the HTTP status and its reason.
+_HTTP_ERROR_RE = re.compile(r": [45]\d\d [A-Z]")
 _QUANT_TYPE_RE = re.compile(r"GGMLType\(\d+\)")
 
 # Header range-reads only, but a large tokenizer pushes the tensor table past
@@ -62,6 +66,13 @@ def _run_parser(argv: list[str], env: dict[str, str] | None) -> tuple[str, int] 
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("Loadability probe did not run: %s", exc)
         return None
+
+
+def _is_access_failure(detail: str) -> bool:
+    """True when gguf-parser could not read the file, so *detail* says nothing about it."""
+    if any(marker in detail for marker in _ACCESS_FAILURE_MARKERS):
+        return True
+    return _HTTP_ERROR_RE.search(detail) is not None
 
 
 def _named_quant(detail: str) -> str:
@@ -105,7 +116,7 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
     if returncode == 0:
         return
     detail = output.strip()
-    if any(marker in detail for marker in _ACCESS_FAILURE_MARKERS):
+    if _is_access_failure(detail):
         log.debug(
             "Loadability probe could not reach %s/%s: %s", hf_repo, filename, redact_output(detail)
         )
@@ -119,6 +130,8 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
             "Loadability probe failed once for %s/%s: %s", hf_repo, filename, redact_output(detail)
         )
         return
-    raise UnsupportedQuantError(
-        f"{hf_repo}/{filename}", redact_output(_named_quant(second[0].strip()))
-    )
+    verdict = second[0].strip()
+    if _is_access_failure(verdict):
+        log.debug("Loadability probe lost %s/%s: %s", hf_repo, filename, redact_output(verdict))
+        return
+    raise UnsupportedQuantError(f"{hf_repo}/{filename}", redact_output(_named_quant(verdict)))

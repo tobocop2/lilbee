@@ -28,6 +28,8 @@ Over HTTP and MCP, each row of the catalog has a `fit` with the answer that lilb
 
 lilbee now asks the engine whether it can load each model that the catalog offers first. It reads only the start of the file for this. When the engine refuses one, for example because a part of the file is missing, the terminal app shows the next model in its place. A pull of the refused model stops before the download and says why, from the terminal app, the command line, HTTP and MCP.
 
+When Hugging Face answers a read of a model file with an error, or does not answer, lilbee no longer says that the engine cannot load the model.
+
 A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
 
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
