@@ -104,7 +104,9 @@ def test_a_failure_holds_its_own_words_for_a_client(corpus, fake):
     assert failed["bad.pdf"] == UNREAD_FOR_CLIENT
     # An OSError shows its file name as a repr, which doubles a Windows backslash.
     assert repr(str(corpus["gone.md"])) in full_text(failed["gone.md"])
-    assert "gone.md" not in failed["gone.md"]
+    folder = str(corpus["gone.md"].parent)
+    hidden = ("gone.md", folder, repr(folder).strip("'"))
+    assert [words for words in hidden if words in failed["gone.md"]] == []
 
 
 def test_code_images_and_unknown_files_are_never_extracted(corpus, fake):

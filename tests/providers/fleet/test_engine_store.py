@@ -27,6 +27,7 @@ import pytest
 
 from lilbee.catalog import download
 from lilbee.core import file_replace
+from lilbee.core.client_text import client_text
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import build_use, engine_archive, engine_store
@@ -2427,9 +2428,10 @@ def test_a_launch_while_a_remove_holds_the_build_names_the_engine(tmp_path: Path
     build.mkdir(parents=True)
     with (
         build_use.removing(build),
-        pytest.raises(ProviderError, match=r"^Engine fx 2 \(cpu\) is being removed\."),
+        pytest.raises(ProviderError, match=r"^Engine fx 2 \(cpu\) is being removed\.") as raised,
     ):
         BuildHolds([build])
+    assert client_text(raised.value) == str(raised.value)
     assert engine_store.build_in_use(build) is False
 
 
