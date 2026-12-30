@@ -630,12 +630,14 @@ def _no_hub_harness_list(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_tool_download(monkeypatch, tmp_path):
-    """Keep every tool download off the network; a test of the download patches it back."""
+    """Keep the first-use downloads off the network; a test of a download patches it back."""
     from lilbee.providers.fleet import first_use, tool_install
 
     def no_network(*_args, **_signals):
         raise OSError("tests reach no network")
 
+    monkeypatch.setattr(first_use, "fetch_frozen", no_network)
+    monkeypatch.setattr(first_use, "_refusals", first_use.RefusedInstalls())
     monkeypatch.setattr(tool_install, "download_url", no_network)
     monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
     monkeypatch.setattr(
