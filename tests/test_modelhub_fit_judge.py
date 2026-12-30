@@ -21,6 +21,7 @@ _GIB = 1024**3
 _REPO = "org/model-GGUF"
 _FILE = "model-Q4.gguf"
 _POOL = 12 * _GIB
+_CEILING = 14 * _GIB
 
 
 class _World:
@@ -58,6 +59,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(fit_judge, "sparse_standin", _standin)
     monkeypatch.setattr(fit_judge, "judge_chat_file", lambda path, engines: world.judgement)
     monkeypatch.setattr(fit_judge, "fit_budget", lambda: FitBudget(_POOL, _POOL))
+    monkeypatch.setattr(fit_judge, "size_alone_refuses", lambda size: size > _CEILING)
     return world
 
 
@@ -80,7 +82,17 @@ def test_the_planner_judgement_is_the_answer(
     assert _judge(tmp_path).answer(_REPO, _FILE) == FitAnswer(level, judgement.reason)
 
 
-def test_a_file_over_the_pool_reads_no_header(world: _World, tmp_path: Path) -> None:
+def test_a_file_over_the_pool_that_the_planner_serves_is_not_refused_by_size(
+    world: _World, tmp_path: Path
+) -> None:
+    world.files = {_FILE: 13 * _GIB}
+    world.judgement = Judgement(served=True, tight=True)
+
+    assert _judge(tmp_path).answer(_REPO, _FILE) == FitAnswer(FitLevel.TIGHT)
+    assert len(world.fetched) == 1
+
+
+def test_a_file_over_all_memory_reads_no_header(world: _World, tmp_path: Path) -> None:
     world.files = {_FILE: 20 * _GIB}
     answer = _judge(tmp_path).answer(_REPO, _FILE)
     assert answer is not None and answer.level is FitLevel.WONT_RUN

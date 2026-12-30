@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
+from lilbee.core.config import cfg
 from lilbee.providers.fleet import planning
+from lilbee.providers.model_cache import CardMemory
 from lilbee.providers.roles import WorkerRole
 
 _GB = 1024**3
@@ -39,3 +43,17 @@ def test_a_model_larger_than_vram_and_ram_together_is_still_refused() -> None:
     assert not planning._weights_exceed_everything(
         40 * _GB, total_vram=24 * _GB, total_ram=64 * _GB
     )
+
+
+@pytest.mark.parametrize(("size_gb", "refused"), [(70, False), (90, True)])
+def test_size_alone_refuses_only_past_card_and_system_memory(
+    monkeypatch: pytest.MonkeyPatch, size_gb: int, refused: bool
+) -> None:
+    monkeypatch.setattr(cfg, "n_gpu_layers", None)
+    monkeypatch.setattr(cfg, "cpu_moe", False)
+    monkeypatch.setattr(cfg, "n_cpu_moe", None)
+    card = CardMemory(24 * _GB, 24 * _GB)
+    monkeypatch.setattr(planning.model_cache, "get_card_memory", lambda _fraction: card)
+    monkeypatch.setattr(planning.model_cache, "total_system_memory", lambda: 64 * _GB)
+
+    assert planning.size_alone_refuses(size_gb * _GB) is refused

@@ -22,6 +22,7 @@ from lilbee.catalog.hf_client import HUB_READ_ERRORS, hf_token
 from lilbee.core.config.context import active_config
 from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.judgement import judge_chat_file
+from lilbee.providers.fleet.planning import size_alone_refuses
 from lilbee.providers.fleet.vram import engine_build_identity
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitBudget, FitLevel, fit_budget
@@ -106,7 +107,7 @@ class FitJudge:
         listed = _listed(repo, filename)
         if budget is None or listed is None:
             return None
-        if listed.size > budget.fleet_bytes + budget.offload_headroom_bytes:
+        if size_alone_refuses(listed.size):
             return FitAnswer(FitLevel.WONT_RUN)
         if listed.split:
             return None

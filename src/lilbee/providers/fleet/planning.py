@@ -1767,6 +1767,15 @@ def _weights_exceed_hardware(size: int, total_vram: int, *, is_moe: bool) -> boo
     )
 
 
+def size_alone_refuses(size: int) -> bool:
+    """True when a file of *size* bytes is refused without reading it.
+
+    The same bound as a launch, at its most lenient: the file may be a mixture of experts.
+    """
+    total_vram = model_cache.get_card_memory(1.0).fleet
+    return _weights_exceed_hardware(size, total_vram, is_moe=True)
+
+
 def _vision_lacks_mmproj(role: WorkerRole, ref: str) -> bool:
     """True for a configured vision model whose mmproj is missing."""
     return (
