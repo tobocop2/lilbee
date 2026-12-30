@@ -16,6 +16,7 @@ from textual.widgets import DataTable, Select, Static
 
 from lilbee.app import profiles
 from lilbee.app.profiles import (
+    ANALYZE_DESCRIPTION,
     ActiveProfile,
     ChangeRow,
     DiscardResult,
@@ -199,7 +200,14 @@ class ProfileTab(Vertical):
             select.set_options((_option_label(snapshot.catalog, name), name) for name in names)
             select.value = active.name
         profile = active.entry.file if active.entry is not None else None
-        description = profile.description if profile is not None else None
+        description = None
+        if profile is not None and profile.description is not None:
+            # A profile file stores the shared text of the description analyze writes.
+            description = (
+                msg.in_app(ANALYZE_DESCRIPTION)
+                if profile.description == ANALYZE_DESCRIPTION
+                else profile.description
+            )
         credit = credit_text(profile) if profile is not None else ""
         folder = msg.PROFILE_FOLDER_TEXT[active.entry.folder] if active.entry is not None else ""
         note = profiles.status_note(active.status)

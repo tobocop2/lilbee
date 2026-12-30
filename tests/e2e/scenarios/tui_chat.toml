@@ -27,10 +27,10 @@ chat = "cited"
 
 [[scenario.steps]]
 kind = "tui"
-wait_for = "Sessions"
+wait_for = "1. Add a folder: type /add <folder>"
 timeout = 90
 [scenario.steps.expect]
-screen_contains = ["INSERT", "Press / for commands, or just ask."]
+screen_contains = ["INSERT", "1. Add a folder: type /add <folder>"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -369,9 +369,9 @@ screen_contains = ["Filter memories"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "Press / for commands, or just ask."
+wait_for = "1. Add a folder: type /add <folder>"
 [scenario.steps.expect]
-screen_contains = ["Press / for commands, or just ask."]
+screen_contains = ["1. Add a folder: type /add <folder>"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -384,9 +384,9 @@ screen_contains = ["1 Discover", "NemoChonk Nano 95B"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "Press / for commands, or just ask."
+wait_for = "1. Add a folder: type /add <folder>"
 [scenario.steps.expect]
-screen_contains = ["Press / for commands, or just ask."]
+screen_contains = ["1. Add a folder: type /add <folder>"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -407,7 +407,7 @@ kind = "tui"
 keys = ["n"]
 until_gone = "Rebuild the index?"
 [scenario.steps.expect]
-screen_contains = ["Press / for commands, or just ask."]
+screen_contains = ["1. Add a folder: type /add <folder>"]
 screen_not_contains = ["Rebuild the index?"]
 
 [[scenario.steps]]

@@ -30,11 +30,13 @@ from textual.widgets import (
 )
 
 from lilbee.app import profiles
+from lilbee.app.profiles import ANALYZE_DESCRIPTION
 from lilbee.app.services import get_services
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.command_registry import get_command
 from lilbee.cli.tui.commands import LilbeeCommandProvider
+from lilbee.cli.tui.messages import in_app
 from lilbee.cli.tui.screens.profile_dialogs import (
     ApplyProfileDialog,
     ProfilePathDialog,
@@ -1439,3 +1441,17 @@ def test_the_profile_pill_shows_its_enter_hint_in_the_footer() -> None:
 
     shown = {b.key: b.show for b in ProfileLinePill.BINDINGS if isinstance(b, Binding)}
     assert shown == {"enter": True, "space": False}
+
+
+async def test_a_profile_description_shows_the_words_of_the_app() -> None:
+    _write_global(
+        "legal-discovery",
+        _LEGAL.replace("Scanned legal exhibits.", str(ANALYZE_DESCRIPTION)),
+    )
+    profiles.apply(ProfileStore(), "legal-discovery")
+    app = _SettingsApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        screen = await _loaded(app, pilot, "legal-discovery")
+        line = screen.query_one("#profile-description", Static)
+        assert _text(line) == in_app(ANALYZE_DESCRIPTION)
+        assert "lilbee analyze" not in _text(line)

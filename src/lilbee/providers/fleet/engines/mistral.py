@@ -20,6 +20,7 @@ from lilbee._generated.engine_pins import MISTRALRS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.client_text import for_client, joined
+from lilbee.core.remedy import Step, remedy
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, visible_nvidia_cards
@@ -90,9 +91,9 @@ _GGUF_LAYERS_KEY = "block_count"
 _GGUF_HEADS_KEY = "head_count"
 _GGUF_KV_HEADS_KEY = "head_count_kv"
 _SPLIT_FIX = f"Use the {EngineName.LLAMA.value} engine for this role, or a smaller model."
-_DAMAGED_MODEL = (
-    "its model file is incomplete or damaged. "
-    "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again."
+_DAMAGED_MODEL = "its model file is incomplete or damaged. " + remedy(
+    Step.REMOVE_AND_DOWNLOAD,
+    "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again.",
 )
 _VERSION = MISTRALRS_VERSION
 _TOOL = "mistralrs"
@@ -439,7 +440,7 @@ class MistralAdapter:
         path = snapshot_entry_of_blob(request.model_path)
         if is_hf_cache_blob(path):
             raise for_client(
-                ProviderError(f"mistral.rs cannot launch this model: {_DAMAGED_MODEL}")
+                ProviderError("mistral.rs cannot launch this model: " + _DAMAGED_MODEL)
             )
         context = request.ctx_per_slot
         if subcommand == _MULTIMODAL:
@@ -487,7 +488,7 @@ class MistralAdapter:
             )
         if is_hf_cache_blob(path):
             raise SplitRefusedError(
-                f"mistral.rs cannot split this model across {cards} cards: {_DAMAGED_MODEL}"
+                f"mistral.rs cannot split this model across {cards} cards: " + _DAMAGED_MODEL
             )
         heads = _head_counts(path)
         if heads is None or not _heads_divide(*heads, cards):

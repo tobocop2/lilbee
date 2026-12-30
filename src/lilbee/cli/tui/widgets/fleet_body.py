@@ -501,7 +501,7 @@ class FleetBody(MountWhenAttached, Widget):
         views = engine_service.roles()
         notices = list(dict.fromkeys(full_text(v.notice) for v in views if v.notice))
         self.query_one("#placement-engines", Static).update(
-            "\n".join([chips_text(views), *notices])
+            "\n".join([chips_text(views), *map(msg.in_app, notices)])
         )
         self._refresh_engine_cells(views)
 
@@ -604,7 +604,7 @@ class FleetBody(MountWhenAttached, Widget):
         self._refresh_title(dirty=False)
         self._update_fleet_panel(view)
         self.query_one("#placement-backend", Static).update(
-            msg.backend_line(view.engine_backend, view.unanswered_engine)
+            msg.in_app(msg.backend_line(view.engine_backend, view.unanswered_engine))
         )
         self._render_skipped(view)
         if view.swap_classes:
@@ -640,7 +640,7 @@ class FleetBody(MountWhenAttached, Widget):
         if view.hidden_note:
             lines.append(view.hidden_note)
         widget.display = bool(lines)
-        widget.update("\n".join(lines))
+        widget.update("\n".join(map(msg.in_app, lines)))
 
     def _page_devices(self) -> tuple[int, ...]:
         """The GPU indices visible on the current page."""

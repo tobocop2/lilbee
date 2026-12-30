@@ -6,7 +6,7 @@
 
 [[scenario]]
 id = "new-user:empty-library-to-answer"
-title = "A new user installs the first picks, chats, adds a PDF, and gets an answer that names it"
+title = "A new user follows the steps of the first Chat screen to an answer that names the PDF"
 frame = 3
 covers = ["tui-slash:/add", "tui-slash:/settings"]
 [scenario.setup]
@@ -41,8 +41,25 @@ timeout = 900
 
 [[scenario.steps]]
 kind = "tui"
+name = "open-chat"
+keys = ["c"]
+wait_for = "Pick an embedding model"
+[scenario.steps.expect]
+screen_contains = ["INSERT", "1. Pick an embedding model: press Esc, then m, then 3 (Embed)", "2. Add a folder: type /add <folder>", "3. Ask a question"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "open-catalog-from-the-step"
+keys = ["Escape", "m"]
+wait_for = "3 Embed"
+timeout = 60
+[scenario.steps.expect]
+screen_contains = ["3 Embed"]
+
+[[scenario.steps]]
+kind = "tui"
 name = "open-embed-tab"
-keys = [">"]
+keys = ["3"]
 wait_for = "pick   embedding"
 timeout = 60
 [scenario.steps.expect]
@@ -65,50 +82,11 @@ timeout = 900
 
 [[scenario.steps]]
 kind = "tui"
-name = "open-chat"
+name = "back-to-chat"
 keys = ["c"]
-wait_for = "Press / for commands"
+wait_for = "type /add <folder>"
 [scenario.steps.expect]
-screen_contains = ["INSERT"]
-
-[[scenario.steps]]
-kind = "tui"
-name = "choose-chat-mode"
-keys = ["Escape", "F6", "End", "Enter"]
-wait_for = "NORMAL"
-[scenario.steps.expect]
-screen_contains = ["NORMAL"]
-
-[[scenario.steps]]
-kind = "tui"
-name = "back-to-input"
-keys = ["Escape"]
-wait_for = "INSERT"
-[scenario.steps.expect]
-screen_contains = ["INSERT"]
-
-[[scenario.steps]]
-kind = "tui"
-name = "chat-without-documents"
-keys = ["literal:What is two plus two? Reply with the number only.", "Enter"]
-wait_for = "│    4"
-timeout = 900
-
-[[scenario.steps]]
-kind = "tui"
-name = "choose-search-mode"
-keys = ["Escape", "F6", "End", "Left", "Enter"]
-wait_for = "NORMAL"
-[scenario.steps.expect]
-screen_contains = ["NORMAL"]
-
-[[scenario.steps]]
-kind = "tui"
-name = "back-to-input"
-keys = ["Escape"]
-wait_for = "INSERT"
-[scenario.steps.expect]
-screen_contains = ["INSERT"]
+screen_contains = ["1. Add a folder: type /add <folder>", "2. Ask a question"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -130,7 +108,7 @@ timeout = 300
 kind = "tui"
 name = "close-tasks"
 keys = ["q"]
-wait_for = "What is two plus two?"
+wait_for = "Press / for commands, or just ask."
 [scenario.steps.expect]
 screen_contains = ["NORMAL"]
 
@@ -250,6 +228,45 @@ kind = "tui"
 name = "close-settings"
 keys = ["Escape"]
 wait_for = "lighthouse-log.pdf, page 1"
+
+[[scenario.steps]]
+kind = "tui"
+name = "choose-chat-mode"
+keys = ["Escape", "F6", "End", "Enter"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "back-to-input"
+keys = ["Escape"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "chat-mode-ask"
+keys = ["literal:What is two plus two? Reply with the number only.", "Enter"]
+wait_for = "│    4"
+timeout = 900
+
+[[scenario.steps]]
+kind = "tui"
+name = "choose-search-mode"
+keys = ["Escape", "F6", "End", "Left", "Enter"]
+wait_for = "NORMAL"
+[scenario.steps.expect]
+screen_contains = ["NORMAL"]
+
+[[scenario.steps]]
+kind = "tui"
+name = "back-to-input"
+keys = ["Escape"]
+wait_for = "INSERT"
+[scenario.steps.expect]
+screen_contains = ["INSERT"]
 
 [[scenario.steps]]
 kind = "tui"

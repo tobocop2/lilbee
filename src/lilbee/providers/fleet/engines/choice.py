@@ -15,6 +15,7 @@ from lilbee.catalog.refs import model_format
 from lilbee.catalog.types import ModelFormat
 from lilbee.core.client_text import for_client, joined, recorded, sentence
 from lilbee.core.config import active_config
+from lilbee.core.remedy import engine_command
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import engines as engines_package
 from lilbee.providers.fleet.binary import packs_supply_server
@@ -53,7 +54,7 @@ INSTALL_DEPENDENT_FORMATS = frozenset(
     {ModelFormat.SAFETENSORS, ModelFormat.OPENVINO, ModelFormat.XDNA}
 )
 # The command that shows the installed engines.
-LIST_HINT = "Run lilbee engine list to see the installed engines."
+LIST_HINT = "Run " + engine_command("list") + " to see the installed engines."
 
 # The module attribute through which a module of the engines package exports its adapter.
 _ADAPTER_ATTR = "ADAPTER"
@@ -332,12 +333,16 @@ def _choose_hint(names: list[EngineName], role: WorkerRole | None, model: str | 
     which = " or ".join(names)
     if role is None:
         return (
-            f"Choose {which} with lilbee engine prefer. "
-            "It applies to every model without its own choice."
+            f"Choose {which} with "
+            + engine_command("prefer")
+            + ". It applies to every model without its own choice."
         )
     return (
-        f"Choose {which} with lilbee engine use {role} {model or 'MODEL'} {names[0]}, "
-        "or with lilbee engine prefer for every model without its own choice."
+        f"Choose {which} with "
+        + engine_command(f"use {role} {model or 'MODEL'} {names[0]}")
+        + ", or with "
+        + engine_command("prefer")
+        + " for every model without its own choice."
     )
 
 
@@ -555,7 +560,7 @@ def choose_engine(
     if default is None:
         candidates = _candidates(fmt, eligible, role, host)
         tail = (
-            f"No engine is chosen by default. {_choose_hint(candidates, role, model)}"
+            "No engine is chosen by default. " + _choose_hint(candidates, role, model)
             if candidates
             else f"No installed engine {left}."
         )
@@ -637,7 +642,9 @@ def install_advice(adapter: EngineAdapter, host: HostCaps) -> str:
     except PinError as exc:
         return joined(f"Engine {adapter.name} cannot be installed: ", sentence(recorded(exc)))
     floor = floor_gate(pin, host)
-    return floor.reason if not floor.ok else f"Run lilbee engine install {adapter.name}."
+    if not floor.ok:
+        return floor.reason
+    return "Run " + engine_command(f"install {adapter.name}") + "."
 
 
 def server_advice(servers: Sequence[EngineName], host: HostCaps) -> str:
@@ -683,11 +690,11 @@ def install_any_advice(host: HostCaps) -> str:
     Falls back to the list command when no engine qualifies.
     """
     commands = [
-        f"lilbee engine install {name}"
+        engine_command(f"install {name}")
         for name, adapter in ADAPTERS.items()
         if not adapter.bundled and install_offered(name, host)
     ]
-    return f"Run {' or '.join(commands)}." if commands else LIST_HINT
+    return "Run " + joined(*commands, separator=" or ") + "." if commands else LIST_HINT
 
 
 BUILD_UNREADABLE = (

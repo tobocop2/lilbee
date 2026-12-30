@@ -8,7 +8,7 @@ from enum import StrEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SkipValidation
 
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.model_description import (
@@ -33,6 +33,7 @@ from lilbee.core.client_text import TwoSided, for_client, joined, recorded
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
+from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.model_manager.discovery import ask_server_models
 from lilbee.modelhub.registry import ModelRegistry
@@ -63,7 +64,11 @@ if TYPE_CHECKING:
 
 _BYTES_PER_GB = 1024**3  # Model sizes are reported to users in GiB.
 _BACKEND_LIST_TIMEOUT_S = 2.0  # Keep `model list` snappy when backend is down.
-_REBUILD_NOTICE = "The index was built with another embedding model. Run lilbee rebuild."
+_REBUILD_NOTICE = (
+    "The index was built with another embedding model. Run "
+    + remedy(Step.REBUILD, "lilbee rebuild")
+    + "."
+)
 
 
 def _bytes_to_gb(n: int) -> float:
@@ -225,7 +230,7 @@ class PullProgressEvent(BaseModel):
     event: str = PullEvent.PROGRESS
     model: str
     percent: float
-    detail: str
+    detail: SkipValidation[str]
     cache_hit: bool
 
 

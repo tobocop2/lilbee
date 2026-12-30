@@ -25,6 +25,7 @@ from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter
+from lilbee.core.client_text import joined
 
 if TYPE_CHECKING:
     from lilbee.cli.tui.app import LilbeeApp
@@ -69,7 +70,8 @@ def install_then(
         except engine_service.EngineRefusedError as exc:
             if failure_hint is None:
                 raise
-            raise engine_service.EngineRefusedError(f"{exc} {failure_hint}") from exc
+            refusal = joined(str(exc), " ", failure_hint)
+            raise engine_service.EngineRefusedError(refusal) from exc
         if built.note:
             call_from_thread(app, app.notify, built.note, severity="warning", markup=False)
 

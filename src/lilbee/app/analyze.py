@@ -30,6 +30,7 @@ from lilbee.core.profile_files import (
     profile_key,
 )
 from lilbee.core.project_state import dismiss_tip, mark_analyzed, read_state
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.system import LOCAL_ROOT_DIRNAME
 from lilbee.data.analyze import CorpusSignals, collect_signals, ocr_language_supported
 from lilbee.data.ingest.discovery import CorpusScan, discover_corpus, discover_dir
@@ -67,8 +68,11 @@ TARGET_WITHOUT_SAVE_MESSAGE = "target takes effect only with apply or save; noth
 RELATIVE_DIRECTORY_MESSAGE = "directory must be an absolute path on the lilbee server: '{value}'"
 DIRECTORY_NOT_READABLE_MESSAGE = "Path '{path}' is not readable."
 TIP_TEXT = (
-    "This project uses the Default profile. Run lilbee analyze to get a profile "
-    "recommendation, or lilbee analyze --off to hide this tip."
+    "This project uses the Default profile. Run "
+    + remedy(Step.ANALYZE, "lilbee analyze")
+    + " to get a profile recommendation, or "
+    + remedy(Step.ANALYZE_OFF, "lilbee analyze --off")
+    + " to hide this tip."
 )
 
 # ISO 639-3 codes xberg detects, mapped to the Snowball stemmers of full-text search.

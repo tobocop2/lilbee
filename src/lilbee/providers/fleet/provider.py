@@ -40,6 +40,7 @@ from lilbee.core.config.context import (
 )
 from lilbee.core.config.model import published_config
 from lilbee.core.health_warnings import HealthWarning
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.settings import read_persisted
 from lilbee.core.vectors import Vector
 from lilbee.modelhub.registry import ModelRegistry
@@ -1677,7 +1678,7 @@ def _no_server_message(role: WorkerRole, reason: str | None) -> str:
     configuration that is already correct.
     """
     if reason is not None:
-        return f"No {role.value} model server is running: {reason}"
+        return f"No {role.value} model server is running: " + reason
     ref = _configured_model_for(role)
     if role is WorkerRole.VISION and ref and planning.vision_mmproj(ref) is None:
         return (
@@ -4927,8 +4928,9 @@ class FleetProvider:
         del on_progress
         raise for_client(
             NotImplementedError(
-                f"The local engine cannot pull model '{model}'. "
-                "Download GGUF files through the catalog or 'lilbee model pull'."
+                f"The local engine cannot pull model '{model}'. Download GGUF files through "
+                + remedy(Step.DOWNLOAD_GGUF, "the catalog or 'lilbee model pull'")
+                + "."
             )
         )
 

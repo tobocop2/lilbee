@@ -44,6 +44,7 @@ from lilbee.cli.tui.widgets.model_bar import (
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
+from lilbee.core.remedy import engine_command
 from lilbee.data.store.canary import CanaryState
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
@@ -510,6 +511,17 @@ async def test_space_on_a_focused_mode_pill_picks_the_mode_and_does_not_type(
         assert await wait_until(pilot, lambda: cfg.chat_mode == "chat")
         assert chat._chat_input.value == ""
         assert chat.focused is pill
+
+
+async def test_the_engine_notice_names_the_slash_command() -> None:
+    cfg.engine_choices = json.dumps({GGUF_REF: "lemonade"})
+    app = _ChatApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        chat = await await_chat(app, pilot)
+        assert isinstance(chat, ChatScreen)
+        notice = _text(chat, "#model-bar-engine-notice")
+        assert "Run /engine list" in notice
+        assert "lilbee engine" not in notice
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 40)])
@@ -1622,3 +1634,16 @@ async def test_the_picker_disables_a_row_that_is_not_installed_and_has_no_downlo
             "ik_llama.cpp": True,
             "mistral.rs": False,
         }
+
+
+@pytest.mark.parametrize("app_type", [_BarApp, _FleetApp])
+async def test_an_engine_notice_shows_the_words_of_the_app(
+    monkeypatch: pytest.MonkeyPatch, app_type: type[LilbeeAppHost]
+) -> None:
+    views = _role_views("llama.cpp", "llama.cpp", notice="Run " + engine_command("list") + ".")
+    monkeypatch.setattr(engine_service, "roles", lambda: views)
+    app = app_type()
+    selector = "#model-bar-engine-notice" if app_type is _BarApp else "#placement-engines"
+    async with app.run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: "Run /engine list." in _text(app, selector))
+        assert "lilbee engine list" not in _text(app, selector)

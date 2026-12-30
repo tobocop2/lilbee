@@ -863,7 +863,7 @@ class ModelBar(Widget, can_focus=False):
             line.update(chips)
             line.set_class(engine_line_tells_something(views), "-visible")
             notice = self.query_one(f"#{_ENGINE_NOTICE_ID}", Static)
-            notice.update("\n".join(notices))
+            notice.update("\n".join(map(msg.in_app, notices)))
             notice.set_class(bool(notices), "-visible")
 
     def _refresh_cloud_warning(self) -> None:

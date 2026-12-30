@@ -14,7 +14,7 @@ import time
 import weakref
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SkipValidation
 
 from lilbee.core.client_text import TwoSided
 
@@ -42,7 +42,7 @@ class WarmProgress(BaseModel):
     model_ref: str | None = None
     bytes_done: int = 0
     bytes_total: int = 0
-    detail: str | None = None
+    detail: SkipValidation[str] | None = None
     error: TwoSided | None = None
     elapsed_s: float = 0.0
 

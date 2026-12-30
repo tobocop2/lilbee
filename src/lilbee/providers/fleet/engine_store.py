@@ -32,6 +32,7 @@ from lilbee.catalog.download import (
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.file_replace import replace_past_sharing_refusal
+from lilbee.core.remedy import Step, engine_command, remedy
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet import engine_archive
 from lilbee.providers.fleet.build_use import (
@@ -340,11 +341,13 @@ class EngineFolderError(ClientFacing, OSError):
                 f"permissions and run the command again."
             )
         offered = install_acts(self.engine, session_host())
-        install = f" and run 'lilbee engine install {self.engine}'" if offered else ""
+        install = (
+            " and run " + engine_command(f"install {self.engine}", quote="'") if offered else ""
+        )
         return (
             f"The engine folder {where} holds no build that lilbee can read. If its "
             f"permissions deny a read, correct them. lilbee cannot remove it until then. "
-            f"If they do not, remove it{install}."
+            f"If they do not, remove it" + install + "."
         )
 
 
@@ -1050,7 +1053,9 @@ def _clean_up(folder: Path) -> None:
 def _in_use_error(label: str, retry: str) -> EngineInUseError:
     """The refusal of a remove or a replace while an engine runs the build *label*."""
     return EngineInUseError(
-        f"Engine {label} is in use. Stop the engine with 'lilbee engine stop' and {retry}."
+        f"Engine {label} is in use. "
+        + remedy(Step.STOP_ENGINE, "Stop the engine with 'lilbee engine stop' and ")
+        + f"{retry}."
     )
 
 
@@ -1280,7 +1285,9 @@ class EngineStore:
         if existing.sha256.lower() != lock.sha256.lower():
             raise EngineConflictError(
                 f"Engine {lock.engine} {lock.version} ({lock.backend}) is installed "
-                f"from a different pack than its pin. Run lilbee engine install {lock.engine}."
+                "from a different pack than its pin. Run "
+                + engine_command(f"install {lock.engine}")
+                + "."
             )
         return existing.path
 

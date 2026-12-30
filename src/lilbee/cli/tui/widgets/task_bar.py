@@ -428,14 +428,9 @@ class TaskBar(Static):
 
     def _pending_sync_template(self, pending: int) -> str:
         """Pick the singular/plural hint, swapping in the Esc-prefixed copy
-        when a chat ``Input`` swallows printable characters before bindings fire.
+        when a text field swallows printable characters before bindings fire.
         """
-        from textual.widgets import Input
-
-        try:
-            input_focused = isinstance(self.app.focused, Input)
-        except Exception:
-            input_focused = False
+        input_focused = self._typing_in_a_field()
         if pending == 1:
             return (
                 msg.TASKBAR_SYNC_PENDING_ONE_INPUT
@@ -448,24 +443,20 @@ class TaskBar(Static):
             else msg.TASKBAR_SYNC_PENDING_PLURAL
         )
 
-    def _hint_copy(self) -> str:
-        """Return the right-aligned hint, context-aware.
-
-        When a chat ``Input`` (or similar) is focused the ``t`` keypress is
-        eaten before the app-level binding fires, so the user needs
-        ``Esc then t``. Every other screen (wizard grid, catalog,
-        settings, task center) lets ``t`` bubble, so a shorter ``Press t
-        for Tasks`` is accurate and easier to scan.
-        """
-        from textual.widgets import Input
+    def _typing_in_a_field(self) -> bool:
+        """Whether a text field has the focus, so a printable key types into it."""
+        from textual.widgets import Input, TextArea
 
         try:
             focused = self.app.focused
         except Exception:
-            return msg.TASKBAR_HINT
-        if isinstance(focused, Input):
-            return msg.TASKBAR_HINT_INPUT
-        return msg.TASKBAR_HINT
+            return False
+        # The chat box is a TextArea, every other field an Input.
+        return isinstance(focused, (Input, TextArea))
+
+    def _hint_copy(self) -> str:
+        """The hint that opens Tasks: ``Esc`` first while a text field takes the ``t``."""
+        return msg.TASKBAR_HINT_INPUT if self._typing_in_a_field() else msg.TASKBAR_HINT
 
     def _compose_segments(
         self, active: list, queued: list, cancelling: list[Task] | None = None

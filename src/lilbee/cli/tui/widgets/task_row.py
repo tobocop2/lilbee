@@ -183,7 +183,7 @@ class TaskRow(Widget, can_focus=True):
         parts: list[Content] = []
         stale = task.status == TaskStatus.DONE and task.report is None
         if not stale and task.detail:
-            parts.append(Content(task.detail))
+            parts.append(Content(msg.in_app(task.detail)))
         if not (task.indeterminate or task.status in COMPLETED_STATUSES):
             parts.append(Content.styled(f"{task.progress:.1f}%", "bold"))
         meta.update(Content("  ").join(parts))

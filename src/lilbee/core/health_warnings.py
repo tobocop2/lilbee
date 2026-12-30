@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, SkipValidation
 
 from lilbee.core.client_text import TwoSided, joined
 
@@ -72,7 +72,7 @@ class HealthWarning(BaseModel):
     code: WarningCode
     message: TwoSided
     """User-facing description of what is degraded."""
-    remedy: str | None = None
+    remedy: SkipValidation[str] | None = None
     """The action that clears it, when there is one."""
 
     @property

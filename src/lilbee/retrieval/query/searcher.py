@@ -28,6 +28,7 @@ from lilbee.core.config import Config
 from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.llm_json import json_reply_format
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.structural import is_structural_chunk
 from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN, PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.core.vectors import Vector
@@ -205,9 +206,8 @@ _LOG_STEP = re.compile(r" Check the server logs( for details)?\.?$")
 # grounded refusal, which implies a search ran and came up empty: here there is
 # nothing to search, so point the user at adding content. Shared across TUI,
 # CLI, HTTP, and MCP, so the phrasing stays surface-neutral (no slash commands).
-EMPTY_LIBRARY = (
-    "Your library is empty, so there's nothing to search yet. "
-    "Add documents to your library first, then ask again."
+EMPTY_LIBRARY = "Your library is empty, so there's nothing to search yet. " + remedy(
+    Step.ADD_DOCUMENTS, "Add documents to your library first, then ask again."
 )
 
 
@@ -223,12 +223,14 @@ def ingest_failed_message(held: int, cause: str | None = None, retried: int = 0)
     count = held + retried
     noun = "document" if count == 1 else "documents"
     head = f"Nothing is indexed: {count} {noun} failed to ingest."
+    status = remedy(Step.STATUS, "`lilbee status`")
     if cause is None:
-        return f"{head} Run `lilbee status` to see why, then ask again."
-    full = f" The error was: {full_text(cause).rstrip('.')}."
+        return f"{head} Run " + status + " to see why, then ask again."
+    full = joined(" The error was: ", full_text(cause).rstrip("."), ".")
     said = split_text(full, _cause_for_client(cause))
-    retry = joined(head, said, " Run `lilbee sync` to try again.")
-    return joined(retry, " Run `lilbee status` to see why the others failed.") if held else retry
+    sync = remedy(Step.SYNC, "`lilbee sync`")
+    retry = joined(head, said, " Run ", sync, " to try again.")
+    return joined(retry, " Run ", status, " to see why the others failed.") if held else retry
 
 
 # Ask/search needs an embedder to ground an answer. When none is loaded, refuse
@@ -257,18 +259,22 @@ _CONTEXT_TEMPLATE_TOKENS = 16
 # (source path plus page/line span), and the blank-line separator.
 _PER_SOURCE_TOKENS = 24
 
+_STATUS_COMMAND = remedy(Step.STATUS, "lilbee status")
 _HYDE_REMEDY = (
-    "Search again, or turn off the hyde setting. Check the chat model with lilbee status."
+    "Search again, or turn off the hyde setting. Check the chat model with " + _STATUS_COMMAND + "."
 )
 _EXPANSION_REMEDY = (
-    "Search again, or set query_expansion_count to 0. Check the chat model with lilbee status."
+    "Search again, or set query_expansion_count to 0. Check the chat model with "
+    + _STATUS_COMMAND
+    + "."
 )
 _BOOST_REMEDY = (
-    "Search again, or turn off the concept_graph setting. Run lilbee status to check it."
+    "Search again, or turn off the concept_graph setting. Run " + _STATUS_COMMAND + " to check it."
 )
 _CONCEPT_EXPANSION_REMEDY = (
     "Search again, or turn off the concept_graph setting. Check the embedding model with "
-    "lilbee status."
+    + _STATUS_COMMAND
+    + "."
 )
 
 

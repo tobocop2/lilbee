@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from lilbee.catalog.content import drafter_refusal
 from lilbee.core.client_text import for_client
+from lilbee.core.remedy import Step, remedy
 
 if TYPE_CHECKING:
     from lilbee.modelhub.registry import ModelRegistry
@@ -171,8 +172,11 @@ def resolve_model_path(model: str, registry: ModelRegistry | None = None) -> Pat
     if not model:
         raise for_client(
             ProviderError(
-                "No model is configured for this role. Pick one from the catalog "
-                "or run 'lilbee model pull <model>'.",
+                "No model is configured for this role. "
+                + remedy(
+                    Step.PICK_MODEL,
+                    "Pick one from the catalog or run 'lilbee model pull <model>'.",
+                ),
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         )
@@ -206,7 +210,8 @@ def resolve_model_path(model: str, registry: ModelRegistry | None = None) -> Pat
 
     raise for_client(
         ProviderError(
-            f"Model '{model}' is not installed. Run 'lilbee model pull {model}' to download it.",
+            f"Model '{model}' is not installed. "
+            + remedy(Step.DOWNLOAD_IT, f"Run 'lilbee model pull {model}' to download it."),
             kind=ProviderErrorKind.NOT_FOUND,
         )
     )

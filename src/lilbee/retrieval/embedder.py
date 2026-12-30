@@ -6,6 +6,7 @@ import numpy as np
 
 from lilbee.core.client_text import for_client
 from lilbee.core.config import Config, cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.core.vectors import Vector
 from lilbee.modelhub.install_state import InstallState, install_state
@@ -111,9 +112,14 @@ class Embedder:
                 ValueError(
                     f"Embedding dimension mismatch: expected {self._config.embedding_dim}, "
                     f"got {len(vector)}. The embedding model changed width, so re-embed the "
-                    "index under it: run `lilbee rebuild` (CLI), `/rebuild` (TUI), "
-                    "POST /api/sync with force_rebuild true (REST), or the sync tool "
-                    "with force_rebuild true (MCP)."
+                    "index under it: run "
+                    + remedy(
+                        Step.REBUILD,
+                        "`lilbee rebuild` (CLI), `/rebuild` (TUI), "
+                        "POST /api/sync with force_rebuild true (REST), or the sync tool "
+                        "with force_rebuild true (MCP)",
+                    )
+                    + "."
                 )
             )
         arr = np.asarray(vector, dtype=np.float64)

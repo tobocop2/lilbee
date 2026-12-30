@@ -32,6 +32,12 @@ When Hugging Face answers a read of a model file with an error, or does not answ
 
 A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
 
+The first chat screen of the terminal app now lists the steps that are still open: pick a model, pick an embedding model, add a folder and ask a question.
+
+Slash commands such as `/add` now work in the chat before you pick a chat model.
+
+The model catalog no longer counts the models of engines that you did not install: one line says that more engines run more models, and a click on it opens the engines.
+
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
 When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` in the folder's `.lilbee`, neither at once nor when the file changes later. The session keeps its values, the other settings of that file apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.

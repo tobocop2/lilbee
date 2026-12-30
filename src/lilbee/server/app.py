@@ -37,6 +37,7 @@ from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.keys import PROVIDER_SWITCHING_KEYS
+from lilbee.core.remedy import Worded
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.core.settings import ReadOnlyConfigError
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -512,6 +513,10 @@ def _pass_added_options_handlers(app: Litestar) -> None:
                 handler.opt[engine_routes.NO_LIBRARY_KEY] = True
 
 
+# Worded.__str__ keeps its type, so Litestar's own str encoder would recurse.
+TYPE_ENCODERS = {Worded: str.__str__}
+
+
 def create_app() -> Litestar:
     """Create the Litestar application instance."""
     cors = CORSConfig(
@@ -525,6 +530,7 @@ def create_app() -> Litestar:
     app = Litestar(
         lifespan=[_lifespan, mcp_session_lifespan],
         logging_config=None,
+        type_encoders=TYPE_ENCODERS,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
         exception_handlers={
             HTTPException: _json_error_response,

@@ -17,6 +17,7 @@ covers = [
   "tui-key:CatalogScreen:slash:focus_search", "tui-key:CatalogScreen:ctrl+b:toggle_drawer",
   "tui-key:CatalogScreen:q:go_back",
   "tui-key:CatalogScreen:ctrl+r:show_hidden", "tui-key:CatalogScreen:ctrl+y:retry_read",
+  "tui-key:CatalogScreen:e:open_engines",
 ]
 [scenario.setup]
 data = "fixture:harbor-inbox-chat"
@@ -194,9 +195,24 @@ screen_contains = ["Sizes"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "NORMAL"
+wait_for = "1. Add a folder: type /add <folder>"
 [scenario.steps.expect]
-screen_contains = ["NORMAL", "Press / for commands, or just ask."]
+screen_contains = ["NORMAL", "1. Add a folder: type /add <folder>"]
+
+# Last, because back returns to the view before this one.
+[[scenario.steps]]
+kind = "tui"
+keys = ["m"]
+wait_for = "1 Discover"
+[scenario.steps.expect]
+screen_contains = ["1 Discover"]
+
+[[scenario.steps]]
+kind = "tui"
+keys = ["e"]
+wait_for = "Press Enter on a row"
+[scenario.steps.expect]
+screen_contains = ["Engines", "llama.cpp"]
 
 # The recorded Hub holds the whole header of the Nomic model, so the planner judges it here. It
 # answers 404 for the other model files, so the engine has no answer for them.

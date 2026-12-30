@@ -58,7 +58,7 @@ from lilbee.catalog.refs import (
     matching_ref,
     repo_key,
 )
-from lilbee.catalog.runnable import TASK_ROLE, hidden_summary
+from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import (
     LoadAnswer,
     ModelCompat,
@@ -445,6 +445,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # ctrl+r reaches the screen while the search box has the focus.
         Binding("ctrl+r", "show_hidden", "Hidden", show=False),
         Binding("ctrl+y", "retry_read", "Retry", show=False),
+        Binding("e", "open_engines", "Engines", show=False),
         # Numeric tab shortcuts; 1-6 jump to the corresponding tab in
         # ALL_TAB_IDS order (Discover, Chat, Embed, Vision, Rerank, Library).
         # priority=True so they win against any focused-widget binding that
@@ -648,6 +649,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             yield GridListToggle()
             yield Static("", id="sort-label", shrink=True)
             yield Static("", id="catalog-loading-spinner")
+        yield Static(msg.CATALOG_ENGINES_LINE, id="catalog-engines")
         # Horizontal split: TabbedContent fills, CatalogDetailDrawer docks
         # right at fixed width and toggles via the -collapsed class. Each
         # per-task tab has its own VerticalScroll + ModelList so prefetch
@@ -887,10 +889,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             if needle in search_key(r) and r not in offered
         }
 
-    def _hidden_note(self) -> str:
-        """The hidden-row count and reasons, worded as the server lists them; empty when none."""
-        summary = hidden_summary(list(self._hidden_matches().values()))
-        return msg.CATALOG_HIDDEN_NOTE.format(summary=summary) if summary else ""
+    def action_open_engines(self) -> None:
+        """Go to the engines."""
+        self.app.open_engines_tab()
 
     def _no_match_note(self) -> str:
         """The read failure, or the text for a search that shows no row; else empty."""
@@ -1968,12 +1969,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._loading_more:
             return msg.CATALOG_GRID_LOADING_MORE.format(frame=SPINNER_FRAMES[self._spinner_frame])
         if not hf_count and (no_match := self._no_match_note()):
-            return no_match + self._hidden_note()
+            return no_match
         if self._active_task_has_more():
-            return msg.CATALOG_GRID_LOAD_MORE.format(count=hf_count) + self._hidden_note()
+            return msg.CATALOG_GRID_LOAD_MORE.format(count=hf_count)
         if self._active_task_truncated():
-            return msg.CATALOG_GRID_CUT_SHORT.format(count=hf_count) + self._hidden_note()
-        return msg.CATALOG_GRID_ALL_LOADED.format(count=hf_count) + self._hidden_note()
+            return msg.CATALOG_GRID_CUT_SHORT.format(count=hf_count)
+        return msg.CATALOG_GRID_ALL_LOADED.format(count=hf_count)
 
     def _mount_grid_ctas(self, *, hf_count: int) -> None:
         try:
@@ -2369,7 +2370,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         shown = Content(note) if note else Content.from_markup(count)
         hint = msg.CATALOG_SEARCHING_HF if self._search_in_flight else msg.CATALOG_VIEW_TOGGLE_LIST
         head = f"Sort: {self._sort_column} ({direction})  |  "
-        label.update(Content.assemble(head, shown, self._hidden_note(), f"  |  {hint}"))
+        label.update(Content.assemble(head, shown, f"  |  {hint}"))
 
     def _frontier_label_text(self) -> str:
         provider_count = len({r.provider for r in self._frontier_rows})

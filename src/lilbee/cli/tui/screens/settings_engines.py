@@ -155,7 +155,8 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         return rows, offered, notes
 
     def _show(self, rows: list[EngineRow], offered: list[str], notes: list[str]) -> None:
-        self.query_one("#engines-hint", Static).update("\n".join([*notes, msg.ENGINES_HINT]))
+        hint = "\n".join(map(msg.in_app, [*notes, msg.ENGINES_HINT]))
+        self.query_one("#engines-hint", Static).update(hint)
         self._rows = {_row_key(row): row for row in rows}
         table = self.query_one(f"#{TABLE_ID}", DataTable)
         table.clear()

@@ -332,6 +332,7 @@ class LilbeeApp(App[None]):
     # empty states and the landing view; no view is gated on it. Reactive so
     # screens can watch it instead of polling.
     chat_is_ready: reactive[bool] = reactive(True)
+    embedding_is_ready: reactive[bool] = reactive(True)
 
     def __init__(self, *, initial_view: str | None = None) -> None:
         # Both terminal questions are answered once, here: resolve_term_program can
@@ -398,9 +399,9 @@ class LilbeeApp(App[None]):
         timeout: float | None = None,
         markup: bool = False,
     ) -> None:
-        """Show a toast whose message is always literal text, never markup."""
+        """Show a toast in the app's words, always literal text and never markup."""
         super().notify(
-            full_text(message), title=title, severity=severity, timeout=timeout, markup=False
+            msg.in_app(message), title=title, severity=severity, timeout=timeout, markup=False
         )
 
     def compose(self) -> ComposeResult:
@@ -606,7 +607,7 @@ class LilbeeApp(App[None]):
         Blocks the calling thread until the answer is recorded on the UI
         thread, so a handover ordered after it cannot read a stale flag.
         """
-        call_from_thread(self, self._apply_readiness, chat_ready())
+        call_from_thread(self, self._apply_readiness, chat_ready(), embedding_ready())
 
     @work(thread=True, name="setup_state", exit_on_error=False)
     def refresh_readiness(self) -> None:
@@ -617,7 +618,7 @@ class LilbeeApp(App[None]):
             # The first model landed after the gate stepped aside, so nothing
             # has built the container yet and this thread is the one that should.
             self.adopt_services()
-        call_from_thread(self, self._apply_readiness, chat)
+        call_from_thread(self, self._apply_readiness, chat, embedding)
 
     def adopt_services(self) -> None:
         """Build the services container and subscribe this app to it.
@@ -629,9 +630,10 @@ class LilbeeApp(App[None]):
         get_services()
         self._wire_worker_pool_notifications()
 
-    def _apply_readiness(self, chat: bool) -> None:
-        """Record the chat readiness answer."""
+    def _apply_readiness(self, chat: bool, embedding: bool) -> None:
+        """Record the readiness answers for the chat and embedding models."""
         self.chat_is_ready = chat
+        self.embedding_is_ready = embedding
 
     def _recheck_models_on_model_change(self, payload: tuple[str, object]) -> None:
         """Re-answer readiness whenever a model role is reassigned.
@@ -1484,6 +1486,16 @@ class LilbeeApp(App[None]):
         if isinstance(screen, SettingsScreen):
             screen.request_profile_tab()
 
+    def open_engines_tab(self) -> None:
+        """Switch to the place in the app where the engines are."""
+        from lilbee.cli.tui.screens.settings import SettingsScreen
+
+        self.switch_view("Settings")
+        screen = self.screen
+        # switch_view drops the request while an earlier switch is still settling
+        if isinstance(screen, SettingsScreen):
+            screen.request_engines_tab()
+
     def start_analyze(self) -> None:
         """Queue analyze of the indexed documents; its report opens when it finishes."""
         start_analysis(self, None)
@@ -1521,7 +1533,8 @@ class LilbeeApp(App[None]):
             else:
                 self.rebuild_answered(keys)
 
-        self.push_screen(ConfirmDialog(msg.CMD_REBUILD_CONFIRM_TITLE, message), _answered)
+        dialog = ConfirmDialog(msg.CMD_REBUILD_CONFIRM_TITLE, msg.in_app(message))
+        self.push_screen(dialog, _answered)
 
     def action_nav_prev(self) -> None:
         """Navigate to previous view ([ key)."""

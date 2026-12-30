@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from lilbee._frozen import is_frozen
+from lilbee.core.remedy import Step, remedy
 from lilbee.providers.fleet.host_caps import HostArch, HostOS
 
 _INSTALL_COMMAND = (
-    "To download the engine, run 'lilbee engine install'. "
-    "To use a pack on a computer with no network, copy it into the packs folder "
+    "To download the engine, run "
+    + remedy(Step.ENGINE, "'lilbee engine install'", command="install llama.cpp")
+    + ". To use a pack on a computer with no network, copy it into the packs folder "
     "of the engines folder first."
 )
 _NO_PACK = "No engine pack is published for this computer yet, so there is nothing to download."
@@ -51,7 +53,7 @@ def engine_install_hint(bundled: bool | None = None) -> str:
     bundled = is_frozen() if bundled is None else bundled
     if bundled:
         return f"{_BUNDLED_FORMS} {_BRING_YOUR_OWN}"
-    return f"{_download_advice()} {_BUNDLED_FORMS} {_BRING_YOUR_OWN}"
+    return _download_advice() + f" {_BUNDLED_FORMS} {_BRING_YOUR_OWN}"
 
 
 def _download_advice() -> str:

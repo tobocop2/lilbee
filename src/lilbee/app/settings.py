@@ -63,6 +63,7 @@ from lilbee.core.config.schema import field_type_name
 from lilbee.core.crawl_patterns import exclude_patterns_refusal
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.project_state import dismiss_tip
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.providers.base import is_header_safe
@@ -863,8 +864,8 @@ def _put_back(receipt: UpdateReceipt, *, invalidate_caches: bool = True) -> None
 def role_command(role: WorkerRole) -> str:
     """The command line that sets the model of *role*."""
     if role is WorkerRole.EMBED:
-        return "lilbee use-embedder <ref>"
-    return f"lilbee model use {role.value} <ref>"
+        return remedy(Step.USE_ROLE_MODEL, "lilbee use-embedder <ref>")
+    return remedy(Step.USE_ROLE_MODEL, f"lilbee model use {role.value} <ref>")
 
 
 def task_command(task: ModelTask) -> str:
@@ -884,8 +885,9 @@ def _refuse_model_roles(keys: Iterable[str]) -> None:
         raise for_client(
             ValueError(
                 f"'{offender}' must be set through the dedicated model route "
-                f"(on the command line, {role_command(MODEL_FIELD_TO_ROLE[offender])}), "
-                "not the general settings update."
+                "(on the command line, "
+                + role_command(MODEL_FIELD_TO_ROLE[offender])
+                + "), not the general settings update."
             )
         )
 
@@ -1187,7 +1189,7 @@ def index_drift_warning() -> HealthWarning | None:
             f"The index was built with other values of {', '.join(drifted)} than the ones "
             "now in force, so its chunks differ from the ones a sync would write."
         ),
-        remedy="Run `lilbee rebuild`.",
+        remedy="Run " + remedy(Step.REBUILD, "`lilbee rebuild`") + ".",
     )
 
 

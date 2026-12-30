@@ -45,6 +45,7 @@ from lilbee.core.client_text import (
 )
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
+from lilbee.core.remedy import engine_command
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
@@ -120,12 +121,6 @@ NO_BUILDS = "No engine builds are installed."
 _CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. "
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
-_RUNNING_PACK_DIFFERS = (
-    "The installed {name} {version} ({backend}) build "
-    + DIFFERS_FROM_PIN_TEXT
-    + " and still runs. "
-    "Run lilbee engine install {name} to replace it."
-)
 FOLDER_LINE = (
     "Engines folder: {folder} (shared by every data directory; LILBEE_MODELS_DIR moves it)"
 )
@@ -257,7 +252,7 @@ def _require_installed(name: EngineName, installed: InstalledEngines) -> None:
         state = "installed, but" if has_build else "not installed, and"
         head = f"Engine {name} is {state} this computer cannot run it."
         raise EngineRefusedError(joined(*filter(None, (head, refusal.reason)), separator=" "))
-    raise EngineRefusedError(f"Engine {name} is not installed. {LIST_HINT}")
+    raise EngineRefusedError(f"Engine {name} is not installed. " + LIST_HINT)
 
 
 def _store(
@@ -452,12 +447,18 @@ def _upgrade_notice(
     lines = [choice.outdated_advice(EngineName(name), host()) for name in old]
     if _runs_another_pack(store):
         lock = choice.host_lock(LLAMA.pack_pin(), host())
-        lines.append(
-            _RUNNING_PACK_DIFFERS.format(
-                name=EngineName.LLAMA, version=lock.version, backend=lock.backend
-            )
-        )
+        lines.append(_running_pack_differs(lock.version, lock.backend))
     return joined(*lines, separator=" ") or None
+
+
+def _running_pack_differs(version: str, backend: str) -> str:
+    """The note for a running llama.cpp pack that is not the pinned one."""
+    return (
+        f"The installed {EngineName.LLAMA} {version} ({backend}) build "
+        f"{DIFFERS_FROM_PIN_TEXT} and still runs. Run "
+        + engine_command(f"install {EngineName.LLAMA}")
+        + " to replace it."
+    )
 
 
 def _unrunnable_builds(store: EngineStore) -> list[str]:
@@ -1268,7 +1269,7 @@ def _install_tools(
             )
         except TOOL_REFUSALS as exc:
             raise EngineRefusedError(
-                f"Engine {name} is installed, but {pinned.label} is not. {exc}"
+                f"Engine {name} is installed, but {pinned.label} is not. " + str(exc)
             ) from exc
         except TaskCancelledError as exc:
             raise for_client(ToolCancelledError(built)) from exc

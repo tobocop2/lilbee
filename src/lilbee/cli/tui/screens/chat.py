@@ -57,7 +57,7 @@ from lilbee.app.ingest import (
     temporary_ocr_config,
 )
 from lilbee.app.models import remove_model_data
-from lilbee.app.services import get_services, reset_store
+from lilbee.app.services import get_services, peek_services, reset_store
 from lilbee.app.session_export import write_session_markdown
 from lilbee.app.session_sources import message_sources
 from lilbee.app.settings import list_setting_value
@@ -130,6 +130,7 @@ from lilbee.crawler.events import BROWSER_SETUP_COMPONENT
 from lilbee.crawler.models import NO_LOGIN, CrawlLogin, crawl_limit_error
 from lilbee.crawler.stored_login import crawl_login
 from lilbee.crawler.url_filter import without_userinfo
+from lilbee.data.ingest.errors import NoEmbeddingModelError
 from lilbee.data.store import (
     ChunkType,
     EmbeddingEngineChangedError,
@@ -397,6 +398,9 @@ class ChatWelcome(Static):
 
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(self._body(msg.CHAT_WELCOME_HINT), id=id)
+        self._no_model = False
+        self._no_embedder = False
+        self._library_empty = False
 
     @staticmethod
     def _body(hint_text: str) -> Content:
@@ -406,9 +410,36 @@ class ChatWelcome(Static):
         return Content.assemble(title, "\n", tagline, "\n\n", hint)
 
     def set_no_model(self, no_model: bool) -> None:
-        """Swap the hint line between "just ask" and the route to a chat model."""
-        hint = msg.CHAT_WELCOME_NO_MODEL_HINT if no_model else msg.CHAT_WELCOME_HINT
-        self.update(self._body(hint))
+        """Take whether a chat model is still to be picked."""
+        self._no_model = no_model
+        self._paint_next_step()
+
+    def set_no_embedder(self, no_embedder: bool) -> None:
+        """Take whether an embedding model is still to be picked."""
+        self._no_embedder = no_embedder
+        self._paint_next_step()
+
+    def set_library_empty(self, library_empty: bool) -> None:
+        """Take whether the library still holds no document."""
+        self._library_empty = library_empty
+        self._paint_next_step()
+
+    def _paint_next_step(self) -> None:
+        """List the steps that are still open, or the plain hint when none is."""
+        steps = [
+            step
+            for step, is_open in (
+                (msg.CHAT_STEP_PICK_MODEL, self._no_model),
+                (msg.CHAT_STEP_PICK_EMBEDDING, self._no_embedder),
+                (msg.CHAT_STEP_ADD_FOLDER, self._library_empty),
+            )
+            if is_open
+        ]
+        if not steps:
+            self.update(self._body(msg.CHAT_WELCOME_HINT))
+            return
+        numbered = [f"{n}. {step}" for n, step in enumerate([*steps, msg.CHAT_STEP_ASK], 1)]
+        self.update(self._body("\n".join([msg.CHAT_WELCOME_STEPS_HEADING, *numbered])))
 
 
 class PromptArea(Vertical):
@@ -651,14 +682,17 @@ class ChatScreen(Screen[None]):
 
     def on_unmount(self) -> None:
         self._task_bar.unsubscribe_work_end(self._start_owed_rebuild)
+        self._task_bar.unsubscribe_work_end(self._read_library_state)
 
     def on_mount(self) -> None:
         self._task_bar.subscribe_work_end(self._start_owed_rebuild)
+        self._task_bar.subscribe_work_end(self._read_library_state)
         self._update_input_style()
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
         # init=True paints the empty state on first mount when the gate landed
         # the app on the catalog and the user navigated here without a model.
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
+        self.watch(self.app, "embedding_is_ready", self._on_embedding_ready_changed, init=True)
         self._begin_first_engine_load()
 
     def _begin_first_engine_load(self) -> None:
@@ -731,11 +765,36 @@ class ChatScreen(Screen[None]):
         elif key == "chat_model":
             self._refresh_context_usage()
 
+    def on_screen_resume(self) -> None:
+        """Read the library again on the way back to the chat."""
+        self._read_library_state()
+
+    def _read_library_state(self) -> None:
+        """Ask off the event loop whether the welcome still has to say "add a folder"."""
+        if self.query("#chat-welcome"):
+            self._probe_library()
+
+    @work(thread=True, exclusive=True, group="welcome-library", exit_on_error=False)
+    def _probe_library(self) -> None:
+        services = peek_services()
+        if services is not None:
+            call_from_thread(self, self._show_library_empty, not services.store.has_chunks())
+
+    def _show_library_empty(self, library_empty: bool) -> None:
+        with contextlib.suppress(NoMatches):
+            self.query_one("#chat-welcome", ChatWelcome).set_library_empty(library_empty)
+
     def _on_chat_ready_changed(self, ready: bool) -> None:
         """Paint or clear the no-model empty state as readiness changes."""
         with contextlib.suppress(NoMatches):
             self.query_one("#chat-welcome", ChatWelcome).set_no_model(not ready)
+        self._read_library_state()
         self._apply_input_busy_state()
+
+    def _on_embedding_ready_changed(self, ready: bool) -> None:
+        """Show or clear the step that picks an embedding model."""
+        with contextlib.suppress(NoMatches):
+            self.query_one("#chat-welcome", ChatWelcome).set_no_embedder(not ready)
 
     def _enter_insert_mode(self) -> None:
         """Switch to insert mode: focus input, update border style."""
@@ -908,6 +967,10 @@ class ChatScreen(Screen[None]):
                 self.notify(msg.CMD_UNKNOWN.format(cmd=cmd), severity="warning")
                 return False
             return True
+        return self._ready_to_ask()
+
+    def _ready_to_ask(self) -> bool:
+        """Gate a question on the engine load, the model downloads and the chat model."""
         if self.engine_load is _EngineLoad.LOADING:
             self.notify(msg.CHAT_ENGINE_LOADING, severity="warning", timeout=5)
             return False
@@ -920,6 +983,9 @@ class ChatScreen(Screen[None]):
                 severity="warning",
                 timeout=5,
             )
+            return False
+        if not self.app.chat_is_ready:
+            self.notify(msg.CHAT_SUBMIT_NO_MODEL, severity="warning")
             return False
         # A prompt after a failed load goes on; its turn restarts the engine.
         self.engine_load = _EngineLoad.READY
@@ -1037,6 +1103,7 @@ class ChatScreen(Screen[None]):
         from lilbee.core.system import disk_path
 
         if not args:
+            self.notify(msg.CMD_ADD_USAGE, severity="warning")
             return
         parsed = self._read_add_args(args)
         if parsed is None:
@@ -1176,7 +1243,7 @@ class ChatScreen(Screen[None]):
         """Show on this screen why a whole sync was refused, then let the task fail."""
         try:
             yield
-        except SYNC_REFUSALS as exc:
+        except (*SYNC_REFUSALS, NoEmbeddingModelError) as exc:
             call_from_thread(
                 self,
                 self.notify,
@@ -2502,7 +2569,7 @@ class ChatScreen(Screen[None]):
     ) -> None:
         """Offer to adopt the index's embedder (same dim) or explain the rebuild path."""
         if isinstance(exc, EmbeddingEngineChangedError):
-            widget.append_content(str(exc))
+            widget.append_content(msg.in_app(str(exc)))
             return
         if not exc.dims_match:
             widget.append_content(msg.EMBED_ADOPT_REBUILD_NOTICE.format(dim=exc.persisted_dim))
@@ -2614,8 +2681,9 @@ class ChatScreen(Screen[None]):
         if token.is_reasoning:
             reason_buf.append(token.content)
         elif token.content:
+            # The saved session keeps the shared wording; only the display has the app's.
             response_parts.append(token.content)
-            content_buf.append(full_text(token.content))
+            content_buf.append(msg.in_app(token.content))
 
     def _maybe_flush(self, flush: Callable[[], None], timings: _StreamTimings) -> None:
         """Run *flush* on its interval. The chat log is anchored, so Textual
@@ -3007,7 +3075,7 @@ class ChatScreen(Screen[None]):
         longer mounted.
         """
         no_model = not self.app.chat_is_ready
-        busy = self.swapping_model or self.reloading_placement or no_model
+        busy = self.swapping_model or self.reloading_placement
         with contextlib.suppress(NoMatches):
             inp = self._chat_input
             inp.disabled = busy

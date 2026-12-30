@@ -22,6 +22,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from lilbee.core.client_text import for_client
 from lilbee.core.provider_rules import installed
+from lilbee.core.remedy import engine_command
 from lilbee.core.system import scaled_chat_ctx_target_default
 from lilbee.core.toml_read import load_toml
 
@@ -142,7 +143,8 @@ _NOT_SETTINGS: dict[str, str] = {
     # llama-server reads it only under split mode none, which no fleet launch uses.
     "main_gpu": "choose the cards with gpu_devices or placement",
     "token_sizing": "chunk_size always counts the embedding model's tokens",
-    "choose_engine_on_pick": "press e on a model in the model picker to change its engine",
+    "choose_engine_on_pick": "change the engine of a model with "
+    + engine_command("use", quote="`"),
 }
 
 # A field no environment string parses into, by name, and what to use instead.
@@ -1819,14 +1821,14 @@ def _variable(settings_cls: type[BaseSettings], field_name: str) -> str:
 
 def _not_a_setting(name: str, key: str) -> str:
     """The warning for *name*, which sets *key* although *key* is not a setting."""
-    return f"{name} is not a setting and is ignored; {(_NOT_SETTINGS | _NOT_FROM_ENV)[key]}"
+    return f"{name} is not a setting and is ignored; " + (_NOT_SETTINGS | _NOT_FROM_ENV)[key]
 
 
 def ignore_not_settings(label: str, keys: Iterable[str]) -> set[str]:
     """The keys in *keys* that are not settings, each reported under *label* as ignored."""
     found = _NOT_SETTINGS.keys() & set(keys)
     for key in sorted(found):
-        warn_on_load(f"{label}: {_not_a_setting(key, key)}")
+        warn_on_load(f"{label}: " + _not_a_setting(key, key))
     return found
 
 
@@ -1964,7 +1966,7 @@ class _TomlSource:
             if self._only not in (None, key):
                 continue
             if f"{CONFIG_FILE_NAME}: {_not_a_setting(key, key)}" not in self._reported:
-                self._warn(f"{self._label}: {_not_a_setting(key, key)}")
+                self._warn(f"{self._label}: " + _not_a_setting(key, key))
 
     def report_unreadable(self) -> None:
         """Report, once, that the file does not open or parse."""

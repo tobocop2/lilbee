@@ -28,7 +28,7 @@ from lilbee.cli.tui.task_queue import (
     TaskType,
 )
 from lilbee.cli.tui.thread_safe import call_from_thread
-from lilbee.core.client_text import full_text
+from lilbee.core.client_text import full_text, joined
 from lilbee.core.config import cfg
 from lilbee.crawler import bootstrap_chromium, chromium_installed
 from lilbee.providers.roles import WorkerRole
@@ -788,7 +788,7 @@ def _download_target(
         reporter.update(p.percent, f"{model.display_name}: {p.detail}")
 
     def _on_retry(text: str) -> None:
-        reporter.update(percent, f"{model.display_name}: {full_text(text)}")
+        reporter.update(percent, joined(f"{model.display_name}: ", full_text(text)))
 
     try:
         result = pull_model_data(

@@ -15,6 +15,7 @@ from lilbee.app.settings import role_command
 from lilbee.core import settings
 from lilbee.core.client_text import full_text, joined, recorded
 from lilbee.core.config import cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.devices import FleetDevice
@@ -62,7 +63,7 @@ PROBE_FAILED_MESSAGE = (
 )
 """What a client reads when the device probe did not run; the log holds the error."""
 
-CLEAR_INSTRUCTION = "run 'lilbee placement clear' or set a new one"
+CLEAR_INSTRUCTION = remedy(Step.CLEAR_PLACEMENT, "run 'lilbee placement clear' or set a new one")
 """The next step shown after a refusal of a saved spec; the CLI and the TUI drawer share it."""
 
 
@@ -518,7 +519,7 @@ def _preview_needs_a_model(roles: list[WorkerRole]) -> str:
     noun = "role" if len(roles) == 1 else "roles"
     return (
         f"This placement would not be used: no model is chosen for the {names} {noun}. "
-        f"Run {commands} to choose one."
+        "Run " + remedy(Step.USE_ROLE_MODEL, commands) + " to choose one."
     )
 
 

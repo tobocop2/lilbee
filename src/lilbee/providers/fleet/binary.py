@@ -210,7 +210,7 @@ def resolve_engine_tool(tool: EngineTool) -> Path:
     # legitimately serves nothing.
     raise for_client(
         ProviderError(
-            f"{tool.value} binary not found. {engine_install_hint()}",
+            f"{tool.value} binary not found. " + engine_install_hint(),
             kind=ProviderErrorKind.NOT_FOUND,
         )
     )
@@ -352,7 +352,7 @@ def installed_llama_server() -> Path:
     if resolved is None:
         raise for_client(
             ProviderError(
-                f"llama-server binary not found. {engine_install_hint()}",
+                "llama-server binary not found. " + engine_install_hint(),
                 kind=ProviderErrorKind.ENGINE_MISSING,
             )
         )
@@ -405,8 +405,9 @@ def _refused(tool: EngineTool, exc: Exception) -> ProviderError:
 
     # Each of these refusals has the way out in its own text.
     complete = refused_by_offline_mode(exc) or isinstance(exc, NoEngineForComputerError)
-    advice = "" if complete else f" {engine_install_hint()}"
-    return for_client(ProviderError(f"{tool.value} binary not found. {exc}{advice}", kind=kind))
+    advice = "" if complete else " " + engine_install_hint()
+    message = f"{tool.value} binary not found. " + str(exc) + advice
+    return for_client(ProviderError(message, kind=kind))
 
 
 def installed_download(tool: EngineTool) -> Path | None:

@@ -7,12 +7,15 @@ imports the query package that holds the searcher.
 from __future__ import annotations
 
 from lilbee.core.health_warnings import HealthWarning, WarningCode
+from lilbee.core.remedy import Step, remedy
 from lilbee.providers.base import (
     PROVIDER_CLOSED_MESSAGE,
     SERVER_STOPPING_MESSAGE,
     ProviderError,
     ProviderErrorKind,
 )
+
+_STATUS_COMMAND = remedy(Step.STATUS, "lilbee status")
 
 # The cause and remedy a user reads for each error kind. The error text never reaches a client:
 # it can hold a server address with credentials, so the full error goes to the log only.
@@ -24,11 +27,11 @@ _FAILURE_TEXTS: dict[ProviderErrorKind, tuple[str, str]] = {
     ProviderErrorKind.RATE_LIMIT: ("The reranker is rate limited.", "Wait, then search again."),
     ProviderErrorKind.NOT_FOUND: (
         "The reranker model or preset was not found.",
-        "Check reranker_model and the preset with lilbee status.",
+        "Check reranker_model and the preset with " + _STATUS_COMMAND + ".",
     ),
     ProviderErrorKind.BAD_REQUEST: (
         "The reranker refused the request.",
-        "Check reranker_model with lilbee status.",
+        "Check reranker_model with " + _STATUS_COMMAND + ".",
     ),
     ProviderErrorKind.CONNECTION: (
         "The reranker did not answer.",
@@ -56,7 +59,7 @@ _FAILURE_TEXTS: dict[ProviderErrorKind, tuple[str, str]] = {
     ),
     ProviderErrorKind.ENGINE_MISSING: (
         "The reranker engine is not installed.",
-        "Run lilbee status to see which engine is missing.",
+        "Run " + _STATUS_COMMAND + " to see which engine is missing.",
     ),
 }
 # A stop or a close ends the call with STARTING; its sentence is the cause.
@@ -66,7 +69,9 @@ _STOP_REMEDIES = {
 }
 _UNKNOWN_TEXT = (
     "The reranker raised an error.",
-    "Search again, or clear the reranker_model setting. Run lilbee status to check the reranker.",
+    "Search again, or clear the reranker_model setting. Run "
+    + _STATUS_COMMAND
+    + " to check the reranker.",
 )
 
 
@@ -82,7 +87,8 @@ class RerankScoreError(ValueError):
 def rerank_failure(exc: Exception) -> HealthWarning:
     """The warning for a failed rerank: a fixed cause and remedy for the kind of *exc*."""
     if isinstance(exc, RerankScoreError):
-        cause, remedy = f"The reranker {exc.detail}.", _UNKNOWN_TEXT[1]
+        cause: str = f"The reranker {exc.detail}."
+        fix: str = _UNKNOWN_TEXT[1]
     else:
         if isinstance(exc, ProviderError):
             kind = exc.kind
@@ -90,11 +96,11 @@ def rerank_failure(exc: Exception) -> HealthWarning:
             kind = ProviderErrorKind.CONNECTION
         else:
             kind = ProviderErrorKind.UNKNOWN
-        cause, remedy = _FAILURE_TEXTS.get(kind, _UNKNOWN_TEXT)
+        cause, fix = _FAILURE_TEXTS.get(kind, _UNKNOWN_TEXT)
         if isinstance(exc, ProviderError) and exc.public_message in _STOP_REMEDIES:
-            cause, remedy = exc.public_message, _STOP_REMEDIES[exc.public_message]
+            cause, fix = exc.public_message, _STOP_REMEDIES[exc.public_message]
     return HealthWarning(
         code=WarningCode.RERANK_FAILED,
         message=f"Reranking failed: results are in retrieval order. {cause}",
-        remedy=remedy,
+        remedy=fix,
     )

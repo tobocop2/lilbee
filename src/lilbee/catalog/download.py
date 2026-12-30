@@ -57,6 +57,7 @@ from lilbee.catalog.transfers import note_transfer
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 from lilbee.catalog.xdna import write_ticket
 from lilbee.core.client_text import for_client, joined, split_text
+from lilbee.core.remedy import Step, remedy
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 if TYPE_CHECKING:
@@ -103,9 +104,12 @@ def gated_repo_message(hf_repo: str, *, token_set: bool = False) -> str:
         )
     return (
         f"{hf_repo} requires HuggingFace authentication. "
-        "Run `lilbee login`, run `/login` in the TUI, or set the HF_TOKEN variable. "
-        "A running TUI must restart to read HF_TOKEN. "
-        "Then request access on the repo page."
+        + remedy(
+            Step.LOGIN,
+            "Run `lilbee login`, run `/login` in the TUI, or set the HF_TOKEN variable. "
+            "A running TUI must restart to read HF_TOKEN.",
+        )
+        + " Then request access on the repo page."
     )
 
 
@@ -1146,8 +1150,9 @@ def _resolve_mmproj_filename(hf_repo: str, pattern: str) -> str | None:
     except (PermissionError, RuntimeError) as exc:
         raise for_client(
             ProjectorListingError(
-                f"Could not look for the vision projector of {hf_repo}: {str(exc).rstrip('.')}. "
-                "Run the pull again to fetch it."
+                f"Could not look for the vision projector of {hf_repo}: "
+                + str(exc).rstrip(".")
+                + ". Run the pull again to fetch it."
             )
         ) from exc
     return pick_projector(names, pattern)
@@ -1295,8 +1300,13 @@ def _no_gguf_message(hf_repo: str, siblings: list[str]) -> str:
     fmt = ModelFormat.MLX if ModelFormat.MLX in formats_from_tags(tags) else ModelFormat.SAFETENSORS
     ref = ModelRef(hf_repo, "", fmt).canonical
     return (
-        f"{message}. It holds {fmt} weights: pull them with 'lilbee model pull {ref}' "
-        "(or POST /api/models/pull)."
+        f"{message}. It holds {fmt} weights: "
+        + remedy(
+            Step.DOWNLOAD_WEIGHTS,
+            f"pull them with 'lilbee model pull {ref}' (or POST /api/models/pull)",
+            ref=ref,
+        )
+        + "."
     )
 
 

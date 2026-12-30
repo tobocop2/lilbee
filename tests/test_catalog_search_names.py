@@ -12,8 +12,8 @@ from lilbee.app.services import get_services
 from lilbee.catalog import query as _query
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog
-from lilbee.catalog.runnable import EngineOffer, EngineState, listed_helper
-from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
+from lilbee.catalog.runnable import EngineOffer, EngineState
+from lilbee.catalog.types import KeyStatus, ModelCompat, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import (
@@ -130,7 +130,7 @@ def _listing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("view_key", [None, "v"])
-async def test_a_search_with_no_rows_says_why_and_the_key_lists_the_hidden(
+async def test_a_search_with_no_rows_says_so_and_the_key_lists_the_hidden(
     monkeypatch, view_key
 ) -> None:
     _listing(monkeypatch)
@@ -143,13 +143,13 @@ async def test_a_search_with_no_rows_says_why_and_the_key_lists_the_hidden(
         await open_filter(pilot)
         await pilot.press(*"zebra")
         note = msg.CATALOG_NO_MATCH.format(query="zebra")
-        hidden = f"ctrl+r lists 1 hidden ({listed_helper(ModelFormat.GGUF).text})"
         shown = await wait_until(
             pilot,
-            lambda: note in _screen_text(screen) and hidden in _screen_text(screen),
+            lambda: note in _screen_text(screen) and bool(screen._hidden_matches()),
             timeout=_SCREEN_TIMEOUT,
         )
         assert shown, _screen_text(screen)
+        assert "hidden" not in _screen_text(screen)
 
         await pilot.press("ctrl+r")
         await pilot.pause()

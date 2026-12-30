@@ -60,11 +60,14 @@ from lilbee.core.profile_files import (
     validate_file,
     validate_text,
 )
+from lilbee.core.remedy import Step, remedy
 
 _OVERRIDE_SOURCES = frozenset({SettingSource.ENV, SettingSource.USER})
 _SAVE_FOLDERS = frozenset({ProfileFolder.PROJECT, ProfileFolder.GLOBAL})
 
-ANALYZE_DESCRIPTION = "Recommended by lilbee analyze for this corpus."
+ANALYZE_DESCRIPTION = (
+    "Recommended by " + remedy(Step.ANALYZE, "lilbee analyze") + " for this corpus."
+)
 
 MCP_PROFILES_DISABLED_HINT = (
     "The profile tools are off. Turn them on with settings_set mcp_profiles_enabled true, "

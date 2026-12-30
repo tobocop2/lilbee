@@ -19,6 +19,7 @@ from textual.widgets import (
     Button,
     Checkbox,
     Collapsible,
+    DataTable,
     Input,
     Select,
     Static,
@@ -42,6 +43,7 @@ from lilbee.cli.tui.browse_bindings import BROWSE_LIST_BINDINGS, browse_back_bin
 from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.screens.profile_tab import ProfileSnapshot, ProfileTab, load_snapshot
 from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID, EnginesPane
+from lilbee.cli.tui.screens.settings_engines import TABLE_ID as ENGINES_TABLE_ID
 from lilbee.cli.tui.screens.settings_presets import PRESETS_PANE_ID, PresetsPane
 from lilbee.cli.tui.screens.settings_widgets import (
     ADVANCED_COLLAPSIBLE_CLASS,
@@ -448,12 +450,26 @@ class SettingsScreen(MountWhenAttached, Screen[None]):
 
         The screen's queue holds the call until Compose and Mount have run.
         """
-        self.call_after_refresh(self._show_requested_profile_tab)
+        self.call_after_refresh(self._show_requested_tab, self.show_profile_tab)
 
-    def _show_requested_profile_tab(self) -> None:
+    def request_engines_tab(self) -> None:
+        """Show the Engines tab after the next refresh, also when asked before the screen mounts."""
+        self.call_after_refresh(self._show_requested_tab, self.show_engines_tab)
+
+    def _show_requested_tab(self, show: Callable[[], None]) -> None:
         # A quit after the request leaves the screen running but detached.
         if self.is_attached:
-            self.show_profile_tab()
+            show()
+
+    def show_engines_tab(self) -> None:
+        """Activate the Engines tab and put focus on its table."""
+        self.query_one("#settings-tabs", TabbedContent).active = ENGINES_PANE_ID
+        self.call_after_refresh(self._focus_engines_table)
+
+    def _focus_engines_table(self) -> None:
+        for table in self.query(f"#{ENGINES_TABLE_ID}").results(DataTable):
+            if table.is_attached:
+                table.focus()
 
     def show_profile_tab(self) -> None:
         """Activate the Profile tab and put focus on its dropdown."""

@@ -1135,7 +1135,7 @@ class SwapManager:
     def _fail(self, message: str) -> None:
         """Raise a user-facing engine-start error carrying the boot log."""
         tail = self._boot_log_tail()
-        full = f"{message} Engine log ({self._log_path}):\n{tail}" if tail else message
+        full = message + f" Engine log ({self._log_path}):\n{tail}" if tail else message
         raise ProviderError(full, kind=ProviderErrorKind.SERVER, public_message=message)
 
 

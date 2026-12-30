@@ -15,7 +15,7 @@ from lilbee.app.engine_choice import CHOICES_KEY
 from lilbee.catalog.refs import canonical_ref
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_mark import engine_mark
-from lilbee.core.client_text import full_text
+from lilbee.core.client_text import full_text, joined
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
@@ -60,7 +60,7 @@ def _roles_text() -> str:
         for view in views
     ]
     notices = dict.fromkeys(full_text(view.notice) for view in views if view.notice)
-    return "\n".join([*lines, *notices])
+    return joined(*lines, *notices, separator="\n")
 
 
 def _builds_text() -> str:
@@ -73,7 +73,7 @@ def _builds_text() -> str:
     build = listed.server_build
     outdated = [build.message] if build is not None and build.message else []
     folder = engine_service.FOLDER_LINE.format(folder=listed.folder)
-    return "\n".join([*lines, *damaged, *outdated, *notices, folder])
+    return joined(*lines, *damaged, *outdated, *notices, folder, separator="\n")
 
 
 def _use(role: WorkerRole, model: str, engine: str, confirmed: bool = False) -> EngineCommandResult:
@@ -106,7 +106,7 @@ def _store_verb(
         done = msg.ENGINE_INSTALL_DONE.format(build=built.label)
         folder = engine_service.FOLDER_LINE.format(folder=engine_service.engines_folder())
         lines = [done, folder, full_text(built.note)] if built.note else [done, folder]
-        return EngineCommandResult(True, "\n".join(lines), CHOICES_KEY)
+        return EngineCommandResult(True, joined(*lines, separator="\n"), CHOICES_KEY)
     return None
 
 

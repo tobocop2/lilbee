@@ -18,6 +18,7 @@ from lilbee.catalog.runnable import session_host
 from lilbee.catalog.types import ModelTask
 from lilbee.core.client_text import full_text
 from lilbee.core.config.model import cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.added_servers import (
     added_server_ref,
@@ -123,8 +124,9 @@ def pick_default_model(ram_gb: float, *, hf_client: "HfClient") -> ModelInfo:
     catalog = _get_model_catalog(hf_client=hf_client)
     if not catalog:
         raise RuntimeError(
-            "Could not reach HuggingFace to choose a chat model. "
-            "Check your connection, or pull one explicitly with 'lilbee model pull <ref>'."
+            "Could not reach HuggingFace to choose a chat model. Check your connection, or "
+            + remedy(Step.CHOOSE_MODEL, "pull one explicitly with 'lilbee model pull <ref>'")
+            + "."
         )
     eligible = [m for m in catalog if m.min_ram_gb <= ram_gb]
     if not eligible:
@@ -173,9 +175,10 @@ def display_model_picker(
 
 
 _CHAT_SERVER_REFUSAL = "Chat model '{model}' cannot answer: {reason}."
-NO_CHAT_MODEL_GUIDANCE = (
-    "No chat model is installed. Run 'lilbee model pull <model>' to install one, "
-    "or run 'lilbee' in a terminal to pick from the model catalog."
+NO_CHAT_MODEL_GUIDANCE = "No chat model is installed. " + remedy(
+    Step.INSTALL_FIRST_MODEL,
+    "Run 'lilbee model pull <model>' to install one, "
+    "or run 'lilbee' in a terminal to pick from the model catalog.",
 )
 
 

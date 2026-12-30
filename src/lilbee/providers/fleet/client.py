@@ -26,8 +26,9 @@ import httpx
 import numpy as np
 import numpy.typing as npt
 
-from lilbee.core.client_text import client_words, for_client, full_text, split_text
+from lilbee.core.client_text import client_words, for_client, full_text, joined, split_text
 from lilbee.core.config import active_config
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.tokens import cut_to_tokens, estimate_tokens
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
@@ -314,7 +315,7 @@ _UPSTREAM_DEATH_MESSAGES: dict[ProviderErrorKind, str] = {
     ProviderErrorKind.GPU_START_FAILED: "The engine for {model} could not start on the GPU",
 }
 _UPSTREAM_DEATH_DEFAULT = "The engine for {model} stopped before it could answer"
-_MISSING_ENGINE_MESSAGE = "The engine program for {model} is missing. {hint}"
+_MISSING_ENGINE_MESSAGE = "The engine program for {model} is missing. "
 # What a launch prints when the engine program is not on disk. Go's exec errors come
 # from llama-swap, which cannot start the command (a JSON body escapes the quotes);
 # "file does not exist" is the Windows form. The shell lines come from a launch that
@@ -326,13 +327,9 @@ _MISSING_ENGINE_PATTERN = re.compile(
     r"(?:command not found|not found|no such file or directory)",
     re.IGNORECASE | re.MULTILINE,
 )
-_BROKEN_MODEL_FILE_MESSAGE = (
-    "The model file for {model} is incomplete or damaged. "
-    "Run 'lilbee model rm {model}', then 'lilbee model pull {model}'."
-)
-_BROKEN_UNNAMED_MODEL_FILE_MESSAGE = (
-    "The model file is incomplete or damaged. "
-    "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again."
+_BROKEN_UNNAMED_MODEL_FILE_MESSAGE = "The model file is incomplete or damaged. " + remedy(
+    Step.REMOVE_AND_DOWNLOAD,
+    "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again.",
 )
 _UNSUPPORTED_ARCHITECTURE_MESSAGE = (
     "The engine cannot load {model}: it uses the architecture '{architecture}', "
@@ -395,7 +392,7 @@ def _model_subject(model: str | None) -> str:
 
 def _missing_engine_message(model: str | None) -> str:
     """The plain line for an engine program that is not on disk, with how to install one."""
-    return _MISSING_ENGINE_MESSAGE.format(model=_model_subject(model), hint=engine_install_hint())
+    return _MISSING_ENGINE_MESSAGE.format(model=_model_subject(model)) + engine_install_hint()
 
 
 def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str = "") -> str | None:
@@ -411,7 +408,16 @@ def _fixed_death_message(kind: ProviderErrorKind, model: str | None, tail: str =
         return None
     if model is None:
         return _BROKEN_UNNAMED_MODEL_FILE_MESSAGE
-    return _BROKEN_MODEL_FILE_MESSAGE.format(model=model)
+    return _broken_model_file_message(model)
+
+
+def _broken_model_file_message(model: str) -> str:
+    """The message for a named model file that is incomplete or damaged."""
+    return f"The model file for {model} is incomplete or damaged. " + remedy(
+        Step.DOWNLOAD_AGAIN,
+        f"Run 'lilbee model rm {model}', then 'lilbee model pull {model}'.",
+        model=model,
+    )
 
 
 def _missing_library_message(library: str) -> str:
@@ -1353,7 +1359,7 @@ class LlamaServerClient:
         if hint is None or kind in _NOT_THE_MODEL_KINDS:
             return message
         sentence = hint()
-        return message if sentence is None else f"{message} {sentence}"
+        return message if sentence is None else message + " " + sentence
 
     def _warm_timeout_error(self, wait_s: float | None) -> WarmTimeoutError:
         """The error for a launch that did not finish starting within *wait_s* seconds."""
@@ -3185,7 +3191,7 @@ class LlamaServerClient:
         if refusal is not None:
             raise for_client(
                 ProviderError(
-                    f"{full_text(refusal)} {self._profile.label} said: {failure}",
+                    joined(full_text(refusal), f" {self._profile.label} said: ", str(failure)),
                     kind=failure.kind,
                 ),
                 f"{refusal} {failure.client_message}",

@@ -2157,12 +2157,14 @@ async def test_chat_slash_set_reranker_model_with_no_value_clears_it():
 
 
 async def test_chat_slash_add_empty_args():
-    """Cover early return when /add has no args."""
+    """/add with no args shows how to use it."""
+    from lilbee.cli.tui import messages as msg
+
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         with patch.object(app.screen, "notify") as mock_notify:
             app.screen._cmd_add("")
-            mock_notify.assert_not_called()
+            mock_notify.assert_called_once_with(msg.CMD_ADD_USAGE, severity="warning")
 
 
 async def test_chat_slash_set_empty_args():
@@ -6044,6 +6046,7 @@ async def test_chat_stream_response_worker(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -6204,6 +6207,7 @@ async def test_chat_stream_response_reasoning_worker(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -6339,6 +6343,7 @@ async def test_chat_cancel_stream_with_streaming_workers(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -6403,6 +6408,7 @@ async def test_chat_cancel_with_active_worker(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:

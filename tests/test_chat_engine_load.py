@@ -466,7 +466,7 @@ async def test_a_model_swap_and_a_missing_model_disable_the_box_with_their_own_t
         assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_NO_MODEL)
         no_model = (inp.disabled, inp.placeholder == msg.CHAT_INPUT_NO_MODEL)
         app.chat_is_ready = True
-    assert swap == (True, True) and no_model == (True, True)
+    assert swap == (True, True) and no_model == (False, True)
 
 
 async def test_loading_does_not_outrank_a_swap_or_a_missing_model(make_rig):
@@ -485,7 +485,7 @@ async def test_loading_does_not_outrank_a_swap_or_a_missing_model(make_rig):
         no_model = (inp.disabled, inp.placeholder == msg.CHAT_INPUT_NO_MODEL)
         app.chat_is_ready = True
         await _end_turn(pilot, screen, rig)
-    assert swap == (True, True) and no_model == (True, True)
+    assert swap == (True, True) and no_model == (False, True)
 
 
 async def test_mounting_with_no_local_engine_builds_none(make_rig):

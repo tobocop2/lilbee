@@ -361,7 +361,7 @@ class LemonadeAdapter:
         if tool is None:
             raise for_client(
                 ProviderError(
-                    f"The Lemonade engine is not installed. {self.install_step()}",
+                    "The Lemonade engine is not installed. " + self.install_step(),
                     kind=ProviderErrorKind.NOT_FOUND,
                 )
             )

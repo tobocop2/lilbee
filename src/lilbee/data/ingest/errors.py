@@ -12,6 +12,10 @@ OVERFLOW_REASON = (
 )
 
 
+class NoEmbeddingModelError(RuntimeError):
+    """Raised when a sync has no usable embedding model; nothing was indexed."""
+
+
 def error_reason(error: BaseException) -> str:
     """The reason recorded for a failed file: ``Type: message``, or ingest words for an overflow."""
     if isinstance(error, EmbeddingOverflowError):

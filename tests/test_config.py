@@ -820,7 +820,7 @@ class TestOcrFromConfigToml:
         assert not hasattr(loaded, "choose_engine_on_pick")
         assert [r.getMessage() for r in caplog.records] == [
             "config.toml: choose_engine_on_pick is not a setting and is ignored; "
-            "press e on a model in the model picker to change its engine"
+            "change the engine of a model with `lilbee engine use`"
         ]
 
 

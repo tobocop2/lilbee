@@ -94,55 +94,46 @@ def _hidden_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-async def test_grid_scroll_hint_says_how_many_rows_are_hidden(
+async def test_grid_scroll_hint_does_not_count_the_hidden_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _hidden_listing(monkeypatch)
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
-        shown = await wait_until(
-            pilot,
-            lambda: (
-                "1 hidden (no engine for mlx)" in _screen_text(screen)
-                and "All 1 models loaded" in _screen_text(screen)
-            ),
-        )
+        shown = await wait_until(pilot, lambda: "All 1 models loaded" in _screen_text(screen))
         assert shown, _screen_text(screen)
+        assert screen._hidden_matches()
+        assert "hidden" not in _screen_text(screen)
         assert "b/mlx-only" not in _screen_text(screen)
 
 
-async def test_list_view_count_line_says_how_many_rows_are_hidden(
+async def test_list_view_count_line_does_not_count_the_hidden_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _hidden_listing(monkeypatch)
     async with _App().run_test(size=(160, 40)) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
-        await wait_until(pilot, lambda: "1 hidden" in _screen_text(screen))
+        await wait_until(pilot, lambda: bool(screen._hidden_matches()))
         await pilot.press("v")
-        shown = await wait_until(
-            pilot,
-            lambda: (
-                "models · ctrl+r lists 1 hidden (no engine for mlx)  |  Press v"
-                in _screen_text(screen)
-            ),
-        )
+        shown = await wait_until(pilot, lambda: "models  |  Press v" in _screen_text(screen))
         assert shown, _screen_text(screen)
+        assert "hidden" not in _screen_text(screen)
 
 
 async def test_a_repeated_hidden_row_counts_once_on_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two pages that both hide the same repo give one count, as the server does."""
+    """Two pages that both hide the same repo keep one hidden row."""
     _hidden_listing(monkeypatch)
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = CatalogScreen()
         await pilot.app.push_screen(screen)
-        await wait_until(pilot, lambda: "1 hidden" in _screen_text(screen))
+        await wait_until(pilot, lambda: bool(screen._hidden_matches()))
         screen._fetch_more_hf_for_task(ModelTask.CHAT, 0)
         await pilot.pause()
-        assert "2 hidden" not in _screen_text(screen)
+        assert list(screen._hidden_matches()) == ["b/mlx-only"]
 
 
 async def test_a_next_page_asked_for_during_the_first_fetch_waits_for_the_first_page(
@@ -351,7 +342,7 @@ async def test_detail_pane_lists_formats_only_when_there_is_a_choice(
         assert ("gguf" in str(section.render()) and "safetensors" in str(section.render())) is shown
 
 
-async def test_search_result_hides_count_in_the_same_note(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_search_result_adds_no_hidden_count(monkeypatch: pytest.MonkeyPatch) -> None:
     _llama_only(monkeypatch)
     from lilbee.app.services import get_services
     from lilbee.catalog.models import HfPage
@@ -370,14 +361,13 @@ async def test_search_result_hides_count_in_the_same_note(monkeypatch: pytest.Mo
         await wait_until(pilot, lambda: "All 1 models loaded" in _screen_text(screen))
         assert "hidden" not in _screen_text(screen)
         screen._trigger_remote_search("found")
-        shown = await wait_until(
-            pilot, lambda: "1 hidden (no engine for mlx)" in _screen_text(screen)
-        )
-        assert shown, _screen_text(screen)
+        assert await wait_until(pilot, lambda: "s/mlx-found" in screen._hidden_matches())
+        await pilot.pause()
+        assert "hidden" not in _screen_text(screen)
 
 
-async def test_cut_short_hint_keeps_the_hidden_note(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A scan that stops at its bound with only hidden rows says so and counts them."""
+async def test_cut_short_hint_counts_no_hidden_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A scan that stops at its bound with only hidden rows says so."""
     from lilbee.app.services import get_services
     from lilbee.catalog.models import HfPage
 
@@ -395,12 +385,11 @@ async def test_cut_short_hint_keeps_the_hidden_note(monkeypatch: pytest.MonkeyPa
         await pilot.app.push_screen(screen)
         shown = await wait_until(
             pilot,
-            lambda: (
-                "the listing stops here" in _screen_text(screen)
-                and " hidden (" in _screen_text(screen)
-            ),
+            lambda: "the listing stops here" in _screen_text(screen),
         )
         assert shown, _screen_text(screen)
+        assert screen._hidden_matches()
+        assert "hidden" not in _screen_text(screen)
 
 
 async def test_install_of_a_file_already_on_disk_uses_it_and_pulls_nothing(

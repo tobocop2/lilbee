@@ -50,7 +50,8 @@ def listed_sections(
             source.install_step,
         ]
         heading = msg.CATALOG_NPU_HEADING.format(engine=engine_service.list_label(engine))
-        sections.append(GridSection(heading, listed, "\n".join(filter(None, note))))
+        worded = "\n".join(map(msg.in_app, filter(None, note)))
+        sections.append(GridSection(heading, listed, worded))
     return sections
 
 

@@ -15,6 +15,7 @@ from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core import settings
 from lilbee.core.client_text import joined
+from lilbee.core.remedy import engine_command
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
@@ -45,7 +46,7 @@ CHOICES_KEY = "engine_choices"
 _Name = TypeVar("_Name", bound=str)
 _UNREADABLE_CHOICES = (
     "The saved engine choices cannot be read. Using the default engine for each role. "
-    "Run lilbee engine use to choose again."
+    "Run " + engine_command("use") + " to choose again."
 )
 
 if TYPE_CHECKING:

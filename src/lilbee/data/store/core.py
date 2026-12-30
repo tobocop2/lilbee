@@ -43,6 +43,7 @@ from lilbee.core.config import (
     Config,
 )
 from lilbee.core.health_warnings import HealthWarning, WarningCode
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import write_private_text
 from lilbee.core.structural import is_structural_chunk
 from lilbee.core.vectors import Vector
@@ -2285,7 +2286,9 @@ class Store:
             return HealthWarning(
                 code=WarningCode.INDEX_EMBEDDING_MISMATCH,
                 message=str(mismatch),
-                remedy="Run `lilbee rebuild`, or switch back to the earlier engine.",
+                remedy="Run "
+                + remedy(Step.REBUILD, "`lilbee rebuild`")
+                + ", or switch back to the earlier engine.",
             )
         return HealthWarning(
             code=WarningCode.INDEX_EMBEDDING_MISMATCH,
@@ -2319,7 +2322,9 @@ class Store:
                         "Keyword search is unavailable, so answers are drawn from "
                         "vector similarity alone and exact terms may be missed."
                     ),
-                    remedy="Run `lilbee rebuild` to rebuild the search index.",
+                    remedy="Run "
+                    + remedy(Step.REBUILD, "`lilbee rebuild`")
+                    + " to rebuild the search index.",
                 )
             )
         table = self.open_table(CHUNKS_TABLE)
@@ -2335,7 +2340,9 @@ class Store:
                             + ", ".join(dangling_scalar)
                             + " is missing its files, so filtered search is degraded."
                         ),
-                        remedy="Run `lilbee rebuild` to rebuild the search index.",
+                        remedy="Run "
+                        + remedy(Step.REBUILD, "`lilbee rebuild`")
+                        + " to rebuild the search index.",
                     )
                 )
         if self._doc_prefix_mismatch and not self._doc_prefix_is_stale():
@@ -2351,7 +2358,9 @@ class Store:
                         "prefixes: queries are prefixed but stored documents are not, "
                         "so retrieval is less accurate."
                     ),
-                    remedy="Run `lilbee rebuild` to re-embed the documents.",
+                    remedy="Run "
+                    + remedy(Step.REBUILD, "`lilbee rebuild`")
+                    + " to re-embed the documents.",
                 )
             )
         return warnings

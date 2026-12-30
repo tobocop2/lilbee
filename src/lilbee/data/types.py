@@ -14,6 +14,7 @@ from rich.highlighter import ReprHighlighter
 from rich.text import Text
 
 from lilbee.core.client_text import TwoSided, full_text, split_text
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.text import strip_control_characters
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
@@ -214,7 +215,9 @@ class ChunkRecord(TypedDict):
 
 def rebuild_advice(drift: list[str]) -> str:
     """The advice for an index whose chunks were cut with other values of the *drift* settings."""
-    return f"{', '.join(drift)} changed since the chunks were cut; run `lilbee rebuild`"
+    return f"{', '.join(drift)} changed since the chunks were cut; run " + remedy(
+        Step.REBUILD, "`lilbee rebuild`"
+    )
 
 
 class SyncResult(BaseModel):

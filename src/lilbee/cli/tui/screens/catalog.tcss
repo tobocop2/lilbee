@@ -36,6 +36,13 @@
     padding: 0 1;
 }
 
+#catalog-engines {
+    height: 1;
+    width: 100%;
+    color: $text-muted;
+    padding: 0 1;
+}
+
 #catalog-toolbar {
     height: 1;
     width: 100%;

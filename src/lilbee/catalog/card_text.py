@@ -124,7 +124,9 @@ def clean_value(text: str) -> str:
     """A stranger's name or label as one line with nothing live or unseen."""
     line = " ".join(_seen(text[:_VALUE_CHARS]).split())
     # A name is not Markdown: only one that holds a removed item is rewritten.
-    return clean_line(line) if _shows_removed(line) else line
+    cleaned = clean_line(line) if _shows_removed(line) else line
+    # Unchanged text keeps the remedies of a message that lilbee wrote.
+    return text if cleaned == text else cleaned
 
 
 def shown_name(name: str) -> str:

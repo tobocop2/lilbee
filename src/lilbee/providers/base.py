@@ -25,12 +25,14 @@ from lilbee.core.client_text import (
     ClientFacing,
     for_client,
     full_text,
+    joined,
     mark_of,
     own_words,
     quotes,
     rewritten,
 )
 from lilbee.core.health_warnings import HealthWarning
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.vectors import Vector
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.local_servers.spec import LocalServerSpec
@@ -267,7 +269,7 @@ class ProviderError(ClientFacing, Exception):
     def around(cls, lead: str, cause: Exception, tail: str) -> Self:
         """The failure of a step that *cause* ended, in full and in words for a client."""
         return cls(
-            f"{lead}{str(cause).rstrip('.')}{tail}",
+            joined(lead, str(cause).rstrip("."), tail),
             kind=cause.kind if isinstance(cause, ProviderError) else ProviderErrorKind.UNKNOWN,
             public_message=f"{lead}{client_message_of(cause).rstrip('.')}{tail}",
         )
@@ -394,8 +396,11 @@ def require_role_ref(ref: str, role: WorkerRole) -> str:
     if not ref:
         raise for_client(
             ProviderError(
-                f"No {_ROLE_WORDS[role]} model is configured. Pick one from the catalog "
-                f"or run 'lilbee model pull <model>'.",
+                f"No {_ROLE_WORDS[role]} model is configured. "
+                + remedy(
+                    Step.PICK_MODEL,
+                    "Pick one from the catalog or run 'lilbee model pull <model>'.",
+                ),
                 kind=ProviderErrorKind.NOT_FOUND,
             )
         )

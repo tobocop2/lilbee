@@ -178,7 +178,7 @@ async def test_the_engines_tab_names_the_install_command() -> None:
         hint = app.screen.query_one("#engines-hint", Static)
         table = app.screen.query_one("#engines-table", DataTable)
         assert await wait_until(pilot, lambda: table.row_count > 0, timeout=20)
-        assert _COMMAND in str(hint.render())
+        assert "/engine install mistral.rs" in str(hint.render())
 
 
 def _chosen(preferred: str, installed: choice.InstalledEngines) -> choice.EngineChoice:

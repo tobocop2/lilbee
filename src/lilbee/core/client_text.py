@@ -7,6 +7,8 @@ import os
 import re
 from collections.abc import Callable
 from enum import StrEnum
+from functools import reduce
+from operator import add
 from typing import Annotated, Any, Final, TypeVar
 
 from pydantic import (
@@ -17,6 +19,8 @@ from pydantic import (
     WrapValidator,
 )
 from pydantic_core import ErrorDetails
+
+from lilbee.core.remedy import Worded, with_remedies
 
 log = logging.getLogger(__name__)
 
@@ -113,12 +117,13 @@ def full_texts(value: Any) -> Any:
 
 def split_text(full: str, client: str) -> str:
     """The text whose value is *client* and whose full side is *full*; plain when they agree."""
-    return client if full == client else SplitText(full, client)
+    return full if full == client else SplitText(full, client)
 
 
 def rewritten(text: str, change: Callable[[str], str]) -> str:
-    """*text* with *change* applied to each side."""
-    return split_text(change(full_text(text)), change(str(text)))
+    """*text* with *change* applied to each side; a remedy whose words stay is kept."""
+    full = full_text(text)
+    return split_text(with_remedies(full, change(full)), change(str(text)))
 
 
 FULL_SIDE: Final = {"full_side": True}
@@ -126,10 +131,10 @@ FULL_SIDE: Final = {"full_side": True}
 
 
 def _keep_sides(value: Any, check: ValidatorFunctionWrapHandler) -> str:
-    """Validate *value* as a string and keep its two sides."""
+    """Validate *value* as a string and keep its two sides and its remedies."""
     checked: str = check(value)
     # The value is untyped input until the check.
-    return value if isinstance(value, SplitText) else checked
+    return value if isinstance(value, (SplitText, Worded)) else checked
 
 
 def _dumped_side(text: str, info: SerializationInfo) -> str:
@@ -158,8 +163,10 @@ def log_short_reasons() -> None:
 
 
 def joined(*parts: str, separator: str = "") -> str:
-    """The *parts* as one text that keeps both sides of each."""
-    return split_text(separator.join(map(full_text, parts)), separator.join(parts))
+    """The *parts* as one text that keeps both sides and the remedies of each."""
+    pieces = [piece for part in parts for piece in (separator, full_text(part))][1:]
+    # ``+`` keeps a remedy, and ``str.join`` does not.
+    return split_text(reduce(add, pieces, ""), separator.join(parts))
 
 
 def without_period(text: str) -> str:
@@ -169,7 +176,7 @@ def without_period(text: str) -> str:
 
 def sentence(text: str) -> str:
     """*text* with a period added; a client's side ends with one period only."""
-    return split_text(f"{full_text(text)}.", f"{text.rstrip('.')}.")
+    return split_text(full_text(text) + ".", f"{text.rstrip('.')}.")
 
 
 def own_words(exc: BaseException, written: str | None = None) -> str:

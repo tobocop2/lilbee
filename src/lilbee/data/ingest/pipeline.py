@@ -39,6 +39,7 @@ from lilbee.core import settings
 from lilbee.core.client_text import for_client, full_text, rewritten
 from lilbee.core.config import Config, active_config
 from lilbee.core.config.context import one_config_scope
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.vectors import Vector
 from lilbee.core.web_names import is_web_source
 from lilbee.data.extract.chunk import (
@@ -78,6 +79,7 @@ from lilbee.data.ingest.discovery import (
 )
 from lilbee.data.ingest.errors import (
     OVERFLOW_REASON,
+    NoEmbeddingModelError,
     error_reason,
     log_reason,
 )
@@ -1610,12 +1612,14 @@ def _require_embedding_model() -> None:
     """
     if not get_services().embedder.validate_model():
         ref = active_config().embedding_model
-        detail = (
-            f"'{ref}' is not available: pull it, or set a different embedding_model."
+        found = f"'{ref}' is not available: " if ref else "None is configured: "
+        advice = (
+            "pull it, or set a different embedding_model."
             if ref
-            else "None is configured: pull one and set embedding_model."
+            else "pull one and set embedding_model."
         )
-        raise for_client(RuntimeError(f"Ingest needs an embedding model. {detail}"))
+        detail = found + remedy(Step.PICK_EMBEDDING_MODEL, advice)
+        raise for_client(NoEmbeddingModelError("Ingest needs an embedding model. " + detail))
     # A count through the embedder starts its engine, as the first chunk would, so the
     # window read next is the one the engine serves (TEI's /info), not the launch plan.
     # When the count fails, the engine is not up: each file then fails on its own count

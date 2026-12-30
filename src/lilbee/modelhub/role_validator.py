@@ -13,6 +13,7 @@ from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo
 from lilbee.catalog.types import ModelTask
 from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import Config, cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
@@ -70,7 +71,8 @@ def _resolve_installed_task(registry: ModelRegistry, ref: str) -> ModelTask | No
             ValueError(
                 f"Model '{ref}' has an unknown task '{manifest.task}', so it cannot be "
                 "assigned to a role. Update lilbee, or remove the model with "
-                "'lilbee model rm <ref>'."
+                + remedy(Step.REMOVE_MODEL, "'lilbee model rm <ref>'", model="<ref>")
+                + "."
             )
         )
     return ModelTask(manifest.task)
@@ -126,8 +128,11 @@ def _not_installed(ref: str) -> ValueError:
     return for_client(
         ValueError(
             f"Model '{ref}' is not installed. "
-            "Install it with 'lilbee model pull <ref>' "
-            "(or POST /api/models/pull) before assigning it to a role."
+            + remedy(
+                Step.INSTALL_FROM_CATALOG,
+                "Install it with 'lilbee model pull <ref>' (or POST /api/models/pull)",
+            )
+            + " before assigning it to a role."
         )
     )
 

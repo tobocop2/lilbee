@@ -8,6 +8,7 @@ from enum import StrEnum
 from lilbee.app.themes import DARK_THEMES
 from lilbee.core.config.model import CLEARABLE_MODEL_FIELDS
 from lilbee.core.config.schema import field_value_set
+from lilbee.core.remedy import Step, remedy
 
 
 class RenderStyle(StrEnum):
@@ -292,7 +293,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         nullable=False,
         group=SettingGroup.INGEST,
         help_text=(
-            "Most documents lilbee analyze reads; more are sampled evenly down to this many."
+            "Most documents "
+            + remedy(Step.ANALYZE, "lilbee analyze")
+            + " reads; more are sampled evenly down to this many."
             " Code, image and archive files are counted, not read. Raise it to cover more"
             " documents for a slower run. The default is not yet measured on large corpora"
         ),
@@ -793,7 +796,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.WIKI,
         help_text=(
             "Touched-page cap for auto-update after sync. "
-            "Beyond this count, run `lilbee wiki update` manually."
+            "Beyond this count, run "
+            + remedy(Step.WIKI_BUILD, "`lilbee wiki update`")
+            + " manually."
         ),
         advanced=True,
     ),
@@ -1572,7 +1577,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         str,
         nullable=False,
         group=SettingGroup.SYSTEM,
-        help_text="Local documents root that lilbee sync ingests (blank = data_root/documents)",
+        help_text="Local documents root that "
+        + remedy(Step.SYNC, "lilbee sync")
+        + " ingests (blank = data_root/documents)",
     ),
     "vault_base": SettingDef(
         str,

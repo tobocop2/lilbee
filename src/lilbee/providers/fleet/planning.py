@@ -6154,7 +6154,7 @@ def distinct_engines(engines: Mapping[WorkerRole, EngineAdapter]) -> list[Engine
         raise for_client(
             ProviderError(
                 "No engine is assigned to any role, so there is nothing to plan. "
-                f"{install_any_advice(session_host())}"
+                + install_any_advice(session_host())
             )
         )
     return distinct
@@ -6166,7 +6166,7 @@ def _engine_read_error(engine: EngineAdapter, exc: Exception) -> ProviderError:
         ProviderError(
             f"Cannot read the GPUs of the {engine.name} engine. "
             "Check that the engine is installed and works, or pick another engine. "
-            f"The error was: {exc}"
+            "The error was: " + str(exc)
         ),
         f"Cannot read the GPUs of the {engine.name} engine. Check that the engine is installed "
         "and works, or pick another engine.",
