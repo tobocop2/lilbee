@@ -179,3 +179,11 @@ class DescriptionState(StrEnum):
     OFFLINE = "offline"
     ACCOUNT_NEEDED = "account_needed"
     TOO_SLOW = "too_slow"
+
+
+class LoadAnswer(StrEnum):
+    """Whether the engine loads one model file."""
+
+    ACCEPTED = "accepted"
+    REFUSED = "refused"
+    NO_ANSWER = "no_answer"

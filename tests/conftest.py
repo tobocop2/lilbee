@@ -310,6 +310,12 @@ def _no_engine_holds_of_other_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_pick_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the engine check of the offered picks off; its own tests turn it on."""
+    monkeypatch.setattr("lilbee.modelhub.pick_check.unchecked_picks", tuple)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())

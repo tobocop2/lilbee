@@ -12,7 +12,7 @@ import pytest
 
 from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.core.config import cfg
-from lilbee.modelhub import fit_judge
+from lilbee.modelhub import fit_judge, kept_answers
 from lilbee.modelhub.fit_judge import FitAnswer, FitJudge
 from lilbee.providers.fleet.judgement import Judgement
 from lilbee.runtime.hardware import FitBudget, FitLevel
@@ -180,7 +180,7 @@ def test_an_answer_that_cannot_be_kept_is_still_given(
     def _full(*args: object) -> None:
         raise OSError("no space")
 
-    monkeypatch.setattr(fit_judge.os, "replace", _full)
+    monkeypatch.setattr(kept_answers.os, "replace", _full)
     assert _judge(tmp_path).answer(_REPO, _FILE) == FitAnswer(FitLevel.FITS)
     assert not list((tmp_path / "fit").iterdir())
 

@@ -469,6 +469,8 @@ class ModelManager:
             )
         if swapped and on_swap is not None:
             on_swap(format_native_gguf_ref(entry.hf_repo, entry.gguf_filename))
+        if not allow_unsupported:
+            self._require_loadable(entry, on_notice)
         notice = self._log_memory_need(entry, engine)
         if notice is not None and on_notice is not None:
             on_notice(notice)
@@ -482,6 +484,14 @@ class ModelManager:
         )
         log.info("Downloaded %s to %s", model, path)
         return path
+
+    @staticmethod
+    def _require_loadable(entry: CatalogModel, on_notice: Callable[[str], None] | None) -> None:
+        """Refuse an offered model that the engine cannot load, before its weights download."""
+        # heavy: lilbee.catalog (>50ms; huggingface_hub fanout)
+        from lilbee.modelhub.pick_check import require_loadable
+
+        require_loadable(entry, on_notice)
 
     @staticmethod
     def _log_memory_need(entry: CatalogModel, engine: "EngineAdapter | None") -> str | None:

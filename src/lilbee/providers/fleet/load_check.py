@@ -12,9 +12,9 @@ import subprocess
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 
+from lilbee.catalog.types import LoadAnswer
 from lilbee.providers.fleet.binary import llama_server_runtime_env
 from lilbee.providers.fleet.child_guard import release_death_pipe, spawn_bound_child
 from lilbee.providers.fleet.gpu_env import engine_environ
@@ -35,14 +35,6 @@ _MEMORY_WORDS = ("alloc", "memory")
 # No graphics card: the check must not take memory from a model that is running.
 _NO_CARD_ENV = {"CUDA_VISIBLE_DEVICES": "", "GGML_VK_VISIBLE_DEVICES": ""}
 _ONE_AT_A_TIME = threading.Lock()
-
-
-class LoadAnswer(StrEnum):
-    """What the engine says about one file."""
-
-    ACCEPTED = "accepted"
-    REFUSED = "refused"
-    NO_ANSWER = "no_answer"
 
 
 @dataclass(frozen=True)
@@ -105,8 +97,6 @@ def _first_answer(lines: Iterable[str]) -> LoadVerdict:
 
 def _end(process: subprocess.Popen[str]) -> None:
     """End *process* and release what bound it to lilbee."""
-    process.kill()
-    process.wait()
-    if process.stdout is not None:
-        process.stdout.close()
+    with process:  # closes the pipe and waits
+        process.kill()
     release_death_pipe(process.pid)

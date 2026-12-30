@@ -63,6 +63,7 @@ from lilbee.modelhub.model_manager import (
     discover_api_models,
 )
 from lilbee.modelhub.model_manager.types import RemoteModel
+from lilbee.modelhub.pick_check import start_checking
 from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_task_assignment
 from lilbee.providers.added_servers import added_server_ref, server_refusal
 from lilbee.providers.fleet.engines.choice import NoEngineError
@@ -195,6 +196,7 @@ async def list_models() -> ModelsResponse:
     # offload it too rather than stalling the event loop. The four picks_for
     # reads below are served from the memo this fills.
     await asyncio.to_thread(get_picks, hf_client=get_services().hf_client)
+    start_checking(get_services().model_manager.require_engine)
 
     return ModelsResponse(
         chat=_catalog_section(

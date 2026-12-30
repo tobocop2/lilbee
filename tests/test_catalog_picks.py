@@ -260,6 +260,7 @@ class TestRoleVerification:
         from lilbee.catalog.picks import picks_for
 
         quota = picks_mod._PICKS_PER_ROLE
+        scanned = quota + picks_mod._SPARES
         _stub_fetch(
             monkeypatch,
             {
@@ -272,7 +273,7 @@ class TestRoleVerification:
         monkeypatch.setattr(picks_mod, "repo_has_mmproj", lambda r: (probed.append(r), True)[1])
 
         assert len(picks_for(ModelTask.VISION, hf_client=get_services().hf_client)) == quota
-        assert len(probed) == quota  # stopped at the quota, did not scan the rest
+        assert len(probed) == scanned  # the quota and its spares, not the rest
 
 
 class TestUnreadableProjector:

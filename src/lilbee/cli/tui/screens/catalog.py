@@ -48,6 +48,7 @@ from lilbee.catalog.download import (
 from lilbee.catalog.formatting import search_key
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, dedupe_models, estimate_min_ram_gb
+from lilbee.catalog.picks import unchecked_picks
 from lilbee.catalog.refs import (
     canonical_ref,
     first_file_ref,
@@ -122,6 +123,7 @@ from lilbee.cli.tui.widgets.task_bar_controller import download_label
 from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
+from lilbee.modelhub.pick_check import check_offered
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
@@ -220,6 +222,7 @@ _WORKER_FETCH_FRONTIER = "fetch_frontier_models"
 _WORKER_FETCH_FAMILIES = "fetch_families"
 _WORKER_FETCH_INSTALLED = "fetch_installed_hub_rows"
 _WORKER_CHECK_PULL = "check_pull"
+_WORKER_CHECK_PICKS = "check_picks"
 
 # Seconds after which the layout worker starts no further GGUF header read.
 _LAYOUT_PROBE_DEADLINE_S = 60.0
@@ -756,7 +759,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._stop_spinner_timer()
 
     def on_screen_resume(self) -> None:
-        """Re-arm the spinner only if a fetch is still in flight."""
+        """Re-arm the spinner if a fetch is in flight, and go on checking the picks."""
+        self._start_pick_check()
         if self._loading_more or self._search_in_flight:
             self._sync_loading_spinner()
 
@@ -1179,6 +1183,35 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             log.debug("get_families failed in worker", exc_info=True)
             return []
 
+    _checking_picks: bool = False
+
+    def _start_pick_check(self) -> None:
+        """Ask the engine about the offered picks, unless a check already runs."""
+        if not self._checking_picks and unchecked_picks():
+            self._checking_picks = True
+            self._check_picks()
+
+    @work(thread=True, name=_WORKER_CHECK_PICKS, exit_on_error=False)
+    def _check_picks(self) -> None:
+        """Check the offered picks while the catalog is in front; replace each refused one."""
+        app = self.app
+
+        def _refused(model: CatalogModel) -> None:
+            text = msg.CATALOG_PICK_REFUSED.format(name=model.display_name)
+            call_from_thread(app, self.notify, text, severity="warning")
+            call_from_thread(app, self._fetch_families)
+
+        try:
+            changed = check_offered(
+                get_services().model_manager.require_engine,
+                _refused,
+                stopped=lambda: app.screen is not self,
+            )
+        finally:
+            self._checking_picks = False
+        if changed:
+            call_from_thread(app, self._fetch_families)
+
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
     def _fetch_frontier_models(self) -> list[FrontierCatalogRow]:
         """Discover cloud chat models off the UI thread.
@@ -1340,6 +1373,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         elif name == _WORKER_FETCH_FAMILIES:
             self._families = result
             self._families_in_flight = False
+            self._start_pick_check()
         else:
             return False
         self._data_version += 1

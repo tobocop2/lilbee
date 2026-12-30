@@ -11,7 +11,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.hf_client import HUB_READ_ERRORS, HfClient, repo_has_mmproj
 from lilbee.catalog.models import CatalogModel, dedupe_models
 from lilbee.catalog.refs import hf_repo_from_ref
-from lilbee.catalog.types import CatalogSize, ModelCompat, ModelTask
+from lilbee.catalog.types import CatalogSize, LoadAnswer, ModelCompat, ModelTask
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +23,9 @@ TRENDING_SORT = "trendingScore"
 # share from each parameter tier; the other roles have no tier spread.
 _PICKS_PER_ROLE = 8
 _CHAT_PICKS_PER_TIER = _PICKS_PER_ROLE // len(CatalogSize)
+
+# Candidates kept behind each quota, to take the place of one the engine refuses.
+_SPARES = 2
 
 _UNTIERED_ROLES = (ModelTask.EMBEDDING, ModelTask.VISION, ModelTask.RERANK)
 
@@ -149,7 +152,7 @@ def _chat_picks(*, hf_client: HfClient, reads: _ProjectorReads) -> list[CatalogM
     for tier in CatalogSize:
         # A short tier contributes what it has; topping up from another tier
         # would defeat the spread.
-        picks.extend(by_tier.get(tier, [])[:_CHAT_PICKS_PER_TIER])
+        picks.extend(by_tier.get(tier, [])[: _CHAT_PICKS_PER_TIER + _SPARES])
     return picks
 
 
@@ -164,7 +167,7 @@ def _resolve_picks(*, hf_client: HfClient, reads: _ProjectorReads) -> tuple[Cata
             _fetch_trending(
                 task,
                 _UNTIERED_WINDOW,
-                needed=_PICKS_PER_ROLE,
+                needed=_PICKS_PER_ROLE + _SPARES,
                 hf_client=hf_client,
                 reads=reads,
             )
@@ -180,6 +183,32 @@ def _is_complete(picks: tuple[CatalogModel, ...]) -> bool:
     return ModelTask.CHAT in roles and all(task in roles for task in _UNTIERED_ROLES)
 
 
+def _offered(
+    candidates: tuple[CatalogModel, ...], answers: dict[str, tuple[LoadAnswer, str]]
+) -> tuple[CatalogModel, ...]:
+    """The quota of each role and chat tier among *candidates* the engine has not refused.
+
+    A model the engine could not answer for goes behind the others of its group.
+    """
+    # circular: query -> picks via get_picks
+    from lilbee.catalog.query import size_bucket
+
+    groups: dict[tuple[ModelTask, CatalogSize | None], list[CatalogModel]] = {}
+    for model in candidates:
+        tier = size_bucket(model.params) if model.task == ModelTask.CHAT else None
+        groups.setdefault((model.task, tier), []).append(model)
+
+    def answer_of(model: CatalogModel) -> LoadAnswer | None:
+        return answers.get(model.hf_repo, (None, ""))[0]
+
+    offered: list[CatalogModel] = []
+    for (task, _), members in groups.items():
+        quota = _CHAT_PICKS_PER_TIER if task == ModelTask.CHAT else _PICKS_PER_ROLE
+        shown = [m for m in members if answer_of(m) is not LoadAnswer.REFUSED][:quota]
+        offered.extend(sorted(shown, key=lambda m: answer_of(m) is LoadAnswer.NO_ANSWER))
+    return tuple(offered)
+
+
 class ModelPicks:
     """Process-lifetime memo of the resolved picks.
 
@@ -193,10 +222,11 @@ class ModelPicks:
         self._complete = False
         self._next_attempt_at = 0.0
         self._answers: dict[str, bool] = {}
+        self._loads: dict[str, tuple[LoadAnswer, str]] = {}
         self._lock = threading.Lock()
 
-    def all(self, *, hf_client: HfClient) -> tuple[CatalogModel, ...]:
-        """Every pick across every role, read through *hf_client* when not memoized.
+    def _resolved(self, *, hf_client: HfClient) -> tuple[CatalogModel, ...]:
+        """Every candidate across every role, read through *hf_client* when not memoized.
 
         A set missing a role, or missing a repo whose read failed, is served but
         not treated as final: each role is fetched independently, so one failure
@@ -233,6 +263,29 @@ class ModelPicks:
                 self._next_attempt_at = time.monotonic() + _RETRY_BACKOFF_S
             return self._picks or ()
 
+    def all(self, *, hf_client: HfClient) -> tuple[CatalogModel, ...]:
+        """The offered picks of every role."""
+        candidates = self._resolved(hf_client=hf_client)
+        with self._lock:
+            return _offered(candidates, self._loads)
+
+    def record_load(self, hf_repo: str, answer: LoadAnswer, reason: str = "") -> None:
+        """Keep what the engine says about the pick *hf_repo*."""
+        with self._lock:
+            self._loads[hf_repo] = (answer, reason)
+
+    def unchecked(self) -> tuple[CatalogModel, ...]:
+        """The offered picks with no load answer yet; none before the picks are read."""
+        with self._lock:
+            offered = _offered(self._picks or (), self._loads)
+            return tuple(m for m in offered if m.hf_repo not in self._loads)
+
+    def peek(self, ref: str) -> CatalogModel | None:
+        """The candidate that *ref* names among the picks already read; never reads them."""
+        wanted = hf_repo_from_ref(ref).lower()
+        with self._lock:
+            return next((m for m in self._picks or () if m.hf_repo.lower() == wanted), None)
+
     def reset(self) -> None:
         """Drop the memo so the next read resolves again."""
         with self._lock:
@@ -240,6 +293,7 @@ class ModelPicks:
             self._complete = False
             self._next_attempt_at = 0.0
             self._answers.clear()
+            self._loads.clear()
 
 
 _PICKS = ModelPicks()
@@ -261,6 +315,21 @@ def find_pick(ref: str, *, hf_client: HfClient) -> CatalogModel | None:
         return None
     wanted = hf_repo_from_ref(ref).lower()
     return next((m for m in get_picks(hf_client=hf_client) if m.hf_repo.lower() == wanted), None)
+
+
+def record_load_answer(hf_repo: str, answer: LoadAnswer, reason: str = "") -> None:
+    """Keep what the engine says about the pick *hf_repo*."""
+    _PICKS.record_load(hf_repo, answer, reason)
+
+
+def unchecked_picks() -> tuple[CatalogModel, ...]:
+    """The offered picks with no load answer yet."""
+    return _PICKS.unchecked()
+
+
+def peek_pick(ref: str) -> CatalogModel | None:
+    """The pick candidate that *ref* names, without reading the picks."""
+    return _PICKS.peek(ref)
 
 
 def reset_picks() -> None:

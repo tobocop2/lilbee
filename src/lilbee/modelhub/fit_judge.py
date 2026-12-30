@@ -5,9 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
-import tempfile
-import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -20,6 +17,7 @@ from lilbee.catalog.header_probe import SPLIT_GGUF_NAME, UnsoundHeaderError
 from lilbee.catalog.header_standin import fetch_header, sparse_standin
 from lilbee.catalog.hf_client import HUB_READ_ERRORS, hf_token
 from lilbee.core.config.context import active_config
+from lilbee.modelhub.kept_answers import KeptAnswers
 from lilbee.providers.fleet.engines.base import EngineAdapter
 from lilbee.providers.fleet.judgement import judge_chat_file
 from lilbee.providers.fleet.planning import size_alone_refuses
@@ -62,7 +60,9 @@ class FitAnswer:
 
 
 @dataclass(frozen=True)
-class _Listed:
+class ListedFile:
+    """One model file of a repo as the Hub lists it, all its parts counted."""
+
     revision: str
     size: int
     split: bool
@@ -76,7 +76,7 @@ class FitJudge:
     ) -> None:
         self._folder = folder
         self._engines = engines
-        self._lock = threading.Lock()
+        self._answers = KeptAnswers(folder / _ANSWER_FILE)
 
     def answer_each(
         self,
@@ -104,7 +104,7 @@ class FitJudge:
     def answer(self, repo: str, filename: str) -> FitAnswer | None:
         """The fit of *filename* of *repo*, or None when it cannot be judged."""
         budget = fit_budget()
-        listed = _listed(repo, filename)
+        listed = listed_file(repo, filename)
         if budget is None or listed is None:
             return None
         if size_alone_refuses(listed.size):
@@ -112,16 +112,16 @@ class FitJudge:
         if listed.split:
             return None
         key = _answer_key(repo, filename, listed, budget)
-        kept = self._kept().get(key)
+        kept = self._answers.get(key)
         if kept is not None:
             return FitAnswer(FitLevel(kept["level"]), kept["reason"]) if kept else None
         try:
             answer = self._judge(repo, filename, listed.size)
         except UnsoundHeaderError:
-            self._keep(key, None)
+            self._answers.keep(key, {})
             return None
         if answer is not None:
-            self._keep(key, answer)
+            self._answers.keep(key, asdict(answer))
         return answer
 
     def _judge(self, repo: str, filename: str, size: int) -> FitAnswer | None:
@@ -140,35 +140,8 @@ class FitJudge:
             return FitAnswer(FitLevel.WONT_RUN, judged.reason)
         return FitAnswer(FitLevel.TIGHT if judged.tight else FitLevel.FITS)
 
-    def _kept(self) -> dict[str, dict[str, str]]:
-        """Every kept answer; none when the file is missing or damaged."""
-        try:
-            return dict(json.loads((self._folder / _ANSWER_FILE).read_text(encoding="utf-8")))
-        except (OSError, ValueError, TypeError):
-            return {}
 
-    def _keep(self, key: str, answer: FitAnswer | None) -> None:
-        """Add one answer, or the mark of a header that no reader can size.
-
-        The file is replaced whole, so a second process never reads half of it.
-        """
-        with self._lock:
-            answers = {**self._kept(), key: asdict(answer) if answer else {}}
-            try:
-                self._folder.mkdir(parents=True, exist_ok=True)
-                handle, name = tempfile.mkstemp(suffix=".tmp", dir=self._folder)
-                os.close(handle)
-                partial = Path(name)
-                try:
-                    partial.write_text(json.dumps(answers), encoding="utf-8")
-                    os.replace(partial, self._folder / _ANSWER_FILE)
-                finally:
-                    partial.unlink(missing_ok=True)
-            except OSError as exc:
-                log.debug("Could not keep a fit answer: %s", exc)
-
-
-def _listed(repo: str, filename: str) -> _Listed | None:
+def listed_file(repo: str, filename: str) -> ListedFile | None:
     """The revision of *repo* and the bytes of all parts of *filename*, or None."""
     try:
         info = HfApi().model_info(
@@ -181,7 +154,7 @@ def _listed(repo: str, filename: str) -> _Listed | None:
     parts = _parts(filename, sizes)
     if not parts or not all(sizes.get(name) for name in parts):
         return None
-    return _Listed(info.sha or "", sum(sizes[name] for name in parts), len(parts) > 1)
+    return ListedFile(info.sha or "", sum(sizes[name] for name in parts), len(parts) > 1)
 
 
 def _parts(filename: str, sizes: Mapping[str, int]) -> list[str]:
@@ -193,7 +166,7 @@ def _parts(filename: str, sizes: Mapping[str, int]) -> list[str]:
     return [f"{split['prefix']}-{i:05d}-of-{split['total']}.gguf" for i in range(1, total + 1)]
 
 
-def _answer_key(repo: str, filename: str, listed: _Listed, budget: FitBudget) -> str:
+def _answer_key(repo: str, filename: str, listed: ListedFile, budget: FitBudget) -> str:
     """A key over the file revision, the memory figures and the planner's settings."""
     config = active_config()
     facts = [repo, filename, listed.revision, listed.size, asdict(budget), engine_build_identity()]

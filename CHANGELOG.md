@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+lilbee now asks the engine whether it can load each model that the catalog offers first. It reads only the start of the file for this. A model that the engine refuses, for example because a part of the file is missing, is no longer offered and does not download. The next model takes its place.
+
 A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
 
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
