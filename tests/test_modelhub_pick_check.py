@@ -272,7 +272,9 @@ def test_a_pick_whose_every_file_cannot_be_decoded_is_refused(monkeypatch) -> No
 def test_a_pick_is_checked_on_the_file_a_pull_fetches(monkeypatch) -> None:
     monkeypatch.setattr(pick_check, "resolve_filename", lambda *a, **k: "other.gguf")
     asked: list[tuple[str, str]] = []
-    monkeypatch.setattr(pick_check, "check_file", lambda r, f: asked.append((r, f)) or _ACCEPTED)
+    monkeypatch.setattr(
+        pick_check, "check_file", lambda r, f, budget: asked.append((r, f)) or _ACCEPTED
+    )
 
     assert pick_check.check_pick(_MODELS[0], MagicMock()) == _ACCEPTED
     assert asked == [(_NAMES[0], "other.gguf")]
