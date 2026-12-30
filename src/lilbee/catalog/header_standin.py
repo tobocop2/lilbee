@@ -62,7 +62,8 @@ def fetch_header(
 ) -> bytes | None:
     """The header bytes of the GGUF of *size* bytes at *blob_url*, or None.
 
-    Stops at the end of the header, the time limit or the end of *budget*. Raises
+    Stops at the end of the header, the time limit or the end of *budget*. A web page in
+    place of the file gives None. Raises
     ``UnsoundHeaderError`` at once for a header that cannot be sized, lies about *size*
     or passes the byte limit.
     """

@@ -9,9 +9,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import httpx2
 import pytest
 
+from lilbee.catalog import header_standin
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.catalog.header_standin import ByteBudget
@@ -316,6 +318,40 @@ def test_an_unsound_header_is_fetched_once(
     assert _judge(tmp_path).check(_model()) == NO_ANSWER
     assert _judge(tmp_path).check(_model()) == NO_ANSWER
     assert len(world.fetched) == 1
+
+
+def test_a_web_page_in_place_of_the_file_is_not_kept(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages: list[str] = []
+
+    def _page(request: httpx.Request) -> httpx.Response:
+        pages.append(str(request.url))
+        return httpx.Response(200, content=b"<html>Too many requests, try later.</html>")
+
+    client = httpx.Client(transport=httpx.MockTransport(_page))
+    monkeypatch.setattr(header_standin.httpx, "stream", client.stream)
+    monkeypatch.setattr(fit_judge, "fetch_header", header_standin.fetch_header)
+    assert _judge(tmp_path).check(_model()) == NO_ANSWER
+    assert len(pages) == 1
+
+    monkeypatch.setattr(fit_judge, "fetch_header", lambda *a, **k: b"header")
+
+    assert _fit(tmp_path) == _FITS
+
+
+def test_two_files_of_one_repo_have_their_own_answers(world: _World, tmp_path: Path) -> None:
+    other = "model-Q8.gguf"
+    world.files[other] = 2 * _GIB
+    world.load = _REFUSED
+    _fit(tmp_path)
+    world.load, world.filename = _ACCEPTED, other
+
+    second = _judge(tmp_path).check(_model(gguf_filename=other))
+
+    assert second is not None and second.fit == _FITS
+    assert _fit(tmp_path) != _FITS
+    assert world.fetched == [_FILE, other]
 
 
 @pytest.mark.parametrize("content", ["{not json", "[]", "3"])

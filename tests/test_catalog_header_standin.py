@@ -89,12 +89,11 @@ def test_fetch_gives_none_for_a_header_that_stops_short(
 @pytest.mark.parametrize(
     "body",
     [
-        b"not a model file, only text that is long enough",
         _gguf(dim=2**62),
         b"GGUF" + struct.pack("<IQQ", 9, 0, 0),
         _gguf(tensor_type=9999),
     ],
-    ids=["not-gguf", "claims-more-than-the-file", "unknown-version", "unknown-tensor-type"],
+    ids=["claims-more-than-the-file", "unknown-version", "unknown-tensor-type"],
 )
 def test_fetch_stops_at_once_on_an_unsound_header(
     monkeypatch: pytest.MonkeyPatch, body: bytes
@@ -129,6 +128,13 @@ def test_fetch_stops_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_fetch_gives_none_for_a_refused_request(monkeypatch: pytest.MonkeyPatch) -> None:
     _serve(monkeypatch, b"<html>The model is private, sign in.</html>", status=401)
+    assert fetch_header(_URL, _SIZE) is None
+
+
+def test_fetch_gives_none_for_a_web_page_in_place_of_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve(monkeypatch, b"<html>Too many requests, try again later.</html>", status=200)
     assert fetch_header(_URL, _SIZE) is None
 
 

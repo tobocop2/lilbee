@@ -320,6 +320,10 @@ def _tensor_bytes(dims: list[int], tensor_type: int) -> int:
     return math.prod(dims) * type_size // block
 
 
+class NotGgufError(ValueError):
+    """The bytes are no GGUF file, such as a web page that a server sent in its place."""
+
+
 class UnsoundHeaderError(ValueError):
     """The bytes are not a GGUF header that this reader can size, however many follow."""
 
@@ -327,13 +331,13 @@ class UnsoundHeaderError(ValueError):
 def complete_header(blob: bytes, size: int) -> bytes | None:
     """The header at the start of *blob*, or None while more bytes are needed.
 
-    Raises ``UnsoundHeaderError`` for a file that is not a GGUF, a layout this reader cannot
-    size, or tensors that end past a file of *size* bytes.
+    Raises ``NotGgufError`` for bytes that are not a GGUF, and ``UnsoundHeaderError`` for a
+    layout this reader cannot size or tensors that end past a file of *size* bytes.
     """
     if len(blob) < _GGUF_HEADER_FIXED:
         return None
     if blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
-        raise UnsoundHeaderError("not a GGUF file")
+        raise NotGgufError("not a GGUF file")
     try:
         end, extent = _header_end_and_extent(blob)
     except _UnsupportedLayoutError as exc:

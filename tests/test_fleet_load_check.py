@@ -99,5 +99,23 @@ def test_one_check_runs_at_a_time_and_sees_no_graphics_card(
     assert (alone, cards) == ([True], [("", "")])
 
 
+def test_the_engine_loads_the_file_on_the_processor_on_a_private_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[list[str]] = []
+
+    def spawn(argv: list[str], **_kwargs: object) -> subprocess.Popen:
+        started.append(argv)
+        raise OSError("not started")
+
+    monkeypatch.setattr(load_check, "spawn_bound_child", spawn)
+    _check(tmp_path)
+
+    binary, model = str(tmp_path / "llama-server"), str(tmp_path / "model.gguf")
+    address = ["--host", "127.0.0.1", "--port", "0"]
+    no_card = ["--device", "none", "-ngl", "0"]
+    assert started == [[binary, "-m", model, *address, *no_card, "-c", "512", "-lv", "4"]]
+
+
 def test_a_missing_engine_gives_no_answer(tmp_path: Path) -> None:
     assert _check(tmp_path) == LoadVerdict(LoadAnswer.NO_ANSWER)
