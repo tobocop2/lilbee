@@ -45,6 +45,11 @@ class FitChip:
     """Why the model does not run; empty for one that runs."""
 
 
+def level_of(chip: FitChip | None) -> FitLevel | None:
+    """The level that the wire carries; None for a row that was not judged."""
+    return None if chip is None else chip.level
+
+
 def make_fit_filter(
     worst: FitLevel | None, fit_of: Callable[[CatalogModel], FitChip | None]
 ) -> Callable[[CatalogModel], bool] | None:

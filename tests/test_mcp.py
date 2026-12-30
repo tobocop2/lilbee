@@ -3970,6 +3970,18 @@ class TestCatalogBrowseMcp:
         assert [m["size_gb"] for m in result["models"]] == [4.6, 1.8, 0.6]
         assert result["total"] == 3
 
+    def test_browse_rows_carry_the_fit_answers_kept_here(self, isolated_env, mock_svc):
+        """Each row has the level of its kept answer, with the values of the HTTP rows."""
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(fits_in(8.0))):
+            judged = catalog_browse(task="chat", featured=True, sort="size_desc")["models"]
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(nothing_kept())):
+            unjudged = catalog_browse(task="chat", featured=True)["models"]
+
+        assert {m["fit"] for m in judged if m["size_gb"] > 8.0} == {"wont_run"}
+        assert {m["fit"] for m in judged if m["size_gb"] < 7.0} == {"fits"}
+        assert unjudged
+        assert {m["fit"] for m in unjudged} == {None}
+
     def test_browse_hidden_list_follows_the_max_fit_filter(
         self, isolated_env, mock_svc, monkeypatch
     ):
@@ -4001,13 +4013,6 @@ class TestCatalogBrowseMcp:
         with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(nothing_kept())):
             result = catalog_browse(task="chat", featured=True, max_fit="fits")
         assert result["total"] == everything["total"] > 0
-
-    def test_browse_reads_no_kept_answers_without_max_fit(self, isolated_env, mock_svc):
-        """The agent surface reads the memory of the host only when a fit was asked for."""
-        with mock.patch("lilbee.app.fit.fit_judge") as judge:
-            result = catalog_browse(task="chat", featured=True)
-        judge.assert_not_called()
-        assert result["total"] > 0
 
     def test_browse_omits_chat_model_when_filtered_to_chat_only_role(self, isolated_env, mock_svc):
         """task=rerank never returns chat models even with no other filters."""

@@ -78,10 +78,10 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
-    FitChip,
     FitLevel,
     SizeVariantInfo,
     family_size_variants,
+    level_of,
     make_fit_filter,
 )
 from lilbee.runtime.progress import SseEvent
@@ -394,11 +394,6 @@ def _parse_source(source: str) -> ModelSource:
     return ModelSource(source)
 
 
-def _level(chip: FitChip | None) -> FitLevel | None:
-    """The level that the wire carries; None for a row that was not judged."""
-    return None if chip is None else chip.level
-
-
 def _families_by_repo() -> dict[str, ModelFamily]:
     """Index featured ModelFamilies by every variant's ``hf_repo`` for size-variant lookup."""
     index: dict[str, ModelFamily] = {}
@@ -632,7 +627,7 @@ async def models_catalog(
     native_rows = await asyncio.to_thread(
         _build_native_entries,
         enriched,
-        fits=[_level(kept.of_row(m, installed_refs)) for m in result.models],
+        fits=[level_of(kept.of_row(m, installed_refs)) for m in result.models],
         families_by_repo=families_by_repo,
     )
     if result.read_failure and not (hosted or native_rows):

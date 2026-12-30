@@ -142,7 +142,7 @@ from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import hold_exit, run_main, run_waking_on_signals
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
-from lilbee.runtime.hardware import FitLevel, make_fit_filter
+from lilbee.runtime.hardware import FitChip, FitLevel, level_of, make_fit_filter
 from lilbee.runtime.lock import ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
@@ -1837,15 +1837,13 @@ def model_list(source: str = "", task: str = "") -> dict[str, Any]:
     return list_models_data(source=src, task=parsed_task).model_dump()
 
 
-def _kept_fit_filter(worst: FitLevel | None) -> Callable[[CatalogModel], bool] | None:
-    """The row filter for *worst*, from the answers kept on this computer; None without one."""
+def _kept_fits() -> Callable[[CatalogModel], FitChip | None]:
+    """The fit of a catalog row, from the answers kept on this computer."""
     from lilbee.app.fit import fit_judge
 
-    if worst is None:
-        return None
     kept = fit_judge().kept()
     installed = {m.ref for m in get_services().registry.list_installed()}
-    return make_fit_filter(worst, lambda model: kept.of_row(model, installed))
+    return lambda model: kept.of_row(model, installed)
 
 
 @_tool
@@ -1879,6 +1877,7 @@ def catalog_browse(
         parsed_max_fit = FitLevel(max_fit) if max_fit else None
     except ValueError as exc:
         return _failure(exc)
+    fit_of = _kept_fits()
     try:
         result = get_catalog(
             task=parsed_task,
@@ -1886,7 +1885,7 @@ def catalog_browse(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=_kept_fit_filter(parsed_max_fit),
+            fit_filter=make_fit_filter(parsed_max_fit, fit_of),
             sort=parsed_sort,
             limit=limit,
             offset=offset,
@@ -1918,6 +1917,7 @@ def catalog_browse(
                 "description": m.description,
                 "architecture": m.architecture,
                 "compat": m.compat.value,
+                "fit": level_of(fit_of(m)),
                 "safety_stripped": m.safety_stripped,
                 "listed_by": m.listed_by,
                 "formats": sorted(f.value for f in m.formats),
