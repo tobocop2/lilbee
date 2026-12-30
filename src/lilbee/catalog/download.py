@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedQuantError, classify, file_header
-from lilbee.catalog.content import is_drafter_arch
+from lilbee.catalog.content import is_drafter_file
 from lilbee.catalog.download_progress import (
     ProgressCallback,
     TransferWatch,
@@ -1070,7 +1070,7 @@ def _load_refusal(
 def _is_full_model(hf_repo: str, filename: str) -> bool:
     """Whether the header of *filename* is that of a model that answers on its own."""
     header = file_header(hf_repo, filename)
-    return header.is_model and not is_drafter_arch(header.architecture)
+    return header.is_model and not is_drafter_file(header, filename)
 
 
 def resolve_filename(
@@ -1080,8 +1080,8 @@ def resolve_filename(
 
     Quant labels only order the candidates. A file whose header calls it a
     projector or an adapter is never the model, so a repo that labels its
-    projector ``Q8_0`` cannot install it as one. A file whose header calls it a
-    drafter is fetched only when the repo holds no other model.
+    projector ``Q8_0`` cannot install it as one. Nor is a drafter, so a repo that
+    holds only drafters is refused.
 
     *can_load* is the engine's verdict on one file, supplied by the layer that
     owns the engine. It runs last because it is the expensive question, and it
@@ -1097,14 +1097,14 @@ def resolve_filename(
         PermissionError: the repo is gated and needs authentication.
         UnsupportedQuantError: every candidate carries weights the engine cannot
             decode; the first such refusal is re-raised, naming its file.
-        RuntimeError: the repo listing failed, or it holds no model weights.
+        RuntimeError: the repo listing failed, or it holds no full model.
     """
     named = entry.gguf_filename
     if WILDCARD not in named and _is_full_model(entry.hf_repo, named):
         return named
     unsupported: str | None = None
     refused: UnsupportedQuantError | None = None
-    drafter: str | None = None
+    drafter = False
     siblings = _repo_sibling_files(entry.hf_repo)
     host = runnable.session_host()
     engines = runnable.verdict_engines(host, engine)
@@ -1113,8 +1113,8 @@ def resolve_filename(
         header = file_header(entry.hf_repo, candidate)
         if not header.is_model:
             continue
-        if is_drafter_arch(header.architecture):
-            drafter = drafter or candidate
+        if is_drafter_file(header, candidate):
+            drafter = True
             continue
         declared = DeclaredArch(gguf=header.architecture)
         if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
@@ -1128,8 +1128,8 @@ def resolve_filename(
         return unsupported
     if refused is not None:
         raise refused
-    if drafter is not None:
-        return drafter
+    if drafter:
+        raise RuntimeError(_drafter_only_message(entry.hf_repo))
     raise RuntimeError(_no_gguf_message(entry.hf_repo, siblings))
 
 
@@ -1160,6 +1160,14 @@ def _adapter_message(message: str, tags: list[str]) -> str:
     named = [t.removeprefix(_ADAPTER_BASE_TAG) for t in tags if t.startswith(_ADAPTER_BASE_TAG)]
     target = " or ".join(named) or "the base model it was trained from"
     return f"{message}. It holds a LoRA adapter, not a model. Pull {target} instead."
+
+
+def _drafter_only_message(hf_repo: str) -> str:
+    """The refusal for a repo whose only model files are drafters."""
+    return (
+        f"{hf_repo} holds only a drafter, a file that speeds up another model and cannot "
+        "answer alone. Pick a repository with a full model."
+    )
 
 
 def _no_gguf_message(hf_repo: str, siblings: list[str]) -> str:

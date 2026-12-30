@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 from unittest import mock
 
@@ -35,6 +36,19 @@ from tests.test_providers import write_test_gguf
 _REPO = "LiquidAI/LFM3-1.7B-DFlash2-GGUF"
 _NAME = "LFM3-1.7B-DFlash2-Q4_K_M.gguf"
 _REF = f"{_REPO}/{_NAME}"
+
+
+def _gguf_header(architecture: str, *, tensors: int, blocks: int) -> bytes:
+    """A GGUF header of *tensors* tensors for an *architecture* of *blocks* layers."""
+
+    def text(value: str) -> bytes:
+        return struct.pack("<Q", len(value)) + value.encode()
+
+    entries = [
+        text("general.architecture") + struct.pack("<I", 8) + text(architecture),
+        text(f"{architecture}.block_count") + struct.pack("<II", 4, blocks),
+    ]
+    return b"GGUF" + struct.pack("<IQQ", 3, tensors, len(entries)) + b"".join(entries)
 
 
 def _no_client():
@@ -197,3 +211,17 @@ def test_the_chat_picker_leaves_the_drafter_out(installed) -> None:
     _collect_native_models(buckets, set())
 
     assert buckets[ModelTask.CHAT] == []
+
+
+@pytest.mark.parametrize(("tensors", "task"), [(18, None), (753, ModelTask.CHAT)])
+def test_an_installed_head_of_a_full_architecture_takes_no_job(
+    installed, tensors: int, task: ModelTask | None
+) -> None:
+    name = "atlas-head-Q8_0.gguf"
+    path = next(cfg.models_dir.rglob(_NAME)).with_name(name)
+    path.write_bytes(_gguf_header("qwen35", tensors=tensors, blocks=65))
+    ModelRegistry(cfg.models_dir)._reregister_from_cache(_REPO, name, path)
+
+    manifests = ModelRegistry(cfg.models_dir).list_installed()
+
+    assert [m.task for m in manifests if m.ref.endswith(name)] == [task]

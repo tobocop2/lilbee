@@ -35,6 +35,10 @@ from lilbee._hub_load import hub_load
 log = logging.getLogger(__name__)
 
 GGUF_HEADER_PROBE_BYTES = 65536
+# A file that states its tokenizer first holds its layer count megabytes in. Only a file
+# of few tensors, which can be a drafter, is worth that second read.
+_DEEP_PROBE_BYTES = 16 * 1024**2
+_FEW_TENSORS = 256
 GGUF_MAGIC = b"GGUF"
 GGUF_ARCH_KEY = "general.architecture"
 GGUF_TYPE_KEY = "general.type"
@@ -67,6 +71,8 @@ class GgufHeader:
     architecture: str = ""
     file_type: str = ""
     expert_count: int = 0
+    tensor_count: int = 0
+    block_count: int = 0
 
     @property
     def is_model(self) -> bool:
@@ -97,8 +103,22 @@ def is_web_address(url: str) -> bool:
 
 def probe_header(blob_url: str) -> GgufHeader:
     """Read a GGUF blob's identifying header fields, empty on any failure."""
+    header = _probe_window(blob_url, GGUF_HEADER_PROBE_BYTES)
+    if not _layers_unread(header):
+        return header
+    deeper = _probe_window(blob_url, _DEEP_PROBE_BYTES)
+    return deeper if deeper.tensor_count else header
+
+
+def _layers_unread(header: GgufHeader) -> bool:
+    """True for a model file of few tensors whose layer count lies past the bytes read."""
+    return header.is_model and header.block_count == 0 and 0 < header.tensor_count < _FEW_TENSORS
+
+
+def _probe_window(blob_url: str, window: int) -> GgufHeader:
+    """The header fields in the first *window* bytes at *blob_url*, empty on any failure."""
     try:
-        headers = {"Range": f"bytes=0-{GGUF_HEADER_PROBE_BYTES - 1}"}
+        headers = {"Range": f"bytes=0-{window - 1}"}
         # follow_redirects: a HuggingFace ``/resolve/`` URL for an LFS-backed GGUF
         # 302-redirects to the CDN; without following it the probe reads the tiny
         # redirect body, the GGUF magic check fails, and every arch verdict is
@@ -123,7 +143,11 @@ def local_header(path: Path) -> GgufHeader:
     """The identifying header fields of a GGUF file on disk, read without the parser program."""
     try:
         with open(path, "rb") as handle:
-            return _parse_header(handle.read(GGUF_HEADER_PROBE_BYTES))
+            header = _parse_header(handle.read(GGUF_HEADER_PROBE_BYTES))
+            if _layers_unread(header):
+                handle.seek(0)
+                header = _parse_header(handle.read(_DEEP_PROBE_BYTES))
+            return header
     except OSError:
         return GgufHeader()
 
@@ -232,12 +256,14 @@ _WANTED_STRING_KEYS: dict[bytes, str] = {
 }
 _EXPERT_COUNT_NAME = "expert_count"
 _EXPERT_COUNT_SUFFIX = f".{_EXPERT_COUNT_NAME}".encode()
+_BLOCK_COUNT_NAME = "block_count"
+_COUNT_SUFFIXES = (_EXPERT_COUNT_SUFFIX, f".{_BLOCK_COUNT_NAME}".encode())
 _GGUF_MAGIC_LEN = 4
 
 
-def _expert_count_key(architecture: str) -> str:
-    """The metadata key that holds the expert count of *architecture*."""
-    return f"{architecture}.{_EXPERT_COUNT_NAME}"
+def _count_keys(architecture: str) -> tuple[str, str]:
+    """The metadata keys of the expert count and the block count of *architecture*."""
+    return f"{architecture}.{_EXPERT_COUNT_NAME}", f"{architecture}.{_BLOCK_COUNT_NAME}"
 
 
 def _read_integer(cur: _HeaderCursor, value_type: int) -> int:
@@ -247,15 +273,15 @@ def _read_integer(cur: _HeaderCursor, value_type: int) -> int:
 
 
 def _collect_fields(cur: _HeaderCursor, kv_count: int) -> tuple[dict[str, str], dict[str, int]]:
-    """Walk the KV table; return the ``_WANTED_STRING_KEYS`` values and every ``*.expert_count``.
+    """Walk the KV table; return the ``_WANTED_STRING_KEYS`` values and every layer or expert count.
 
     Keeps what it read when the probe window ends mid-table, so a header whose
     wanted keys precede a huge tokenizer array still resolves. Stops early once
-    the architecture and its own expert count are read. The first declaration of
+    the architecture and its own two counts are read. The first declaration of
     a wanted key wins.
     """
     found: dict[str, str] = {}
-    expert_counts: dict[str, int] = {}
+    counts: dict[str, int] = {}
     try:
         for _ in range(kv_count):
             key = cur.gguf_string()
@@ -263,30 +289,28 @@ def _collect_fields(cur: _HeaderCursor, kv_count: int) -> tuple[dict[str, str], 
             field = _WANTED_STRING_KEYS.get(key)
             if field is not None and value_type == _GGUF_TYPE_STRING:
                 found.setdefault(field, cur.gguf_string().decode("utf-8", errors="replace"))
-            elif key.endswith(_EXPERT_COUNT_SUFFIX) and value_type in _GGUF_INT_FORMATS:
-                expert_counts[key.decode("utf-8", errors="replace")] = _read_integer(
-                    cur, value_type
-                )
+            elif key.endswith(_COUNT_SUFFIXES) and value_type in _GGUF_INT_FORMATS:
+                counts[key.decode("utf-8", errors="replace")] = _read_integer(cur, value_type)
             else:
                 _skip_value(cur, value_type)
             architecture = found.get(_ARCHITECTURE_FIELD)
-            if architecture is not None and _expert_count_key(architecture) in expert_counts:
+            if architecture is not None and all(k in counts for k in _count_keys(architecture)):
                 break
     except _TruncatedHeaderError:
         pass
-    return found, expert_counts
+    return found, counts
 
 
 def _parse_header(blob: bytes) -> GgufHeader:
     """Extract the identifying fields from a (possibly truncated) GGUF header.
 
-    Walks the metadata KV table directly, to the architecture's expert count or
+    Walks the metadata KV table directly, to the architecture's counts or
     the end of the table or probe window. This deliberately avoids gguf-py's
     ``GGUFReader``, which parses the entire KV table up front: a real model's
     multi-megabyte tokenizer arrays run past the Range-GET probe window, so
     ``GGUFReader`` raises on the truncation before any field can be read. A
     malformed or too-short header yields whatever was read before the truncation.
-    A header cut before its expert count reads as having none.
+    A header cut before a count reads as having none.
     """
     if len(blob) < _GGUF_HEADER_FIXED or blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
         return GgufHeader()
@@ -295,10 +319,15 @@ def _parse_header(blob: bytes) -> GgufHeader:
     cur = _HeaderCursor(blob)
     cur.skip(_GGUF_MAGIC_LEN)
     cur.u32()  # version
-    cur.u64()  # tensor_count (the tensor-info table is never read)
-    strings, expert_counts = _collect_fields(cur, cur.u64())
-    architecture = strings.get(_ARCHITECTURE_FIELD, "")
-    return GgufHeader(**strings, expert_count=expert_counts.get(_expert_count_key(architecture), 0))
+    tensor_count = cur.u64()  # the tensor-info table is never read
+    strings, counts = _collect_fields(cur, cur.u64())
+    experts, blocks = _count_keys(strings.get(_ARCHITECTURE_FIELD, ""))
+    return GgufHeader(
+        **strings,
+        expert_count=counts.get(experts, 0),
+        tensor_count=tensor_count,
+        block_count=counts.get(blocks, 0),
+    )
 
 
 _GGUF_ALIGNMENT_KEY = b"general.alignment"

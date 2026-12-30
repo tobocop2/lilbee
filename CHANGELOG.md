@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
+
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
 When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` of that folder, neither at once nor when the file changes later. The session keeps its values, the other settings of the folder apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.

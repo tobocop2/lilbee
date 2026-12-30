@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -299,6 +300,59 @@ def _floats(count: int) -> bytes:
 
 class TestExpertCount:
     """The expert count that tells a sparse model from a dense one."""
+
+    def test_header_reads_the_tensor_count_and_the_block_count(self) -> None:
+        blocks = _kv(b"qwen3moe.block_count", _GGUF_UINT32, struct.pack("<I", 41))
+        entries = [_arch(b"qwen3moe"), blocks, _experts(b"qwen3moe", 128)]
+        blob = b"GGUF" + struct.pack("<IQQ", 3, 753, len(entries)) + b"".join(entries)
+
+        header = header_probe._parse_header(blob)
+
+        assert (header.tensor_count, header.block_count, header.expert_count) == (753, 41, 128)
+
+    @pytest.mark.parametrize(
+        ("tensors", "reads", "blocks"), [(19, 2, 65), (753, 1, 0)], ids=["head", "model"]
+    )
+    def test_a_late_layer_count_is_read_only_for_a_file_of_few_tensors(
+        self, tmp_path, monkeypatch: pytest.MonkeyPatch, tensors: int, reads: int, blocks: int
+    ) -> None:
+        entries = [
+            _arch(b"qwen35"),
+            _floats(header_probe.GGUF_HEADER_PROBE_BYTES),
+            _kv(b"qwen35.block_count", _GGUF_UINT32, struct.pack("<I", 65)),
+        ]
+        blob = b"GGUF" + struct.pack("<IQQ", 3, tensors, len(entries)) + b"".join(entries)
+        asked: list[int] = []
+
+        def get(url: str, *, headers: dict[str, str], **_kwargs: object) -> object:
+            end = int(headers["Range"].rsplit("-", 1)[1])
+            asked.append(end)
+            return SimpleNamespace(status_code=206, content=blob[: end + 1])
+
+        monkeypatch.setattr(header_probe.httpx, "get", get)
+        path = tmp_path / "head.gguf"
+        path.write_bytes(blob)
+
+        assert header_probe.probe_header("https://hub.test/head.gguf").block_count == blocks
+        assert len(asked) == reads
+        assert header_probe.local_header(path).block_count == blocks
+
+    def test_a_failed_second_read_keeps_the_first(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        entries = [_arch(b"qwen35"), _floats(header_probe.GGUF_HEADER_PROBE_BYTES)]
+        blob = b"GGUF" + struct.pack("<IQQ", 3, 19, len(entries)) + b"".join(entries)
+        answers = [SimpleNamespace(status_code=206, content=blob[:65536])]
+        answers.append(SimpleNamespace(status_code=503, content=b""))
+        monkeypatch.setattr(header_probe.httpx, "get", lambda *_a, **_k: answers.pop(0))
+
+        header = header_probe.probe_header("https://hub.test/head.gguf")
+
+        assert (header.architecture, header.tensor_count, answers) == ("qwen35", 19, [])
+
+    def test_header_reads_a_block_count_that_follows_the_expert_count(self) -> None:
+        blocks = _kv(b"qwen3moe.block_count", _GGUF_UINT32, struct.pack("<I", 12))
+        entries = [_arch(b"qwen3moe"), _experts(b"qwen3moe", 8), blocks]
+
+        assert header_probe._parse_header(_hdr(entries)).block_count == 12
 
     def test_header_reads_expert_count_for_moe_arch(self) -> None:
         blob = _hdr([_arch(b"qwen3moe"), _experts(b"qwen3moe", 128)])

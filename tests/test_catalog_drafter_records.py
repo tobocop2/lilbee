@@ -13,7 +13,7 @@ from huggingface_hub.errors import HfHubHTTPError
 
 from lilbee.app.services import get_services
 from lilbee.catalog import compat, download, hf_client
-from lilbee.catalog.content import is_drafter_arch
+from lilbee.catalog.content import is_drafter_arch, is_drafter_file
 from lilbee.catalog.header_probe import GgufHeader, local_header
 from lilbee.catalog.query import build_adhoc_entry
 from lilbee.catalog.refs import GGUF_GLOB
@@ -211,10 +211,56 @@ def test_a_catalog_row_that_names_the_drafter_pulls_the_full_model() -> None:
     assert _resolved(headers, named="gemma-it-assistant-Q4_K_M.gguf") == "gemma-it-Q8_0.gguf"
 
 
-def test_a_drafter_repo_pulled_by_name_still_resolves() -> None:
-    headers = {"LFM3-1.7B-DFlash2-Q4_K_M.gguf": _arch("dflash")}
+def _counted(tensors: int, blocks: int, architecture: str = "qwen35") -> GgufHeader:
+    return GgufHeader(
+        architecture=architecture,
+        file_type="model",
+        tensor_count=tensors,
+        block_count=blocks,
+    )
 
-    assert _resolved(headers) == "LFM3-1.7B-DFlash2-Q4_K_M.gguf"
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"LFM3-1.7B-DFlash2-Q4_K_M.gguf": _arch("dflash")},
+        {"atlas-head-Q8_0.gguf": _counted(18, 65)},
+        {"head-a-Q4_K_M.gguf": _counted(27, 41), "head-b-Q8_0.gguf": _arch("eagle3")},
+    ],
+)
+def test_a_repo_of_drafters_alone_is_refused(headers) -> None:
+    with pytest.raises(RuntimeError, match="holds only a drafter"):
+        _resolved(headers)
+
+
+@pytest.mark.parametrize(
+    ("head", "model", "blocks"),
+    [
+        ("mtp-mariner-95b-Q6_K.gguf", "mariner-95b-S.gguf", 41),
+        ("orchard-27b-FastHead-32K.gguf", "orchard-27b-Q6_K_P.gguf", 65),
+    ],
+)
+def test_a_pull_by_repo_skips_a_head_of_the_same_architecture(head, model, blocks) -> None:
+    headers = {head: _counted(27, blocks), model: _counted(753, blocks)}
+
+    assert _resolved(headers) == model
+    assert _resolved(headers, named=head) == model
+
+
+@pytest.mark.parametrize(
+    ("tensors", "blocks", "name", "drafter"),
+    [
+        (18, 65, "head.gguf", True),
+        (40, 41, "head.gguf", True),
+        (41, 41, "model.gguf", False),
+        (753, 41, "model.gguf", False),
+        (12, 0, "model.gguf", False),
+        (0, 41, "model.gguf", False),
+        (5, 41, "model-00001-of-00009.gguf", False),
+    ],
+)
+def test_a_file_with_fewer_tensors_than_layers_is_a_drafter(tensors, blocks, name, drafter) -> None:
+    assert is_drafter_file(_counted(tensors, blocks), name) is drafter
 
 
 def test_a_file_that_cannot_be_opened_states_no_architecture(tmp_path: Path) -> None:

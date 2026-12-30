@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from lilbee.catalog.content import is_drafter_arch
+from lilbee.catalog.content import is_drafter_file
 from lilbee.catalog.download import cached_file_path
 from lilbee.catalog.formats import select_files, with_whole_sets
 from lilbee.catalog.header_probe import local_header
@@ -1047,7 +1047,7 @@ class ModelRegistry:
         path = self._manifest_backing_file(manifest)
         if path is None:
             return manifest
-        if is_drafter_arch(local_header(path).architecture):
+        if is_drafter_file(local_header(path), path.name):
             manifest.task = None
             return manifest
         meta = gguf_meta.read_gguf_metadata(path, install=False) or {}
