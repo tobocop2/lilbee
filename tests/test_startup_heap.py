@@ -61,6 +61,19 @@ def test_the_clean_up_of_a_test_ends_a_restore_timer_that_still_waits() -> None:
     assert collector_restore_timers() == []
 
 
+class TestTheFixtureOfEachTest:
+    @pytest.fixture(scope="class", autouse=True)
+    def no_timer_is_left(self):
+        """Look for restore timers once the fixtures of the test have ended."""
+        yield
+        assert collector_restore_timers() == []
+
+    def test_a_restore_timer_that_still_waits_ends_with_its_test(self) -> None:
+        with startup_collector_leash():
+            pass
+        assert len(collector_restore_timers()) == 1
+
+
 def test_a_boot_inside_the_restore_window_keeps_the_real_setting() -> None:
     gc.set_threshold(700, 10, 10)
     with mock.patch.object(startup_gate.threading, "Timer") as timer_class:
