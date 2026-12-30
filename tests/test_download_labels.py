@@ -399,3 +399,8 @@ async def test_library_row_shows_both_installed_formats(monkeypatch, view):
             assert reads_passed and None not in reads_passed
     finally:
         set_services(None)
+
+
+def test_a_catalog_row_with_no_installed_file_shows_the_default_engine():
+    row = catalog_to_row(_gguf_model(), installed=False)
+    assert "llama.cpp  (default)" in _render_row(row).plain

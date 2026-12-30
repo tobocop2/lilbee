@@ -426,6 +426,8 @@ class ModelPickerButton(Static, can_focus=True):
     def _apply_pick(self, ref: str | None) -> None:
         """Put the picked model in the role; a late pick leaves the focus where the user is."""
         if ref is not None and ref == getattr(cfg, self._key):
+            # Nothing to write, and still the newest pick of the user.
+            self.app.model_picks.picked_again(self._key)
             return
         # Chat swaps reset services in _commit_after_change -> apply_model_change,
         # so the helper must not also reload the chat worker (double teardown).

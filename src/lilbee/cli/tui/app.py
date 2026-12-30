@@ -914,6 +914,8 @@ class LilbeeApp(App[None]):
             self.notify(str(exc), severity="error")
             return False
         self.notify_warnings(result.warnings)
+        if key in MODEL_ROLE_FIELDS:
+            self.model_picks.set_at_once(key)
         self.publish_settings([key])
         if ask_rebuild and result.reindex_required:
             self.offer_rebuild(msg.SETTINGS_REINDEX_MESSAGE, [key])
@@ -1012,6 +1014,9 @@ class LilbeeApp(App[None]):
 
     def _show_taken_settings(self, result: SettingsUpdateResult) -> None:
         self.notify_warnings(result.warnings)
+        # Another process that sets a role does so for the user, so it is a pick.
+        for key in MODEL_ROLE_FIELDS.intersection(result.updated):
+            self.model_picks.set_at_once(key)
         self.publish_settings(result.updated)
 
     def on_app_focus(self) -> None:
@@ -1019,15 +1024,9 @@ class LilbeeApp(App[None]):
         self.adopt_external_settings()
 
     def publish_settings(self, keys: Iterable[str]) -> None:
-        """Apply a changed theme and tell subscribers each of *keys* now holds its cfg value.
-
-        Every change of a role's model comes through here, so it takes the next pick
-        number of the role: a pick that still waits on its engine loses to it.
-        """
+        """Apply a changed theme and tell subscribers each of *keys* now holds its cfg value."""
         for key in keys:
             normalized = getattr(cfg, key)
-            if key in MODEL_ROLE_FIELDS:
-                self.model_picks.take(key, normalized or "")
             if (
                 key == "theme"
                 and isinstance(normalized, str)

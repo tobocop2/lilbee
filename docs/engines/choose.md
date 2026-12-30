@@ -120,7 +120,8 @@ then focus the button and press `e`.
 
 The model picker shows each model with its engine, for example
 `engine: llama.cpp (default)`. `(default)` means the model runs the engine it
-gets with no saved engine. `(your pick)` means you saved another engine for it.
+gets with no saved engine. `(your pick)` means it runs another engine, the one
+you saved for it.
 A model in two formats shows its format after the name.
 
 Press Enter on a model to use it. lilbee does not ask which engine runs it. If

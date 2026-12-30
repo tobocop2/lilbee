@@ -666,7 +666,7 @@ class TaskBarController:
         has started, since the user's next step (start chatting) can be on another screen.
         """
         # circular: model_pick -> app -> task_bar_controller
-        from lilbee.cli.tui.widgets.model_pick import apply_model_pick
+        from lilbee.cli.tui.widgets.model_pick import assign_downloaded_model
 
         field = empty_model_field(model.task)
         if field is None:
@@ -681,9 +681,7 @@ class TaskBarController:
                     exit_on_error=False,
                 )
 
-        apply_model_pick(
-            self.app, key=field, ref=model.pull_ref, on_done=_announce, reload_worker=False
-        )
+        assign_downloaded_model(self.app, key=field, ref=model.pull_ref, on_done=_announce)
 
     def _announce_chat_start(self, ref: str, name: str) -> None:
         """Start the chat model *ref* and toast whether it serves; runs on a worker thread.

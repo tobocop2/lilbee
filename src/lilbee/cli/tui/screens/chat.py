@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import ValidationError
 from rich.rule import Rule
@@ -1705,19 +1705,17 @@ class ChatScreen(Screen[None]):
     def _cmd_model(self, args: str) -> None:
         if args:
             from lilbee.catalog.formatting import display_label_for_ref
-            from lilbee.cli.tui.widgets.model_pick import offer_missing_engine
+            from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 
-            retry = partial(self._cmd_model, args)
-            if offer_missing_engine(cast(LilbeeApp, self.app), "chat_model", args, retry):
-                return
-            if apply_active_model(self.app, "chat_model", args) is None:
-                return
-            self.app.title = msg.app_title(cfg.chat_model)
-            self.notify(
-                msg.CMD_MODEL_SET.format(name=display_label_for_ref(cfg.chat_model)),
-            )
-            self.apply_model_change()
-            self.refresh_model_bar()
+            def used() -> None:
+                self.app.title = msg.app_title(cfg.chat_model)
+                self.notify(
+                    msg.CMD_MODEL_SET.format(name=display_label_for_ref(cfg.chat_model)),
+                )
+                self.apply_model_change()
+                self.refresh_model_bar()
+
+            apply_model_pick(self, key="chat_model", ref=args, on_done=used, reload_worker=False)
         else:
             from lilbee.cli.tui.screens.catalog import CatalogScreen
 
@@ -2273,7 +2271,8 @@ class ChatScreen(Screen[None]):
         if not model_ref or model_ref == cfg.chat_model:
             return
         if get_services().registry.is_installed(model_ref) or _served_by_added_server(model_ref):
-            apply_active_model(self.app, "chat_model", model_ref)
+            if apply_active_model(self.app, "chat_model", model_ref) is not None:
+                self.app.model_picks.set_at_once("chat_model")
         else:
             self.notify(
                 msg.SESSIONS_MODEL_UNAVAILABLE.format(model=model_ref, current=cfg.chat_model),

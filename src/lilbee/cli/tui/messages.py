@@ -1143,9 +1143,7 @@ MODEL_BAR_NOT_INSTALLED_TOOLTIP = (
 )
 MODEL_PICKER_TURN_OFF = "Turn off this model"
 MODEL_PICKER_HINT = "Enter use · e or ctrl+l change engine · / search"
-MODEL_PICKER_LATE_PICK_SKIPPED = (
-    "The engine is installed. {model} is not used: you picked another model after it."
-)
+MODEL_PICKER_LATE_PICK_SKIPPED = "{model} is not used: the model changed after you picked it."
 MODEL_PICKER_ENGINE_LABEL = "engine:"
 MODEL_PICKER_ENGINE_DEFAULT = "(default)"
 MODEL_PICKER_ENGINE_PICK = "(your pick)"

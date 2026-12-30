@@ -189,6 +189,23 @@ async def test_a_preferred_engine_is_a_choice_so_it_shows_with_no_word() -> None
         assert "(default)" not in first and "(your pick)" not in first
 
 
+@pytest.mark.parametrize(
+    ("preferred", "words"),
+    [(EngineSetting.AUTO, "  (default)"), (EngineSetting.OPENVINO, "")],
+    ids=["no-preference", "preferred-openvino"],
+)
+async def test_an_engine_lilbee_uses_instead_of_the_saved_one_is_not_your_pick(
+    preferred: EngineSetting, words: str
+) -> None:
+    cfg.preferred_engine = preferred
+    cfg.engine_choices = json.dumps({GGUF_REF: "ik_llama"})
+    app = _PickerApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        first = _rows(await _open(app, pilot))[0]
+        assert f"engine:  ■ llama.cpp{words}" in first
+        assert "(your pick)" not in first
+
+
 async def test_a_model_that_no_engine_loads_says_none(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delitem(choice.ADAPTERS, EngineName.MLX)
     _PickerApp.options = [ModelOption("Gemma", MLX_REF)]

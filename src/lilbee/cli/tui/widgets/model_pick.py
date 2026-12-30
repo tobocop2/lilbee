@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from lilbee.app import engine_service
+from lilbee.app.models import empty_model_field
 from lilbee.app.services import get_services
 from lilbee.app.settings import (
     UpdateReceipt,
@@ -16,15 +18,18 @@ from lilbee.app.settings import (
     restore_settings,
 )
 from lilbee.app.settings_map import SETTINGS_MAP
+from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import apply_active_model
 from lilbee.cli.tui.engine_install_flow import confirm_and_install
+from lilbee.cli.tui.pick_order import Pick, Turn
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.core.config import cfg
+from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK
+from lilbee.providers.model_ref import canonical_model_ref
 from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
 
 if TYPE_CHECKING:
-    from textual.app import App
     from textual.message_pump import MessagePump
 
     from lilbee.cli.tui.app import LilbeeApp
@@ -49,6 +54,23 @@ def config_key_for_scope(scope: PickerScope) -> str:
     raise KeyError(scope)
 
 
+@dataclass(frozen=True)
+class _Assignment:
+    """One model to put in a role, now or after the download of its engine."""
+
+    host: MessagePump
+    key: str
+    ref: str
+    on_done: Callable[[], None]
+    reload_worker: bool
+    # None when lilbee assigns the model itself.
+    pick: Pick | None
+
+    @property
+    def app(self) -> LilbeeApp:
+        return cast("LilbeeApp", self.host.app)
+
+
 def apply_model_pick(
     host: MessagePump,
     *,
@@ -57,7 +79,7 @@ def apply_model_pick(
     on_done: Callable[[], None],
     reload_worker: bool = True,
 ) -> None:
-    """Persist a picker selection and reload the affected worker.
+    """Put a model the user picked in its role and reload the affected worker.
 
     ``ref is None`` means the user cancelled (Esc); leave the field alone.
     ``ref == ""`` for a nullable field means the user picked the explicit
@@ -70,8 +92,9 @@ def apply_model_pick(
     index. ``on_done`` runs after a successful write and reload, never after a
     cancel, a refused write, a failed reload or the catalog jump.
 
-    A pick that waits for an engine to download runs after the install only while no
-    newer pick was made for the role.
+    A pick that waits for an engine to download goes in the role after the install
+    unless a newer pick of the user is there. While a newer pick loads, it waits for
+    the end of that load.
 
     Pass ``reload_worker=False`` when the caller resets the worker another
     way (the chat screen cancels its stream and resets services on a chat
@@ -87,38 +110,53 @@ def apply_model_pick(
     defn = SETTINGS_MAP.get(key)
     if not ref and (defn is None or not defn.nullable):
         return
-    app = cast("LilbeeApp", host.app)
-    retry = partial(
-        apply_model_pick, host, key=key, ref=ref, on_done=on_done, reload_worker=reload_worker
-    )
-    number = app.model_picks.take(key, ref)
-    if offer_missing_engine(app, key, ref, partial(_run_if_newest, app, key, number, ref, retry)):
+    pick = cast("LilbeeApp", host.app).model_picks.add(key)
+    _put_in_role(_Assignment(host, key, ref, on_done, reload_worker, pick))
+
+
+def assign_downloaded_model(
+    host: MessagePump, *, key: str, ref: str, on_done: Callable[[], None]
+) -> None:
+    """Put a downloaded model in the role *key* while nothing sets that role.
+
+    This is lilbee's own assignment, so it never beats a pick of the user. The chat
+    worker is not reloaded here: the caller starts it.
+    """
+    _put_in_role(_Assignment(host, key, ref, on_done, reload_worker=False, pick=None))
+
+
+def _has_turn(assignment: _Assignment, resume: Callable[[], None]) -> bool:
+    """Whether *assignment* goes in its role now; a pick that lost to another model says so.
+
+    *resume* runs later when the pick has to wait for the load of a newer one.
+    """
+    key, ref = assignment.key, assignment.ref
+    if assignment.pick is None:
+        return empty_model_field(ModelTask(MODEL_FIELD_TO_TASK[key])) is not None
+    turn = assignment.app.model_picks.turn(assignment.pick, resume)
+    if turn is Turn.NEVER and getattr(cfg, key) != canonical_model_ref(ref):
+        skipped = msg.MODEL_PICKER_LATE_PICK_SKIPPED.format(model=ref)
+        assignment.app.notify(skipped, severity="warning")
+    return turn is Turn.NOW
+
+
+def _put_in_role(assignment: _Assignment) -> None:
+    """Get the engine and the rebuild answer the model needs, then write it."""
+    if not _has_turn(assignment, partial(_put_in_role, assignment)):
+        return
+    app, key, ref = assignment.app, assignment.key, assignment.ref
+    if offer_missing_engine(app, key, ref, partial(_put_in_role, assignment)):
         return
     if key == "embedding_model" and ref != cfg.embedding_model:
         try:
             ask = index_has_chunks() and embed_pick_needs_rebuild(ref)
         except STORE_ERRORS as exc:
-            host.app.notify(msg.MODEL_ASSIGN_REJECTED.format(error=exc), severity="error")
+            app.notify(msg.MODEL_ASSIGN_REJECTED.format(error=exc), severity="error")
             return
         if ask:
-            _ask_embed_swap(host.app, key, ref, on_done, reload_worker)
+            _ask_embed_swap(assignment)
             return
-    _swap(host.app, key, ref, on_done, reload_worker, asked=False)
-
-
-def _run_if_newest(
-    app: LilbeeApp, key: str, number: int, ref: str, then: Callable[[], object]
-) -> None:
-    """Run *then* only while the pick *number* is the newest of the role *key*.
-
-    The user can pick again for the role while the engine of *ref* installs. The newest
-    pick wins, and a toast names the model that is not used. A newer pick of the same
-    model needs no toast.
-    """
-    if app.model_picks.is_newest(key, number):
-        then()
-    elif app.model_picks.newest_ref(key) != ref:
-        app.notify(msg.MODEL_PICKER_LATE_PICK_SKIPPED.format(model=ref), severity="warning")
+    _swap(assignment, asked=False)
 
 
 def offer_missing_engine(app: LilbeeApp, key: str, ref: str, then: Callable[[], object]) -> bool:
@@ -131,20 +169,24 @@ def offer_missing_engine(app: LilbeeApp, key: str, ref: str, then: Callable[[], 
     return True
 
 
-def _ask_embed_swap(
-    app: App, key: str, ref: str, on_done: Callable[[], None], reload_worker: bool
-) -> None:
+def _ask_embed_swap(assignment: _Assignment) -> None:
     """Ask before an embedder swap that needs a rebuild; only Yes changes anything."""
     from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 
     def _answered(rebuild: bool | None) -> None:
         if rebuild:
-            _swap(app, key, ref, on_done, reload_worker, asked=True)
+            _swap_after_yes(assignment)
 
-    app.push_screen(
+    assignment.app.push_screen(
         ConfirmDialog(msg.CMD_REBUILD_CONFIRM_TITLE, msg.EMBED_SWAP_REBUILD_MESSAGE),
         _answered,
     )
+
+
+def _swap_after_yes(assignment: _Assignment) -> None:
+    """Swap unless the role changed, or a newer pick loads, since the question opened."""
+    if _has_turn(assignment, partial(_swap_after_yes, assignment)):
+        _swap(assignment, asked=True)
 
 
 def _open_catalog_for_key(host: MessagePump, key: str) -> None:
@@ -166,15 +208,7 @@ def _open_catalog_for_key(host: MessagePump, key: str) -> None:
     host.app.push_screen(CatalogScreen(focus_task=tab_id))
 
 
-def _swap(
-    app: App,
-    key: str,
-    ref: str,
-    on_done: Callable[[], None],
-    reload_worker: bool,
-    *,
-    asked: bool,
-) -> None:
+def _swap(assignment: _Assignment, *, asked: bool) -> None:
     """Write the ref, reload its worker, restore the old ref on failure, then settle the rebuild.
 
     A refused write ends here. A worker reload is a multi-second fleet restart,
@@ -182,26 +216,30 @@ def _swap(
     back on the main thread. The write's verdict decides the rebuild: Yes
     (*asked*) starts it, and a swap with no question offers it.
     """
+    app, key, ref = assignment.app, assignment.key, assignment.ref
     result = apply_active_model(app, key, ref)
     if result is None:
         return
-    lilbee_app = cast("LilbeeApp", app)
+    pick = assignment.pick
 
     def _settle() -> None:
-        on_done()
+        if pick is not None:
+            app.model_picks.holds(pick)
+        assignment.on_done()
         if not result.reindex_required:
             return
         if asked:
-            lilbee_app.start_rebuild()
+            app.start_rebuild()
         else:
-            lilbee_app.offer_rebuild(msg.SETTINGS_REINDEX_MESSAGE)
+            app.offer_rebuild(msg.SETTINGS_REINDEX_MESSAGE)
 
     role = MODEL_FIELD_TO_ROLE.get(key)
-    if not (reload_worker and role is not None):
+    if pick is None or role is None or not assignment.reload_worker:
         _settle()
         return
 
     target_role = role  # narrowed to non-None; bind for the worker closure
+    app.model_picks.loads(pick, result.receipt)
     app.notify(msg.MODEL_SWAP_APPLYING)
 
     def _runner() -> None:
@@ -211,7 +249,7 @@ def _swap(
             # the fleet has actually restarted, not before.
             get_services().reload_role(target_role, wait=True)
         except Exception as exc:  # any reload failure becomes a toast, never a crash
-            call_from_thread(app, _roll_back, lilbee_app, key, result.receipt, exc)
+            call_from_thread(app, _roll_back, app, key, pick, result.receipt, exc)
             return
         call_from_thread(app, _finish)
 
@@ -225,25 +263,30 @@ def _swap(
 def _roll_back(
     app: LilbeeApp,
     key: str,
+    pick: Pick,
     receipt: UpdateReceipt | None,
     error: Exception,
 ) -> None:
-    """Put the old model and its config entry back unless a later write changed them."""
-    if receipt is None:
-        # A write that reports no receipt changed nothing this rollback could put back.
-        app.notify(msg.MODEL_SWAP_FAILED.format(error=error), severity="error")
-        app.publish_settings([key])
-        return
-    try:
-        restore_settings(receipt)
-    except STORE_ERRORS:
-        log.warning("Could not restore %s after a failed reload", key, exc_info=True)
-    in_use = getattr(cfg, key)
-    if in_use == receipt.before.values[key]:
-        toast = msg.MODEL_SWAP_FAILED.format(error=error)
-    elif in_use == receipt.applied.values[key]:
-        toast = msg.MODEL_SWAP_STUCK.format(error=error, name=in_use)
-    else:
-        toast = msg.MODEL_SWAP_REPLACED.format(error=error, name=in_use)
-    app.notify(toast, severity="error")
+    """Put the role back unless a later write changed it, then let a pick that waits have it."""
+    undo = app.model_picks.fails(pick)
+    for write in undo:
+        try:
+            restore_settings(write)
+        except STORE_ERRORS:
+            log.warning("Could not restore %s after a failed reload", key, exc_info=True)
+    app.notify(_failure_text(key, undo, receipt, error), severity="error")
     app.publish_settings([key])
+    app.model_picks.resume_ready(key)
+
+
+def _failure_text(
+    key: str, undo: list[UpdateReceipt], receipt: UpdateReceipt | None, error: Exception
+) -> str:
+    """What to say about the failed load of the write of *receipt*, after *undo* ran."""
+    in_use = getattr(cfg, key)
+    # With no receipt the write changed nothing, so the role holds what it held.
+    if receipt is None or in_use == (undo or [receipt])[-1].before.values[key]:
+        return msg.MODEL_SWAP_FAILED.format(error=error)
+    if undo and in_use == receipt.applied.values[key]:
+        return msg.MODEL_SWAP_STUCK.format(error=error, name=in_use)
+    return msg.MODEL_SWAP_REPLACED.format(error=error, name=in_use)

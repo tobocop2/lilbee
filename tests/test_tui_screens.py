@@ -2812,7 +2812,7 @@ async def test_slash_model_typed_mid_answer_queues_the_switch():
         inp.value = "/model some/ref.gguf"
         with (
             patch.object(screen, "_reload_chat_model_worker") as mock_worker,
-            patch("lilbee.cli.tui.screens.chat.apply_active_model"),
+            patch_model_write(),
         ):
             await pilot.press("enter")
             await pilot.pause()

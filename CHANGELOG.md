@@ -18,6 +18,8 @@ A memory that you or an agent changes is no longer lost when lilbee cannot store
 
 When you press Enter on a model in the model picker, lilbee uses the model and does not ask which engine runs it. To change the engine, press `e` or `ctrl+l` on the model. The checkbox for that question is gone from the Engines tab, and an old `choose_engine_on_pick` line in `config.toml` gives a warning and is ignored. The picker rows now say `(default)` or `(your pick)` after the engine, and the engine picker says `default` where it said `auto`.
 
+When a model waits for its engine to download, a newer model that you picked for the same role stays, also after `/model` or the command palette. A second pick that you decline or that fails leaves the first one to apply.
+
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
 When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` in the folder's `.lilbee`, neither at once nor when the file changes later. The session keeps its values, the other settings of that file apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.

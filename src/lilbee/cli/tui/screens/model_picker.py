@@ -97,18 +97,21 @@ def _engine_of(ref: str) -> tuple[str | None, EngineTag | None]:
 
 
 def _engine_tag(ref: str, name: str) -> EngineTag | None:
-    """DEFAULT when *ref* runs the engine it gets with no saved one, PICK for another engine.
+    """The word for the engine *name* that runs *ref*.
 
-    A preferred engine is a setting of the user, so a row under one gets no word
-    unless the model has a saved engine of its own.
+    DEFAULT is the engine *ref* gets with no saved one. PICK is the engine the user
+    saved for it, when that one runs. A preferred engine is a setting of the user, so
+    a row under one gets no word unless the model has a saved engine of its own.
     """
-    if engine_service.saved_engine(ref) is None:
+    saved = engine_service.saved_engine(ref)
+    if saved is None:
         return EngineTag.DEFAULT if cfg.preferred_engine is EngineSetting.AUTO else None
+    picked = EngineTag.PICK if str(saved) == name else None
     try:
         default = engine_for_ref(ref, cfg.model_copy(update={"engine_choices": None})).name
     except NoEngineError:
-        return EngineTag.PICK
-    return EngineTag.DEFAULT if str(default) == name else EngineTag.PICK
+        return picked
+    return EngineTag.DEFAULT if str(default) == name else picked
 
 
 def _display_labels(options: list[ModelOption]) -> dict[str, str]:
@@ -271,13 +274,7 @@ class ModelPickerModal(Dialog[str | None]):
     @on(ModelList.Selected)
     def _on_model_list_selected(self, event: ModelList.Selected) -> None:
         event.stop()
-        self._pick_now(event.row.ref)
-
-    def _pick_now(self, ref: str) -> None:
-        """Return the model *ref*; a pick that still waits on its engine loses to it."""
-        if ref != BROWSE_CATALOG_REF:
-            self.app.model_picks.take(config_key_for_scope(self._scope), ref)
-        self.dismiss(ref)
+        self.dismiss(event.row.ref)
 
     def _open_engine_picker(self, ref: str) -> None:
         """Open the engine picker for *ref* when two engines can be chosen; see the opener.
