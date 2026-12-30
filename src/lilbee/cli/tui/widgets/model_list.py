@@ -73,6 +73,14 @@ class ModelListSection(NamedTuple):
     note: str = ""
 
 
+class _RowOption(Option):
+    """The option of one catalog row."""
+
+    def __init__(self, row: CatalogRow, option_id: str) -> None:
+        super().__init__(_render_row(row), id=option_id)
+        self.row = row
+
+
 class ModelList(ClampedOptionList):
     """OptionList specialized for catalog rows, posting Selected on activate."""
 
@@ -167,7 +175,7 @@ class ModelList(ClampedOptionList):
             for row in section.rows:
                 option_id = f"row-{idx}"
                 self._row_by_option_id[option_id] = row
-                options.append(Option(_render_row(row), id=option_id))
+                options.append(_RowOption(row, option_id))
                 idx += 1
         return options
 
@@ -250,13 +258,12 @@ class ModelList(ClampedOptionList):
 
     @on(OptionList.OptionSelected)
     def _on_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option.id is None:
-            return
-        row = self._row_by_option_id.get(event.option.id)
-        if row is None:
+        # Textual types the option as Option. Its row is the one the user picked: a rebuild
+        # before this message lands gives the id to another row.
+        if not isinstance(event.option, _RowOption):
             return
         event.stop()
-        self.post_message(self.Selected(row))
+        self.post_message(self.Selected(event.option.row))
 
 
 def _overlay(strip: Strip, x: int, text: str, style: Style) -> Strip:

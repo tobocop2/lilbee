@@ -337,6 +337,36 @@ async def test_list_rebuild_follows_the_highlighted_row(rebuilt: list[str], expe
         assert row.name == expected
 
 
+class _PickHost(_ListHost):
+    def __init__(self) -> None:
+        super().__init__()
+        self.picked: list[str] = []
+
+    def on_model_list_selected(self, event: ModelList.Selected) -> None:
+        self.picked.append(event.row.name)
+
+
+async def test_a_rebuild_right_after_enter_leaves_the_picked_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list is rebuilt after the key and before its message lands."""
+    select = ModelList.action_select
+
+    def select_then_rebuild(shown: ModelList) -> None:
+        select(shown)
+        shown.set_rows(_installed_section(["new", "a", "b"]))
+
+    monkeypatch.setattr(ModelList, "action_select", select_then_rebuild)
+    app = _PickHost()
+    async with app.run_test() as pilot:
+        ml = app.query_one(ModelList)
+        ml.set_rows(_installed_section(["a", "b"]))
+        ml.focus()
+        await pilot.press("end", "enter")
+        assert await wait_until(pilot, lambda: bool(app.picked))
+        assert app.picked == ["b"]
+
+
 @pytest.mark.parametrize("view", [(), ("v",)], ids=["grid", "list"])
 @pytest.mark.parametrize("key", ["3", "4", "6"])
 async def test_discover_picked_at_once_after_a_tab_key_stays_unfocused(
