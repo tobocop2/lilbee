@@ -1223,17 +1223,18 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         """Judge the rows in front, unless a run already goes on.
 
         The first run of a tab takes its first row, the rows on the screen, and each section up
-        to its first row that runs, inside the header limit of this catalog. Later, the
-        highlighted row is judged whatever the limit.
+        to its first row that runs, inside the header limit of this catalog. Later, or once the
+        limit is reached, the highlighted row is judged whatever the limit.
         """
         if self._fit.running or not self.is_attached or self.app.screen is not self:
             return
         tab, board = self._active_tab_id(), self._fit
-        chosen = self._highlighted_rows() if tab in board.finished else []
+        spent = board.budget.remaining <= 0
+        chosen = self._highlighted_rows() if spent or tab in board.finished else []
         chosen = [r for r in chosen if r.fit is None and key_of(r) not in board.chosen]
         shown: list[LocalCatalogRow] = []
         sections: list[list[LocalCatalogRow]] = []
-        if board.budget.remaining > 0:
+        if not spent:
             shown = [r for r in self._rows_in_front() if key_of(r) not in board.shown]
             sections = self._judged_sections(tab)
             sections = [s for s in sections if board.needs_lead(s, self._installed_ref_of)]

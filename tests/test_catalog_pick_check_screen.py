@@ -417,6 +417,28 @@ async def test_a_tab_opened_past_the_header_limit_comes_to_rest_unjudged(
         assert "org/f" not in judge.asked
 
 
+async def test_the_cursor_row_is_judged_when_the_header_limit_ends_on_its_tab(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    """The cursor was there before the limit ended, so no move of it asks again."""
+    families += [_family("e", 1, ModelTask.EMBEDDING)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._fit.running = True
+        await _open(pilot, screen, "embed")
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 0)
+        judge.unlimited.clear()
+
+        screen._fit.budget.remaining = 0
+        screen._fit.running = False
+        screen._start_fit_check()
+
+        assert await wait_until(pilot, lambda: _fits(screen) == {"e": FitLevel.FITS})
+        assert judge.unlimited == ["org/e"]
+
+
 async def test_the_drawer_takes_a_late_answer(judge: _Judge, families: list[ModelFamily]) -> None:
     judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
     async with _catalog() as (pilot, screen):
