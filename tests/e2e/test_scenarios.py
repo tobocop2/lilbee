@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +129,7 @@ def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
         (_raw(steps=[{"kind": "cli"}]), "a cli step needs argv"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "tab": 1}]), "unknown key 'tab'"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "expect": {"x": 1}}]), "unknown key 'x'"),
-        (_raw(steps=[{"kind": "tui"}]), "a tui step needs keys or wait_for"),
+        (_raw(steps=[{"kind": "tui"}]), "a tui step needs keys, wait_for or first_card"),
         (
             _raw(steps=[{"kind": "tui", "wait_for": "x", "keys": ["a"], "size": [1]}]),
             "size must be",
@@ -335,6 +336,14 @@ def test_a_tui_step_takes_a_name() -> None:
 def test_a_selection_that_matches_no_scenario_is_an_error() -> None:
     with pytest.raises(ScenarioError, match="matches no scenario"):
         _selected(load_scenarios(), "no-such-scenario:*")
+
+
+def test_the_new_user_run_installs_a_first_card_only_once_it_fits() -> None:
+    (new_user,) = _selected(load_scenarios(), "new-user:*")
+    steps = {step.name: (before, step) for before, step in pairwise(new_user.steps)}
+    for name in ("install-first-chat-pick", "install-first-embedding-pick"):
+        before, step = steps[name]
+        assert (before.first_card, before.keys, step.keys) == ("fits", (), ("Enter",))
 
 
 def test_a_selection_names_its_scenarios() -> None:

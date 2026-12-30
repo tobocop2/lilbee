@@ -1,7 +1,6 @@
 # A new user's first run, with real engines and the models that the app recommends first.
 # The picks are live: the run takes the first card of the Chat tab and of the Embed tab, once the
 # card says that the model fits. Until then the check of a card that does not load goes on.
-# A line that starts with the chip is the first card of a row.
 # Every navigation key of this run is in this file.
 
 [[scenario]]
@@ -27,7 +26,7 @@ screen_contains = ["Pick a model to start chatting."]
 [[scenario.steps]]
 kind = "tui"
 name = "first-chat-pick-fits"
-wait_for = "\n  │ fits"
+first_card = "fits"
 timeout = 300
 [scenario.steps.expect]
 screen_contains = ["Enter to install"]
@@ -68,7 +67,7 @@ screen_contains = ["Enter to install"]
 [[scenario.steps]]
 kind = "tui"
 name = "first-embedding-pick-fits"
-wait_for = "\n  │ fits"
+first_card = "fits"
 timeout = 300
 [scenario.steps.expect]
 screen_contains = ["Enter to install"]

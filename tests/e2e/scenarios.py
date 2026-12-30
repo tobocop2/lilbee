@@ -56,6 +56,7 @@ TUI_STEP_KEYS = frozenset(
         "argv",
         "keys",
         "wait_for",
+        "first_card",
         "wait_gone",
         "until_gone",
         "no_effect",
@@ -192,6 +193,8 @@ class Step:
     name: str = ""
     keys: tuple[str, ...] = ()
     wait_for: str = ""
+    # The chip that the first model card must show while the cursor is on that card.
+    first_card: str = ""
     # Send the keys only once `wait_for` is off the screen: an earlier notice holds the same text.
     wait_gone: bool = False
     # A text of the screen before the keys that the keys take away.
@@ -378,8 +381,9 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         except StepFailure as exc:
             raise ScenarioError(f"{where}.keys: {exc}") from exc
     wait_for = str(raw.get("wait_for", ""))
-    if not keys and not wait_for:
-        raise ScenarioError(f"{where}: a tui step needs keys or wait_for")
+    first_card = str(raw.get("first_card", ""))
+    if not (keys or wait_for or first_card):
+        raise ScenarioError(f"{where}: a tui step needs keys, wait_for or first_card")
     wait_gone = bool(raw.get("wait_gone", False))
     if wait_gone and not (keys and wait_for):
         raise ScenarioError(f"{where}: wait_gone needs keys and wait_for")
@@ -405,6 +409,7 @@ def _tui_step(raw: dict[str, Any], where: str) -> Step:
         argv=_strings(raw.get("argv", []), f"{where}.argv"),
         keys=keys,
         wait_for=wait_for,
+        first_card=first_card,
         wait_gone=wait_gone,
         until_gone=until_gone,
         no_effect=no_effect,

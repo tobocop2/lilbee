@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
+from itertools import dropwhile, islice
 from pathlib import Path
 from typing import IO, Any
 
@@ -567,6 +568,25 @@ def loading_problem(step: Step, screen: str) -> str:
     return ""
 
 
+def first_card_lines(screen: str) -> list[str]:
+    """The lines inside the first model card on the screen, top to bottom."""
+    lines: list[str] = []
+    rows = dropwhile(lambda row: not row.lstrip().startswith("╭"), screen.splitlines())
+    for row in islice(rows, 1, None):
+        if not row.lstrip().startswith("│"):
+            break
+        lines.append(row.split("│")[1].strip())
+    return lines
+
+
+def first_card_problem(chip: str, screen: str) -> str:
+    """What keeps the first card from showing *chip* under the cursor; empty once it does."""
+    lines = first_card_lines(screen)
+    if chip in lines and msg.CATALOG_INFO_HINT in lines:
+        return ""
+    return f"the first card does not show {chip!r} under the cursor"
+
+
 def evidence_problem(step: Step, before: str, screen: str) -> str:
     """What keeps a screen from showing the effect of a step's keys; empty once it does.
 
@@ -585,6 +605,8 @@ def evidence_problem(step: Step, before: str, screen: str) -> str:
     old = before.count(step.wait_for) if step.keys and not step.until_gone else 0
     if step.wait_for and screen.count(step.wait_for) <= old:
         return f"{step.wait_for!r} is not on the screen"
+    if step.first_card and (unfit := first_card_problem(step.first_card, screen)):
+        return unfit
     unmet = screen_problems(step, screen) if len(step.keys) > 1 else []
     return next(iter(unmet), "")
 
