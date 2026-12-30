@@ -151,8 +151,10 @@ async def test_a_next_page_asked_for_during_the_first_fetch_waits_for_the_first_
 
     def page(*, offset: int, limit: int, **_: object) -> CatalogResult:
         offsets.append(offset)
-        row = _row(f"org/from-{offset}", frozenset({ModelFormat.GGUF}))
-        return CatalogResult(total=None, limit=limit, offset=offset, models=[row], has_more=True)
+        # A full page: a cursor near the end of a short one asks for the next page by itself.
+        gguf = frozenset({ModelFormat.GGUF})
+        rows = [_row(f"org/repo-{n}", gguf) for n in range(offset, offset + size)]
+        return CatalogResult(total=None, limit=limit, offset=offset, models=rows, has_more=True)
 
     monkeypatch.setattr(catalog_screen, "listed_models", held_listed_models)
     monkeypatch.setattr(catalog_screen, "get_catalog", page)
@@ -168,9 +170,9 @@ async def test_a_next_page_asked_for_during_the_first_fetch_waits_for_the_first_
         assert await wait_until(pilot, lambda: bool(screen._hf_models), timeout=10)
         assert offsets == [0]
         await pilot.press("n")
-        assert await wait_until(pilot, lambda: len(screen._hf_models) > 1, timeout=10)
+        assert await wait_until(pilot, lambda: len(screen._hf_models) > size, timeout=10)
         assert offsets == [0, size]
-        assert [m.hf_repo for m in screen._hf_models] == ["org/from-0", f"org/from-{size}"]
+        assert [m.hf_repo for m in screen._hf_models] == [f"org/repo-{n}" for n in range(2 * size)]
 
 
 def _record_downloads(pilot_app: LilbeeAppHost) -> list[CatalogModel]:
