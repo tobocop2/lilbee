@@ -602,8 +602,8 @@ async def test_maybe_prefetch_on_grid_nav_no_op_when_focused_not_modelgrid() -> 
         from textual.widgets import Static
 
         non_grid = Static("not a model grid")
-        screen._focused_grid = lambda: non_grid
-        screen._maybe_prefetch_on_grid_nav()
+        with patch.object(screen, "_focused_grid", return_value=non_grid):
+            screen._maybe_prefetch_on_grid_nav()
         assert screen._loading_more is False
 
 
