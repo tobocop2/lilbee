@@ -30,6 +30,8 @@ _NO_SUCH_HOST = (
     'failed to parse GGUF file: open http file: stat: do head request: do request: Head "x": '
     "lookup nonexistent.invalid: no such host"
 )
+_REFUSED_READ = "failed to parse GGUF file: read magic: 404 Not Found"
+_RATE_LIMITED_READ = "failed to parse GGUF file: read tensor info 7: 429 Too Many Requests"
 
 
 @pytest.fixture(autouse=True)
@@ -94,8 +96,13 @@ class TestVerdicts:
 
     @pytest.mark.parametrize(
         ("output", "case"),
-        [(_MISSING_FILE, "404"), (_NO_SUCH_HOST, "dns")],
-        ids=["missing_file", "no_such_host"],
+        [
+            (_MISSING_FILE, "404"),
+            (_NO_SUCH_HOST, "dns"),
+            (_REFUSED_READ, "404 in a read"),
+            (_RATE_LIMITED_READ, "429 in a read"),
+        ],
+        ids=["missing_file", "no_such_host", "refused_read", "rate_limited_read"],
     )
     def test_an_io_failure_is_not_a_verdict(
         self, monkeypatch: pytest.MonkeyPatch, output: str, case: str
