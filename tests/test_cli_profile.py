@@ -695,4 +695,5 @@ def test_the_terminal_names_the_profile_file_that_is_unread(project, monkeypatch
     [listed] = [p for p in entries if p["name"] == "court-filings"]
     shown = _json(project, "show", "court-filings")
     active = _json(project, "show")
-    assert all(str(path) in reply["error"] for reply in (listed, shown, active))
+    # An OSError shows its file name as a repr, which doubles a Windows backslash.
+    assert all(repr(str(path)) in reply["error"] for reply in (listed, shown, active))
