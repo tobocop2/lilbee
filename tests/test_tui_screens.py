@@ -32,6 +32,7 @@ from lilbee.cli.tui import _silence_stderr_log_handlers
 from lilbee.cli.tui import app as tui_app
 from lilbee.cli.tui.pick_order import PickOrder
 from lilbee.cli.tui.screens.catalog import (
+    _WORKER_FETCH_FAMILIES,
     _WORKER_FETCH_HF,
     _WORKER_FETCH_MORE_HF,
     _WORKER_FETCH_REMOTE,
@@ -14362,6 +14363,9 @@ async def test_catalog_search_submit_never_installs_in_list_view():
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             screen._activation_settled = True
             screen._grid_view = False
+            for worker in [w for w in screen.workers if w.name == _WORKER_FETCH_FAMILIES]:
+                await worker.wait()
+            await _pilot.pause()
             screen._refresh_list()
             await _pilot.pause()
             assert screen._list_widget.option_count, "need rows to prove nothing installs"
