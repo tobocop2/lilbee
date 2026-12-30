@@ -128,9 +128,7 @@ def test_only_the_named_picks_are_checked_and_a_stop_ends_the_run(monkeypatch) -
     asked = _answers(monkeypatch)
     wanted = [_NAMES[3], "z/not-a-pick", _NAMES[0], _NAMES[1]]
 
-    pick_check.check_picks(
-        wanted, MagicMock(), lambda m, v: None, stopped=lambda: len(asked) == 2
-    )
+    pick_check.check_picks(wanted, MagicMock(), lambda m, v: None, stopped=lambda: len(asked) == 2)
 
     assert asked == [_NAMES[3], _NAMES[0]]
     assert picks_mod.load_answer(_NAMES[3]) is LoadAnswer.ACCEPTED

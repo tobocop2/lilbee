@@ -46,9 +46,9 @@ from lilbee.catalog.download import (
     preflight,
 )
 from lilbee.catalog.formatting import search_key
+from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.hf_client import hf_token
 from lilbee.catalog.models import CatalogResult, dedupe_models, estimate_min_ram_gb
-from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.picks import load_answer, unchecked_picks
 from lilbee.catalog.refs import (
     canonical_ref,
@@ -60,6 +60,7 @@ from lilbee.catalog.refs import (
 )
 from lilbee.catalog.runnable import TASK_ROLE, hidden_summary
 from lilbee.catalog.types import (
+    LoadAnswer,
     ModelCompat,
     ModelFormat,
     ModelSource,
@@ -348,6 +349,16 @@ class _CatalogPane(TabPane):
         event.prevent_default()
 
 
+class _PickChecks:
+    """What one catalog has asked the engine, and the header bytes it may still read."""
+
+    def __init__(self) -> None:
+        self.running = False
+        self.shown: set[str] = set()
+        self.highlighted: set[str] = set()
+        self.budget = ByteBudget(AUTOMATIC_HEADER_BYTES)
+
+
 class CatalogScreen(CallWhileOpen, Screen[None]):
     """Model catalog with grid (default) and list views."""
 
@@ -478,9 +489,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # here would block screen construction on the network.
         self._families: list[ModelFamily] = []
         self._families_in_flight = True
-        self._picks_shown: set[str] = set()
-        self._picks_highlighted: set[str] = set()
-        self._header_budget = ByteBudget(AUTOMATIC_HEADER_BYTES)
+        self._picks = _PickChecks()
         self._hf_models: list[CatalogModel] = []
         # One read of the engines, taken by the worker that fetches a page of rows.
         self._engine_reads: engine_service.EngineReads | None = None
@@ -1197,8 +1206,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             log.debug("get_families failed in worker", exc_info=True)
             return []
 
-    _checking_picks: bool = False
-
     def _start_pick_check(self) -> None:
         """Ask the engine about the picks in front, unless a check already runs.
 
@@ -1206,19 +1213,19 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         inside the header limit of this catalog. Later, the highlighted pick is read
         whatever the limit.
         """
-        if self._checking_picks or not self.is_attached or self.app.screen is not self:
+        if self._picks.running or not self.is_attached or self.app.screen is not self:
             return
         waiting = {m.hf_repo for m in unchecked_picks()}
-        chosen = [r for r in self._highlighted_refs() if r in waiting - self._picks_highlighted]
-        shown = [r for r in self._refs_on_screen() if r in waiting - self._picks_shown]
-        if not self._picks_shown:
+        chosen = [r for r in self._highlighted_refs() if r in waiting - self._picks.highlighted]
+        shown = [r for r in self._refs_on_screen() if r in waiting - self._picks.shown]
+        if not self._picks.shown:
             chosen = []
         shown = [r for r in shown if r not in chosen]
-        if self._header_budget.remaining <= 0:
+        if self._picks.budget.remaining <= 0:
             shown = []
         if not chosen and not shown:
             return
-        self._checking_picks = True
+        self._picks.running = True
         self._check_picks(chosen, shown)
 
     def _active_grids(self) -> list[ModelGrid]:
@@ -1263,13 +1270,13 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         engine_of = get_services().model_manager.require_engine
         try:
             check_picks(chosen, engine_of, _answer, stopped=_left)
-            budget = self._header_budget
+            budget = self._picks.budget
             check_picks(shown, engine_of, _answer, budget=budget, stopped=_left)
             if not _left():
-                self._picks_highlighted.update(chosen)
-                self._picks_shown.update(shown)
+                self._picks.highlighted.update(chosen)
+                self._picks.shown.update(shown)
         finally:
-            self._checking_picks = False
+            self._picks.running = False
         if answered:
             call_from_thread(app, self._restamp_picks)
 

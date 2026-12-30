@@ -100,9 +100,7 @@ async def test_the_grid_names_only_the_rows_that_show() -> None:
 async def test_a_grid_that_is_not_on_a_screen_names_no_rows(monkeypatch) -> None:
     async with _GridApp().run_test(size=(60, 20)) as pilot:
         grid = pilot.app.query_one(ModelGrid)
-        monkeypatch.setattr(
-            pilot.app.screen, "find_widget", MagicMock(side_effect=NoWidget)
-        )
+        monkeypatch.setattr(pilot.app.screen, "find_widget", MagicMock(side_effect=NoWidget))
 
         assert grid.rows_on_screen() == []
 
@@ -124,9 +122,7 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
             on_answer(MagicMock(hf_repo=repo, display_name=repo), LoadVerdict(verdict))
 
     monkeypatch.setattr(screen_mod, "check_picks", check)
-    monkeypatch.setattr(
-        screen_mod, "unchecked_picks", lambda: [MagicMock(hf_repo=r) for r in refs]
-    )
+    monkeypatch.setattr(screen_mod, "unchecked_picks", lambda: [MagicMock(hf_repo=r) for r in refs])
     async with _App().run_test(size=(120, 40)) as pilot:
         screen = screen_mod.CatalogScreen()
         notices: list[str] = []
@@ -151,8 +147,8 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
         await screen.workers.wait_for_complete()
         assert len(runs) == 4
 
-        screen._header_budget.remaining = 0
-        screen._picks_shown.discard("a/first")
+        screen._picks.budget.remaining = 0
+        screen._picks.shown.discard("a/first")
         screen._start_pick_check()
         await screen.workers.wait_for_complete()
         assert len(runs) == 4
