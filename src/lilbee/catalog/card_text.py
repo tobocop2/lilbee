@@ -21,6 +21,8 @@ from mdformat.renderer import MDRenderer
 from mdformat_gfm import _mdformat_plugin as _gfm_plugin
 from mdformat_gfm import _tables_plugin
 
+from lilbee.core.markdown_links import LINK_START, bound_link_search
+
 # Format controls that emoji sequences and several scripts need between two letters.
 _JOINERS = "\u200c\u200d"
 # Characters with no mark on screen that their Unicode category does not single out.
@@ -42,8 +44,6 @@ _LIST_OPENS = {
 }
 # For each of these the parser can look through the rest of the block.
 _BLOCK_START = re.compile(r"<[!?]|\[")
-# For each of these, which can start a link, it can look through the rest of the line.
-_LINK_START = re.compile(r"@|://|\.[A-Za-z]{2}")
 # Starts times the length they look through, added over a card. Past it a block is not parsed.
 _WORK_LIMIT = 20_000_000
 # Marks a block that was not parsed, and counts the work of a parse.
@@ -95,7 +95,7 @@ def clean_card(text: str) -> str:
 
 def drawing_parser() -> MarkdownIt:
     """The parser that draws a description, and that the check of its text uses."""
-    parser = MarkdownIt("gfm-like")
+    parser = bound_link_search(MarkdownIt("gfm-like"))
     parser.core.ruler.push("lilbee_code_language", _name_code_language)
     return parser
 
@@ -287,7 +287,7 @@ def _parser() -> MarkdownIt:
 
 def _parse_work(block: str) -> int:
     """An estimate of the characters the parser reads again to parse *block*."""
-    links = sum(len(_LINK_START.findall(line)) * len(line) for line in block.split("\n"))
+    links = sum(len(LINK_START.findall(line)) * len(line) for line in block.split("\n"))
     return len(_BLOCK_START.findall(block)) * len(block) + links
 
 

@@ -33,6 +33,7 @@ from lilbee.cli.tui.task_queue import TaskType
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.task_bar import TaskBar
 from lilbee.core.config import cfg
+from lilbee.core.markdown_links import screen_parser
 from lilbee.core.text import strip_control_characters
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhaseEvent
 from lilbee.wiki.progress import wiki_progress_line
@@ -216,7 +217,7 @@ class WikiScreen(Screen[None]):
                 Static("", id="wiki-breadcrumb"),
                 Static("", id="wiki-page-header"),
                 VerticalScroll(
-                    Markdown("", id="wiki-content"),
+                    Markdown("", id="wiki-content", parser_factory=screen_parser),
                     id="wiki-content-scroll",
                 ),
                 id="wiki-main",

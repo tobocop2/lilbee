@@ -17,6 +17,7 @@ from typing_extensions import override
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.widgets.thinking_header import ThinkingHeader
 from lilbee.core.config import cfg
+from lilbee.core.markdown_links import bound_link_search
 
 if TYPE_CHECKING:
     from lilbee.retrieval.query.formatting import SourceRef
@@ -43,8 +44,8 @@ class _AnswerMarkdownIt(MarkdownIt):
 
 
 def _answer_markdown_parser() -> MarkdownIt:
-    """Textual's default gfm-like parser with ``file:`` links admitted."""
-    return _AnswerMarkdownIt("gfm-like")
+    """Textual's default gfm-like parser with ``file:`` links admitted and a bounded link search."""
+    return bound_link_search(_AnswerMarkdownIt("gfm-like"))
 
 
 def _shown_text(
