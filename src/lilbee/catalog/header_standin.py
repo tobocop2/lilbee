@@ -128,7 +128,8 @@ def _new_file(folder: Path, suffix: str) -> Path | None:
     try:
         folder.mkdir(parents=True, exist_ok=True)
         handle, name = tempfile.mkstemp(suffix=suffix, dir=folder)
-    except OSError:
+    except OSError as exc:
+        log.debug("No stand-in: %s takes no file: %s", folder, exc)
         return None
     os.close(handle)
     return Path(name)
@@ -140,7 +141,8 @@ def _fill(path: Path, header: bytes, size: int) -> bool:
         if not _extends_sparsely(path, b"", _SPARSE_PROBE_BYTES):
             return False
         return _extends_sparsely(path, header, size)
-    except OSError:
+    except OSError as exc:
+        log.debug("No stand-in: %s cannot be filled: %s", path, exc)
         return False
 
 
@@ -149,12 +151,19 @@ def _extends_sparsely(path: Path, head: bytes, size: int) -> bool:
     with path.open("wb") as handle:
         _mark_sparse(handle.fileno())
         handle.write(head)
-        handle.truncate(size)
-    return _allocated_bytes(path) <= len(head) + _ALLOCATION_SLACK_BYTES
+        if size > len(head):
+            # truncate() writes every zero on Windows, and a written zero takes disk.
+            handle.seek(size - 1)
+            handle.write(b"\0")
+    allocated = _allocated_bytes(path)
+    if allocated <= len(head) + _ALLOCATION_SLACK_BYTES:
+        return True
+    log.debug("No stand-in: %d bytes of %s take %d bytes on disk", size, path, allocated)
+    return False
 
 
 def _mark_sparse(descriptor: int) -> None:
-    """Set the NTFS sparse attribute; other file systems extend sparsely without it."""
+    """Set the NTFS sparse attribute; other systems need none. Raises OSError on a refusal."""
     if sys.platform != "win32":
         return
     import ctypes
@@ -162,7 +171,8 @@ def _mark_sparse(descriptor: int) -> None:
 
     fsctl_set_sparse = 0x900C4
     returned = ctypes.c_ulong(0)
-    ctypes.windll.kernel32.DeviceIoControl(
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    done = kernel32.DeviceIoControl(
         ctypes.c_void_p(msvcrt.get_osfhandle(descriptor)),
         fsctl_set_sparse,
         None,
@@ -172,6 +182,8 @@ def _mark_sparse(descriptor: int) -> None:
         ctypes.byref(returned),
         None,
     )
+    if not done:
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _allocated_bytes(path: Path) -> int:

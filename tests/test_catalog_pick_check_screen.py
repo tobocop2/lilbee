@@ -539,14 +539,15 @@ async def test_the_grid_names_only_the_rows_that_show() -> None:
         grid = pilot.app.query_one(ModelGrid)
         at_top = [row.name for row in grid.rows_on_screen()]
         pilot.app.query_one(VerticalScroll).scroll_end(animate=False)
-        await pilot.pause()
+        assert await wait_until(
+            pilot, lambda: "a/model-39" in [row.name for row in grid.rows_on_screen()]
+        )
         at_end = [row.name for row in grid.rows_on_screen()]
         grid.display = False
-        await pilot.pause()
 
         assert at_top[0] == "a/model-0" and "a/model-39" not in at_top
         assert at_end[-1] == "a/model-39" and "a/model-0" not in at_end
-        assert grid.rows_on_screen() == []
+        assert await wait_until(pilot, lambda: grid.rows_on_screen() == [])
 
 
 async def test_a_grid_that_is_not_on_a_screen_names_no_rows(

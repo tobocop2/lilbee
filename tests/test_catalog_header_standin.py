@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import io
+import logging
 import struct
 import sys
 import types
@@ -18,6 +20,12 @@ from lilbee.catalog.header_standin import fetch_header, sparse_standin
 
 _SIZE = 3 * 1024**3
 _URL = "https://example.test/model.gguf"
+
+
+@pytest.fixture(autouse=True)
+def _log_each_step(caplog: pytest.LogCaptureFixture) -> None:
+    """A failed test shows the step that gave no stand-in."""
+    caplog.set_level(logging.DEBUG, logger=header_standin.__name__)
 
 
 def _text(value: bytes) -> bytes:
@@ -156,7 +164,7 @@ def test_two_standins_of_one_model_are_two_files(tmp_path: Path) -> None:
 
 
 def test_no_large_file_where_the_file_system_is_not_sparse(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     sizes: list[int] = []
 
@@ -168,6 +176,7 @@ def test_no_large_file_where_the_file_system_is_not_sparse(
     with sparse_standin(_gguf(), _SIZE, tmp_path) as path:
         assert path is None
     assert max(sizes) <= header_standin._SPARSE_PROBE_BYTES
+    assert f"take {max(sizes)} bytes on disk" in caplog.text
     assert not list(tmp_path.iterdir())
 
 
@@ -181,11 +190,39 @@ def test_a_standin_that_grew_is_removed(tmp_path: Path, monkeypatch: pytest.Monk
     assert not list(tmp_path.iterdir())
 
 
-def test_an_unwritable_folder_gives_no_standin(tmp_path: Path) -> None:
+def test_an_unwritable_folder_gives_no_standin(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     blocker = tmp_path / "file"
     blocker.write_text("x", encoding="utf-8")
     with sparse_standin(_gguf(), _SIZE, blocker / "cache") as path:
         assert path is None
+    assert "takes no file" in caplog.text
+
+
+def test_a_header_as_long_as_its_file_stays_whole(tmp_path: Path) -> None:
+    header = _gguf()
+    with sparse_standin(header, len(header), tmp_path) as path:
+        assert path is not None
+        assert path.read_bytes() == header
+
+
+def test_no_zeros_are_written_to_reach_the_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows extends a file in truncate() by writing zeros, which take disk."""
+
+    class _NoTruncate(io.BufferedWriter):
+        def truncate(self, size: int | None = None) -> int:
+            raise AssertionError("truncate() writes zeros on Windows")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            Path, "open", lambda path, mode: _NoTruncate(io.FileIO(path, mode.strip("b")))
+        )
+        with sparse_standin(_gguf(), _SIZE, tmp_path) as path:
+            assert path is not None
+            assert path.stat().st_size == _SIZE
 
 
 def test_fetch_stops_reading_once_the_header_is_whole(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -217,14 +254,16 @@ def test_a_write_error_gives_no_standin(tmp_path: Path, monkeypatch: pytest.Monk
     assert not list(tmp_path.iterdir())
 
 
-def _fake_windows(monkeypatch: pytest.MonkeyPatch, allocated: tuple[int, int]) -> list[int]:
+def _fake_windows(
+    monkeypatch: pytest.MonkeyPatch, allocated: tuple[int, int], done: int = 1
+) -> list[int]:
     """Put a fake Windows API in place and record each control code sent."""
     codes: list[int] = []
 
     class _Kernel:
         def DeviceIoControl(self, handle: object, code: int, *rest: object) -> int:
             codes.append(code)
-            return 1
+            return done
 
         def GetCompressedFileSizeW(self, path: str, high: object) -> int:
             high._obj.value = allocated[0]
@@ -234,6 +273,9 @@ def _fake_windows(monkeypatch: pytest.MonkeyPatch, allocated: tuple[int, int]) -
     monkeypatch.setattr(header_standin.sys, "platform", "win32")
     monkeypatch.setitem(sys.modules, "msvcrt", fake_msvcrt)
     monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=_Kernel()), raising=False)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: _Kernel(), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(ctypes, "WinError", lambda code: OSError(code, "refused"), raising=False)
     return codes
 
 
@@ -242,6 +284,16 @@ def test_windows_sets_the_sparse_attribute(tmp_path: Path, monkeypatch: pytest.M
     with sparse_standin(_gguf(), _SIZE, tmp_path) as path:
         assert path is not None
     assert codes == [0x900C4, 0x900C4]
+
+
+def test_windows_makes_no_standin_when_the_sparse_attribute_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    codes = _fake_windows(monkeypatch, (0, 4096), done=0)
+    with sparse_standin(_gguf(), _SIZE, tmp_path) as path:
+        assert path is None
+    assert codes == [0x900C4]
+    assert "refused" in caplog.text
 
 
 def test_windows_reads_the_allocated_size_from_two_words(
