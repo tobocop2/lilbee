@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from lilbee.core.config.context import active_config, config_scope
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engines.base import EngineAdapter
-from lilbee.providers.fleet.planning import ResolvedPlacement, resolve_placement_plan
+from lilbee.providers.fleet.planning import (
+    ResolvedPlacement,
+    resolve_placement_plan,
+    role_unplaceable_reason,
+)
 from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
 
 log = logging.getLogger(__name__)
@@ -38,19 +42,27 @@ def judge_file(
     try:
         with config_scope(candidate):
             plan = resolve_placement_plan(None, engines=engines)
+            return _read_plan(plan, role, model, engines)
     except (ProviderError, OSError, ValueError) as exc:
         log.debug("No judgement for %s: %s", model, exc)
         return None
-    return _read_plan(plan, role)
 
 
-def _read_plan(plan: ResolvedPlacement, role: WorkerRole) -> Judgement | None:
-    """The answer for *role* in *plan*."""
-    if role in plan.size_unknown_roles:
+def _read_plan(
+    plan: ResolvedPlacement,
+    role: WorkerRole,
+    model: str,
+    engines: Mapping[WorkerRole, EngineAdapter],
+) -> Judgement | None:
+    """The answer for *role* on *model* in *plan*."""
+    skipped = role in plan.skipped_not_installed or role not in engines
+    if skipped or role in plan.size_unknown_roles:
         return None
     reason = plan.unlaunched_roles.get(role) or plan.unplaceable_reasons.get(role)
-    if reason:
-        return Judgement(served=False, reason=reason)
-    if not any(instance.role is role for instance in plan.instances):
-        return None
-    return Judgement(served=True, tight=role in plan.tight_roles)
+    if not reason:
+        if any(instance.role is role for instance in plan.instances):
+            return Judgement(served=True, tight=role in plan.tight_roles)
+        # The plan leaves out a model that is past all the memory, and names no reason.
+        total_vram = sum(device.total_bytes for device in plan.devices)
+        reason = role_unplaceable_reason(role, model, total_vram, engine=engines[role])
+    return Judgement(served=False, reason=reason)

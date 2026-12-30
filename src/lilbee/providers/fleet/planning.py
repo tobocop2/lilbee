@@ -1768,9 +1768,10 @@ def _weights_exceed_hardware(size: int, total_vram: int, *, is_moe: bool) -> boo
 
 
 def largest_file_bytes() -> int | None:
-    """The size above which every launch refuses a file unread; None when no size does.
+    """The size above which a file is refused unread; None when no size is.
 
-    The same bound as a launch, at its most lenient: the file may be a mixture of experts.
+    The bound of a launch for the whole file. Only the header tells which weights an engine
+    leaves on disk, so a launch can still serve a file that this bound refuses.
     """
     if active_config().n_gpu_layers is not None or _expert_offload_configured():
         return None

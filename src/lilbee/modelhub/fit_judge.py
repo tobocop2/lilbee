@@ -258,7 +258,11 @@ class FitJudge:
             if load.answer is LoadAnswer.REFUSED:
                 return FileAnswer(load, FitChip(FitLevel.WONT_RUN, _ENGINE_REFUSES))
             engines = {**self._engines(), role: engine}
-            chip = _chip_for(judge_file(str(path), role, engines=engines))
+            judged = judge_file(str(path), role, engines=engines)
+            if judged is not None:
+                reason = judged.reason.replace(str(path), model.hf_repo)
+                judged = replace(judged, reason=reason)
+            chip = _chip_for(judged)
         if load.answer is LoadAnswer.NO_ANSWER and _runs(chip):
             return NO_ANSWER
         return FileAnswer(load, chip)

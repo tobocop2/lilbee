@@ -257,6 +257,20 @@ def test_a_refusal_of_the_planner_stands_without_an_answer_of_the_engine(
     assert _fit(tmp_path) == FitChip(FitLevel.WONT_RUN, "no room")
 
 
+def test_a_reason_names_the_model_and_not_the_file_that_stood_in_for_it(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _refuse(model: str, role: WorkerRole, *, engines: dict) -> Judgement:
+        return Judgement(served=False, reason=f"chat model {model} does not fit")
+
+    monkeypatch.setattr(fit_judge, "judge_file", _refuse)
+
+    expected = FitChip(FitLevel.WONT_RUN, f"chat model {_REPO} does not fit")
+    assert _fit(tmp_path) == expected
+    assert _fit(tmp_path) == expected
+    assert world.fetched == [_FILE]
+
+
 def test_a_file_the_engine_refuses_does_not_run_and_is_not_planned(
     world: _World, tmp_path: Path
 ) -> None:
