@@ -124,12 +124,21 @@ async def _catalog(tab: str = "chat") -> AsyncIterator[tuple[Pilot, CatalogScree
 
 async def _open(pilot: Pilot, screen: CatalogScreen, tab: str) -> None:
     screen.query_one("#catalog-tabs", TabbedContent).active = tab
+    assert await wait_until(pilot, lambda: screen._active_tab_id() == tab, timeout=30.0)
     assert await wait_until(pilot, lambda: bool(_names(screen)) or bool(_picks_of_discover(screen)))
     await pilot.pause()
 
 
 def _grid(screen: CatalogScreen) -> ModelGrid | None:
     return next(iter(screen._active_grids()), None)
+
+
+async def _hold(pilot: Pilot, grid: ModelGrid, index: int) -> None:
+    """Put the cursor on row *index*; a row is held only once its grid has the focus."""
+    grid.focus()
+    assert await wait_until(pilot, lambda: grid.has_focus, timeout=30.0)
+    grid.highlighted = index
+    assert grid.held_rows() == [grid.rows[index]]
 
 
 def _names(screen: CatalogScreen) -> str:
@@ -208,15 +217,20 @@ async def test_a_row_the_cursor_held_goes_back_at_the_next_opening(
 ) -> None:
     """Nothing was judged in between, so only the opening itself paints the new order."""
     judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
-    families.append(_family("e", 100, ModelTask.EMBEDDING))
+    chat = list(families)
+    families[:] = [_family("e", 100, ModelTask.EMBEDDING)]
     async with _catalog("embed") as (pilot, screen):
         await _judged(pilot, screen)
+        # The chat picks come only now: the catalog opens on their tab and would ask for "b" there.
+        families.extend(chat)
+        screen._families = list(families)
+        screen._restamp_fit()
         await _open(pilot, screen, "chat")
         grid = _grid(screen)
         assert grid is not None
-        grid.focus()
-        grid.highlighted = 1
+        await _hold(pilot, grid, 1)
         judge.release.set()
+        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.WONT_RUN)
         await _judged(pilot, screen)
         assert _names(screen) == "a b c d"
 
@@ -232,8 +246,7 @@ async def test_discover_keeps_a_refused_row_under_the_cursor(
     judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
     async with _catalog("discover") as (pilot, screen):
         grid = screen.query_one("#discover-grid-for-you", ModelGrid)
-        grid.focus()
-        grid.highlighted = 0
+        await _hold(pilot, grid, 0)
         judge.release.set()
         await _judged(pilot, screen)
         assert _picks_of_discover(screen) == ["a"]
@@ -254,9 +267,7 @@ async def test_a_late_answer_does_not_move_the_row_under_the_cursor(
     async with _catalog() as (pilot, screen):
         grid = _grid(screen)
         assert grid is not None
-        grid.focus()
-        grid.highlighted = 1
-        await pilot.pause()
+        await _hold(pilot, grid, 1)
         assert _names(screen) == "a b c d"
 
         judge.release.set()
@@ -411,8 +422,7 @@ async def test_the_drawer_takes_a_late_answer(judge: _Judge, families: list[Mode
     async with _catalog() as (pilot, screen):
         grid = _grid(screen)
         assert grid is not None
-        grid.focus()
-        grid.highlighted = 1
+        await _hold(pilot, grid, 1)
 
         def drawer() -> str:
             fit = screen.query_one(CatalogDetailDrawer).query_one("#catalog-detail-fit", Static)
