@@ -19,6 +19,8 @@ from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.catalog.header_standin import ByteBudget, fetch_header, sparse_standin
 
 _SIZE = 3 * 1024**3
+# A fake system answers for the disk, so the file can take its whole size there.
+_SMALL_SIZE = 1024**2
 _URL = "https://example.test/model.gguf"
 
 
@@ -218,22 +220,41 @@ def test_a_header_as_long_as_its_file_stays_whole(tmp_path: Path) -> None:
         assert path.read_bytes() == header
 
 
-def test_no_zeros_are_written_to_reach_the_size(
+def _record_writes(monkeypatch: pytest.MonkeyPatch) -> tuple[list[int], list[int]]:
+    """The lengths of all writes, and the sizes of all truncate() calls."""
+    written: list[int] = []
+    truncated: list[int] = []
+
+    class _Recorder(io.BufferedWriter):
+        def write(self, data: bytes) -> int:
+            written.append(len(data))
+            return super().write(data)
+
+        def truncate(self, size: int | None = None) -> int:
+            assert size is not None
+            truncated.append(size)
+            return super().truncate(size)
+
+    monkeypatch.setattr(
+        Path, "open", lambda path, mode: _Recorder(io.FileIO(path, mode.strip("b")))
+    )
+    return written, truncated
+
+
+def test_no_byte_is_written_past_the_header(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Windows extends a file in truncate() by writing zeros, which take disk."""
-
-    class _NoTruncate(io.BufferedWriter):
-        def truncate(self, size: int | None = None) -> int:
-            raise AssertionError("truncate() writes zeros on Windows")
-
+    """On APFS a byte written past the end can put the whole gap on disk."""
+    monkeypatch.setattr(header_standin.sys, "platform", "darwin")
+    monkeypatch.setattr(header_standin, "_allocated_bytes", lambda path: 0)
+    header = _gguf()
     with monkeypatch.context() as patched:
-        patched.setattr(
-            Path, "open", lambda path, mode: _NoTruncate(io.FileIO(path, mode.strip("b")))
-        )
-        with sparse_standin(_gguf(), _SIZE, tmp_path) as path:
+        written, truncated = _record_writes(patched)
+        with sparse_standin(header, _SMALL_SIZE, tmp_path) as path:
             assert path is not None
-            assert path.stat().st_size == _SIZE
+            assert path.stat().st_size == _SMALL_SIZE
+    assert sum(written) == len(header)
+    assert truncated[-1] == _SMALL_SIZE
 
 
 def test_fetch_stops_reading_once_the_header_is_whole(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -290,9 +311,24 @@ def _fake_windows(
     return codes
 
 
+def test_windows_extends_the_file_without_truncate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows truncate() writes every zero, and a written zero takes disk."""
+    _fake_windows(monkeypatch, (0, 4096))
+    header = _gguf()
+    with monkeypatch.context() as patched:
+        written, truncated = _record_writes(patched)
+        with sparse_standin(header, _SMALL_SIZE, tmp_path) as path:
+            assert path is not None
+            assert path.stat().st_size == _SMALL_SIZE
+    assert sum(written) == len(header) + 2
+    assert truncated == []
+
+
 def test_windows_sets_the_sparse_attribute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     codes = _fake_windows(monkeypatch, (0, 4096))
-    with sparse_standin(_gguf(), _SIZE, tmp_path) as path:
+    with sparse_standin(_gguf(), _SMALL_SIZE, tmp_path) as path:
         assert path is not None
     assert codes == [0x900C4, 0x900C4]
 

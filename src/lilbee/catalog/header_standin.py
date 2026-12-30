@@ -16,6 +16,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from http import HTTPStatus
 from pathlib import Path
+from typing import BinaryIO
 
 import httpx
 
@@ -152,14 +153,23 @@ def _extends_sparsely(path: Path, head: bytes, size: int) -> bool:
         _mark_sparse(handle.fileno())
         handle.write(head)
         if size > len(head):
-            # truncate() writes every zero on Windows, and a written zero takes disk.
-            handle.seek(size - 1)
-            handle.write(b"\0")
+            _extend(handle, size)
     allocated = _allocated_bytes(path)
     if allocated <= len(head) + _ALLOCATION_SLACK_BYTES:
         return True
     log.debug("No stand-in: %d bytes of %s take %d bytes on disk", size, path, allocated)
     return False
+
+
+def _extend(handle: BinaryIO, size: int) -> None:
+    """Extend the file to *size* bytes without disk for the gap."""
+    if sys.platform != "win32":
+        # On APFS a byte written past the end can put the whole gap on disk.
+        handle.truncate(size)
+        return
+    # On Windows truncate() writes every zero of the gap.
+    handle.seek(size - 1)
+    handle.write(b"\0")
 
 
 def _mark_sparse(descriptor: int) -> None:
