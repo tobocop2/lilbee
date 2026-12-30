@@ -43,6 +43,7 @@ from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
 from lilbee.server.routes.models import models_pull_route
 from tests._async_wait import wait_until
+from tests._kept_fits import nothing_kept
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._litestar_test_client import create_test_client
 from tests._toasts import posted_toasts
@@ -175,7 +176,7 @@ def _bare_row() -> CatalogModel:
 def test_the_format_picker_and_the_catalog_name_an_engine_that_lists_the_row(
     engines: set[EngineName],
 ) -> None:
-    rows = format_rows(_bert_row(), None, MagicMock())
+    rows = format_rows(_bert_row(), nothing_kept())
     missing = [row.missing.name for row in rows if row.missing is not None]
     assert missing == [str(EngineName.TEI)]
     assert catalog_to_row(_bert_row(), False).engine == str(EngineName.TEI)
@@ -191,7 +192,7 @@ def test_a_catalog_row_that_states_no_architecture_is_read_from_the_hub(
     assert engine_service.pull_declared(bare) == _BERT
     assert engine_service.pull_declared(_bert_row()) == _BERT
     assert asked == [bare.hf_repo]
-    missing = [row.missing.name for row in format_rows(bare, None, MagicMock()) if row.missing]
+    missing = [row.missing.name for row in format_rows(bare, nothing_kept()) if row.missing]
     assert missing == [str(EngineName.TEI)]
 
 
@@ -212,7 +213,7 @@ def test_an_embedding_row_counts_only_what_an_engine_lists_for_embedding(
 ) -> None:
     # mistral.rs lists this class for chat and not for embedding.
     row = replace(_bert_row(), classes=("MistralForCausalLM",))
-    missing = [r.missing.name for r in format_rows(row, None, MagicMock()) if r.missing]
+    missing = [r.missing.name for r in format_rows(row, nothing_kept()) if r.missing]
     assert missing == [str(EngineName.TEI)]
 
 

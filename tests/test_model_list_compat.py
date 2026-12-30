@@ -41,7 +41,7 @@ def _row(
 
 
 def _fit_chip(level: FitLevel) -> FitChip:
-    return FitChip(level=level, headroom_gb=1.0)
+    return FitChip(level=level)
 
 
 @pytest.mark.parametrize(

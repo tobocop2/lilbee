@@ -1774,6 +1774,24 @@ def _weights_exceed_hardware(size: int, total_vram: int, *, is_moe: bool) -> boo
     )
 
 
+def largest_file_bytes() -> int | None:
+    """The size above which a file is refused unread; None when no size is.
+
+    The bound of a launch for the whole file. Only the header tells which weights an engine
+    leaves on disk, so a launch can still serve a file that this bound refuses.
+    """
+    if active_config().n_gpu_layers is not None or _expert_offload_configured():
+        return None
+    total = model_cache.get_card_memory(1.0).fleet + model_cache.total_system_memory()
+    return total if total > 0 else None
+
+
+def size_alone_refuses(size: int) -> bool:
+    """True when a file of *size* bytes is refused without reading it."""
+    limit = largest_file_bytes()
+    return limit is not None and size > limit
+
+
 def _vision_lacks_mmproj(role: WorkerRole, ref: str) -> bool:
     """True for a configured vision model whose mmproj is missing."""
     return (

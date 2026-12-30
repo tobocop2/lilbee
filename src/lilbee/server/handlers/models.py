@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from lilbee.app import engine_service
 from lilbee.app.download_label import pull_wire_fields
+from lilbee.app.fit import fit_judge
 from lilbee.app.models import (
     ShowModelResult,
     adopted_pull,
@@ -35,7 +36,6 @@ from lilbee.catalog import (
     page_window,
     picks_for,
 )
-from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.refs import (
     canonical_ref,
     first_file_ref,
@@ -83,14 +83,11 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
-    FitBudget,
     FitLevel,
     SizeVariantInfo,
     family_size_variants,
-    fit_budget,
-    fit_for_size,
+    level_of,
     make_fit_filter,
-    make_fit_warmup,
 )
 from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_done, sse_error, sse_event
@@ -422,19 +419,6 @@ def _parse_source(source: str) -> ModelSource:
     return ModelSource(source)
 
 
-def _row_fit(
-    enriched: EnrichedModel, budget: FitBudget | None, probes: LayoutProbes
-) -> FitLevel | None:
-    """Fit level for *enriched*, or None when host memory or row size can't be measured."""
-    if enriched.source != ModelSource.NATIVE.value:
-        return None
-    return fit_for_size(
-        enriched.size_gb,
-        budget,
-        lambda: probes.layout(enriched.hf_repo, enriched.gguf_filename),
-    )
-
-
 def _families_by_repo() -> dict[str, ModelFamily]:
     """Index featured ModelFamilies by every variant's ``hf_repo`` for size-variant lookup."""
     index: dict[str, ModelFamily] = {}
@@ -480,8 +464,7 @@ def _format_engine_rows(entries: list[EnrichedModel]) -> list[list[FormatEngineR
 def _build_catalog_entry(
     enriched: EnrichedModel,
     *,
-    budget: FitBudget | None,
-    probes: LayoutProbes,
+    fit: FitLevel | None,
     families_by_repo: dict[str, ModelFamily],
     format_engines: list[FormatEngineResponse] | None = None,
 ) -> CatalogEntryResponse:
@@ -500,7 +483,7 @@ def _build_catalog_entry(
         downloads=enriched.downloads,
         installed=enriched.installed,
         source=enriched.source,
-        fit=_row_fit(enriched, budget, probes),
+        fit=fit,
         size_variants=_row_size_variants(enriched, families_by_repo),
         architecture=enriched.architecture,
         compat=enriched.compat,
@@ -514,24 +497,19 @@ def _build_catalog_entry(
 def _build_native_entries(
     enriched: list[EnrichedModel],
     *,
-    budget: FitBudget | None,
-    probes: LayoutProbes,
+    fits: list[FitLevel | None],
     families_by_repo: dict[str, ModelFamily],
 ) -> list[CatalogEntryResponse]:
-    """The response rows for *enriched*; reads GGUF headers and engines, so run it off-loop."""
-    warm = make_fit_warmup(budget, probes.prefetch)
-    if warm is not None:
-        warm(enriched)
+    """The response rows for *enriched*; reads the engines on disk, so run it off-loop."""
     engines_by_row = _format_engine_rows(enriched)
     return [
         _build_catalog_entry(
             e,
-            budget=budget,
-            probes=probes,
+            fit=fit,
             families_by_repo=families_by_repo,
             format_engines=engines,
         )
-        for e, engines in zip(enriched, engines_by_row, strict=True)
+        for e, fit, engines in zip(enriched, fits, engines_by_row, strict=True)
     ]
 
 
@@ -645,8 +623,9 @@ async def models_catalog(
         )
     window = page_window(len(hosted), offset, limit)
 
-    budget = await asyncio.to_thread(fit_budget)
-    probes = LayoutProbes(get_services().hf_client)
+    kept = await asyncio.to_thread(fit_judge().kept)
+    registry = get_services().registry
+    installed_refs = {m.ref for m in await asyncio.to_thread(registry.list_installed)}
     # A listing filtered to one hosted source has no native part.
     result = CatalogResult(total=0, limit=0, offset=0, models=[])
     if parsed_source in (None, ModelSource.NATIVE):
@@ -659,16 +638,13 @@ async def models_catalog(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
-            warm_fit=make_fit_warmup(budget, probes.prefetch),
+            fit_filter=make_fit_filter(parsed_max_fit, lambda m: kept.of_row(m, installed_refs)),
             sort=parsed_sort,
             limit=window.rest_limit,
             offset=window.rest_offset,
             model_manager=get_services().model_manager,
         )
 
-    registry = get_services().registry
-    installed_refs = {m.ref for m in await asyncio.to_thread(registry.list_installed)}
     enriched = enrich_catalog(result, installed_refs)
 
     families_by_repo = _families_by_repo()
@@ -676,8 +652,7 @@ async def models_catalog(
     native_rows = await asyncio.to_thread(
         _build_native_entries,
         enriched,
-        budget=budget,
-        probes=probes,
+        fits=[level_of(kept.of_row(m, installed_refs)) for m in result.models],
         families_by_repo=families_by_repo,
     )
     if result.read_failure and not (hosted or native_rows):

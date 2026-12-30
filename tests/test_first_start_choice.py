@@ -10,6 +10,7 @@ import pytest
 
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui.app import LilbeeApp
+from lilbee.modelhub.fit_judge import FitJudge
 from lilbee.modelhub.install_state import InstallState
 from lilbee.modelhub.model_manager import CanonicalRef, ValidationResult, validation
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -21,12 +22,9 @@ _TOO_LARGER = 9
 _LIMIT = 4
 
 
-class _Budget:
-    def pool(self, one_card: bool, layout: object) -> int:
-        return _LIMIT
-
-
-def _installed(monkeypatch: pytest.MonkeyPatch, *sizes: int, budget: object | None) -> None:
+def _installed(
+    monkeypatch: pytest.MonkeyPatch, *sizes: int, unjudged: tuple[int, ...] = ()
+) -> None:
     manifests = [
         SimpleNamespace(task=ModelTask.CHAT, ref=f"org/size-{size}", disk_size_bytes=size)
         for size in sizes
@@ -36,12 +34,14 @@ def _installed(monkeypatch: pytest.MonkeyPatch, *sizes: int, budget: object | No
     )
     monkeypatch.setattr(validation, "install_state", lambda *_: InstallState.REGISTERED)
     monkeypatch.setattr("lilbee.app.engine_choice.has_engine", lambda *_: True)
-    monkeypatch.setattr(validation, "fit_budget", lambda: budget)
-    monkeypatch.setattr(
-        validation,
-        "compute_fit",
-        lambda size, pool: FitChip(FitLevel.FITS if size <= pool else FitLevel.WONT_RUN, 0.0),
-    )
+
+    def _check(_judge: object, ref: str, _role: object) -> FitChip | None:
+        size = int(ref.rpartition("-")[2])
+        if size in unjudged:
+            return None
+        return FitChip(FitLevel.FITS if size <= _LIMIT else FitLevel.WONT_RUN)
+
+    monkeypatch.setattr(FitJudge, "check_installed", _check)
 
 
 @pytest.mark.parametrize(
@@ -54,13 +54,26 @@ def _installed(monkeypatch: pytest.MonkeyPatch, *sizes: int, budget: object | No
 def test_the_substitute_is_chosen_by_fit_and_size(
     monkeypatch: pytest.MonkeyPatch, sizes: tuple[int, ...], expected: int
 ) -> None:
-    _installed(monkeypatch, *sizes, budget=_Budget())
+    _installed(monkeypatch, *sizes)
     assert validation._best_installed_local_ref(ModelTask.CHAT) == f"org/size-{expected}"
 
 
-def test_an_unmeasured_computer_takes_the_largest(monkeypatch: pytest.MonkeyPatch) -> None:
-    _installed(monkeypatch, _SMALL, _TOO_LARGE, budget=None)
-    assert validation._best_installed_local_ref(ModelTask.CHAT) == f"org/size-{_TOO_LARGE}"
+@pytest.mark.parametrize(
+    ("unjudged", "expected"),
+    [
+        pytest.param((_SMALL, _TOO_LARGE), _TOO_LARGE, id="the-largest-when-none-was-judged"),
+        pytest.param((_SMALL,), _SMALL, id="the-unjudged-before-the-refused"),
+        pytest.param((_TOO_LARGE,), _SMALL, id="the-one-that-fits-before-the-unjudged"),
+    ],
+)
+def test_a_model_without_an_answer_comes_after_one_that_fits(
+    monkeypatch: pytest.MonkeyPatch, unjudged: tuple[int, ...], expected: int
+) -> None:
+    sizes = (_SMALL, _TOO_LARGE)
+    if expected == _SMALL and unjudged == (_SMALL,):
+        sizes = (_SMALL, _TOO_LARGE, _TOO_LARGER)
+    _installed(monkeypatch, *sizes, unjudged=unjudged)
+    assert validation._best_installed_local_ref(ModelTask.CHAT) == f"org/size-{expected}"
 
 
 def _adopted(effective: str) -> CanonicalRef:

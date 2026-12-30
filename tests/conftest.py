@@ -335,6 +335,20 @@ def _no_root_limits_of_other_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_fit_check(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Judge no model: a judgement asks the Hub and starts the engine.
+
+    Opt out with ``@pytest.mark.live_fits`` when a test drives the judge itself.
+    """
+    from lilbee.modelhub import fit_judge
+
+    if request.node.get_closest_marker("live_fits"):
+        return
+    monkeypatch.setattr(fit_judge.FitJudge, "check", lambda *a, **k: fit_judge.NO_ANSWER)
+    monkeypatch.setattr(fit_judge.FitJudge, "check_installed", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_browser(monkeypatch):
     """Stop a test from opening a page on the machine that runs the suite."""
     monkeypatch.setattr("webbrowser.open", MagicMock())

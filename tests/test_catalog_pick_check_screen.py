@@ -1,0 +1,767 @@
+"""The open catalog judges the rows in front, and moves none of them under the cursor."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field, replace
+from unittest.mock import MagicMock
+
+import pytest
+from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
+from textual.errors import NoWidget
+from textual.pilot import Pilot
+from textual.widgets import Static, TabbedContent
+
+from conftest import make_test_catalog_model
+from lilbee.app.services import get_services
+from lilbee.catalog import picks as picks_mod
+from lilbee.catalog.header_standin import ByteBudget
+from lilbee.catalog.models import CatalogModel, CatalogResult, HfPage, ModelFamily, ModelVariant
+from lilbee.catalog.query import pipeline_to_task
+from lilbee.catalog.types import LoadAnswer, ModelCompat, ModelTask
+from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.screens import catalog as screen_mod
+from lilbee.cli.tui.screens.catalog import CatalogScreen
+from lilbee.cli.tui.screens.catalog_fit import key_of
+from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
+from lilbee.cli.tui.widgets import catalog_card_shared, model_list
+from lilbee.cli.tui.widgets.catalog_detail import CatalogDetailDrawer
+from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
+from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
+from lilbee.cli.tui.widgets.model_grid import ModelGrid
+from lilbee.modelhub import fit_judge
+from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, KeptFits
+from lilbee.providers.fleet.load_check import LoadVerdict
+from lilbee.providers.roles import WorkerRole
+from lilbee.runtime.hardware import FitChip, FitLevel
+from tests._async_wait import wait_until
+from tests._lilbee_app_test_host import LilbeeAppHost, settle_workers
+
+_FITS = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.FITS))
+_TOO_BIG = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.WONT_RUN, "No room."))
+_BROKEN = FileAnswer(LoadVerdict(LoadAnswer.REFUSED, "bad"), FitChip(FitLevel.WONT_RUN, "Broken."))
+
+
+@dataclass
+class _Judge:
+    """The answers by repo; a repo in *late* is answered only once *release* is set."""
+
+    answers: dict[str, FileAnswer] = field(default_factory=dict)
+    late: set[str] = field(default_factory=set)
+    release: threading.Event = field(default_factory=threading.Event)
+    asked: list[str] = field(default_factory=list)
+    unlimited: list[str] = field(default_factory=list)
+    threads: set[int] = field(default_factory=set)
+    facts: str = "now"
+
+    def check(
+        self, _judge: object, model: CatalogModel, budget: ByteBudget | None = None
+    ) -> FileAnswer:
+        self.asked.append(model.hf_repo)
+        if budget is None:
+            self.unlimited.append(model.hf_repo)
+        self.threads.add(threading.get_ident())
+        if model.hf_repo in self.late:
+            self.release.wait(timeout=30)
+        return self.answers.get(model.hf_repo, _FITS)
+
+    def kept(self, _judge: object) -> KeptFits:
+        return KeptFits(dict.fromkeys(WorkerRole, self.facts), {}, None)
+
+
+@pytest.fixture
+def judge(monkeypatch: pytest.MonkeyPatch) -> _Judge:
+    judge = _Judge()
+    monkeypatch.setattr(
+        fit_judge.FitJudge, "check", lambda self, model, **kw: judge.check(self, model, **kw)
+    )
+    monkeypatch.setattr(fit_judge.FitJudge, "kept", lambda self: judge.kept(self))
+    empty = CatalogResult(total=0, limit=0, offset=0, models=[], has_more=False)
+    monkeypatch.setattr(screen_mod, "get_catalog", lambda *a, **k: empty)
+    monkeypatch.setattr(screen_mod, "classify_all_remote_models", lambda: [])
+    monkeypatch.setattr("lilbee.modelhub.model_manager.discover_api_model_groups", lambda: [])
+    return judge
+
+
+def _family(name: str, size_mb: int, task: ModelTask = ModelTask.CHAT) -> ModelFamily:
+    variant = ModelVariant(
+        hf_repo=f"org/{name}",
+        filename=f"{name}.gguf",
+        param_count="",
+        quant="Q4_K_M",
+        size_mb=size_mb,
+        compat=ModelCompat.SUPPORTED,
+    )
+    return ModelFamily(slug=name, name=name, task=task, description="x", variants=(variant,))
+
+
+@pytest.fixture
+def families(monkeypatch: pytest.MonkeyPatch, judge: _Judge) -> list[ModelFamily]:
+    """Four chat picks, small to large."""
+    families = [_family(name, 1024 * (n + 1)) for n, name in enumerate("abcd")]
+    monkeypatch.setattr(screen_mod, "get_families", lambda **_kw: list(families))
+    return families
+
+
+class _App(LilbeeAppHost):
+    def on_mount(self) -> None:
+        self.push_screen(CatalogScreen())
+
+
+@asynccontextmanager
+async def _catalog(tab: str = "chat") -> AsyncIterator[tuple[Pilot, CatalogScreen]]:
+    """The catalog with *tab* in front and its picks on the screen."""
+    async with _App().run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
+        screen = pilot.app.screen
+        assert await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
+        await _open(pilot, screen, tab)
+        yield pilot, screen
+
+
+async def _open(pilot: Pilot, screen: CatalogScreen, tab: str) -> None:
+    screen.query_one("#catalog-tabs", TabbedContent).active = tab
+    assert await wait_until(pilot, lambda: screen._active_tab_id() == tab, timeout=30.0)
+    assert await wait_until(pilot, lambda: bool(_names(screen)) or bool(_picks_of_discover(screen)))
+    await pilot.pause()
+
+
+def _grid(screen: CatalogScreen) -> ModelGrid | None:
+    return next(iter(screen._active_grids()), None)
+
+
+async def _hold(pilot: Pilot, grid: ModelGrid, index: int) -> None:
+    """Put the cursor on row *index*; a row is held only once its grid has the focus."""
+    grid.focus()
+    assert await wait_until(pilot, lambda: grid.has_focus, timeout=30.0)
+    grid.highlighted = index
+    assert grid.held_rows() == [grid.rows[index]]
+
+
+def _names(screen: CatalogScreen) -> str:
+    grid = _grid(screen)
+    return "" if grid is None else " ".join(r.name for r in grid.rows)
+
+
+def _headings(screen: CatalogScreen) -> str:
+    _grids, headings = screen_mod._shown_sections(screen._grid_container)
+    return "\n".join(str(h.render()) for h in headings)
+
+
+def _picks_of_discover(screen: CatalogScreen) -> list[str]:
+    grid = screen.query_one("#discover-grid-for-you", ModelGrid)
+    return [r.name for r in grid.rows]
+
+
+def _fits(screen: CatalogScreen) -> dict[str, FitLevel | None]:
+    grid = _grid(screen)
+    assert grid is not None
+    return {r.name: None if r.fit is None else r.fit.level for r in grid.rows}
+
+
+async def _judged(pilot: Pilot, screen: CatalogScreen) -> None:
+    """Wait until the tab in front has nothing left to judge."""
+    tab = screen._active_tab_id()
+    assert await wait_until(
+        pilot, lambda: not screen._fit.running and tab in screen._fit.finished, timeout=30.0
+    )
+    await settle_workers(pilot)
+
+
+async def test_each_pick_says_what_the_planner_answered(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {"org/b": _TOO_BIG, "org/c": NO_ANSWER}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+
+        assert _fits(screen) == {
+            "a": FitLevel.FITS,
+            "b": FitLevel.WONT_RUN,
+            "c": None,
+            "d": FitLevel.FITS,
+        }
+        grid = _grid(screen)
+        assert grid is not None
+        assert [r.name for r in grid.rows if r.unchecked] == ["c"]
+        assert threading.get_ident() not in judge.threads
+
+
+async def test_a_refused_pick_goes_behind_the_ones_that_run(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {"org/b": _TOO_BIG}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        assert await wait_until(pilot, lambda: _names(screen) == "a c d b")
+
+
+async def test_a_refused_first_row_is_behind_the_others_at_the_next_opening(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {"org/a": _TOO_BIG}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await _open(pilot, screen, "discover")
+        await _judged(pilot, screen)
+        await _open(pilot, screen, "chat")
+
+        assert await wait_until(pilot, lambda: _names(screen) == "b c d a")
+
+
+async def test_a_row_the_cursor_held_goes_back_at_the_next_opening(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    """Nothing was judged in between, so only the opening itself paints the new order."""
+    judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
+    chat = list(families)
+    families[:] = [_family("e", 100, ModelTask.EMBEDDING)]
+    async with _catalog("embed") as (pilot, screen):
+        await _judged(pilot, screen)
+        # The chat picks come only now: the catalog opens on their tab and would ask for "b" there.
+        families.extend(chat)
+        screen._families = list(families)
+        screen._restamp_fit()
+        await _open(pilot, screen, "chat")
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 1)
+        judge.release.set()
+        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.WONT_RUN)
+        await _judged(pilot, screen)
+        assert _names(screen) == "a b c d"
+
+        await _open(pilot, screen, "embed")
+        await _open(pilot, screen, "chat")
+
+        assert _names(screen) == "a c d b"
+
+
+async def test_discover_keeps_a_refused_row_under_the_cursor(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog("discover") as (pilot, screen):
+        grid = screen.query_one("#discover-grid-for-you", ModelGrid)
+        await _hold(pilot, grid, 0)
+        judge.release.set()
+        await _judged(pilot, screen)
+        assert _picks_of_discover(screen) == ["a"]
+
+        screen.set_focus(None)
+        await pilot.pause()
+        screen._start_fit_check()
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["b"])
+
+
+async def test_a_late_answer_does_not_move_the_row_under_the_cursor(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enter acts on the row that the user looked at, also when it was refused meanwhile."""
+    judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
+    selected: list[str] = []
+    monkeypatch.setattr(CatalogScreen, "_select_row", lambda self, row: selected.append(row.name))
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 1)
+        assert _names(screen) == "a b c d"
+
+        judge.release.set()
+        await _judged(pilot, screen)
+        assert _fits(screen)["b"] is FitLevel.WONT_RUN
+        assert _names(screen) == "a b c d"
+        await pilot.press("enter")
+        assert selected == ["b"]
+
+        await pilot.press("left")
+        assert await wait_until(pilot, lambda: _names(screen) == "a c d b")
+        assert grid.highlighted == 0
+
+
+async def test_a_late_answer_does_not_move_the_row_under_the_pointer(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        screen.set_focus(None)
+        await pilot.hover(grid, offset=(grid.size.width - 5, 1))
+        [pointed] = [r.name for r in grid.held_rows()]
+
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert [r.name for r in grid.held_rows()] == [pointed]
+        assert _names(screen).split().index(pointed) == "abcd".index(pointed)
+
+
+async def test_an_answer_that_lands_after_the_tab_closed_leaves_that_tab_as_it_was(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        families.append(_family("e", 100, ModelTask.EMBEDDING))
+        screen._families = list(families)
+        screen._restamp_fit()
+        await _open(pilot, screen, "embed")
+        assert await wait_until(pilot, lambda: _names(screen) == "e")
+
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert _names(screen) == "e"
+
+
+async def test_an_answer_that_lands_after_the_catalog_closed_changes_nothing(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        app = pilot.app
+        await app.pop_screen()
+        judge.release.set()
+        await settle_workers(pilot)
+
+        assert not screen._fit.running
+        assert judge.asked == ["org/a"]
+
+
+async def test_the_highlighted_row_is_judged_past_the_header_limit_and_once(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        families.append(_family("e", 9000))
+        screen._fit.budget.remaining = 0
+        screen._families = list(families)
+        screen._restamp_fit()
+        await _judged(pilot, screen)
+        assert "org/e" not in judge.asked
+
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        grid.highlighted = 4
+        assert await wait_until(pilot, lambda: _fits(screen)["e"] is FitLevel.FITS)
+        grid.highlighted = 3
+        await _judged(pilot, screen)
+        grid.highlighted = 4
+        await _judged(pilot, screen)
+
+        assert judge.asked.count("org/e") == 1
+
+
+async def test_the_first_look_at_a_tab_keeps_to_the_header_limit_under_the_cursor(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._fit.running = True
+        screen._fit.finished.clear()
+        families.append(_family("e", 9000))
+        screen._families = list(families)
+        screen._restamp_fit()
+        assert await wait_until(pilot, lambda: "e" in _names(screen).split())
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        grid.highlighted = 4
+        assert await wait_until(
+            pilot, lambda: [r.name for r in screen._highlighted_rows()] == ["e"]
+        )
+        judge.unlimited.clear()
+
+        screen._fit.running = False
+        screen._start_fit_check()
+        assert await wait_until(pilot, lambda: _fits(screen)["e"] is FitLevel.FITS)
+
+        assert judge.asked.count("org/e") == 1
+        assert judge.unlimited == []
+
+
+async def test_a_row_without_an_answer_is_asked_once_more_and_no_more(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {"org/c": NO_ANSWER}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        grid = _grid(screen)
+        assert grid is not None
+        grid.focus()
+        for name in ("c", "a", "c", "a", "c"):
+            grid.highlighted = _names(screen).split().index(name)
+            await pilot.pause()
+            await _judged(pilot, screen)
+
+        assert judge.asked.count("org/c") == 2
+
+
+async def test_a_tab_opened_past_the_header_limit_comes_to_rest_unjudged(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    """Only the row that gets the cursor is judged there."""
+    families += [_family(name, size, ModelTask.EMBEDDING) for name, size in (("e", 1), ("f", 2))]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._fit.budget.remaining = 0
+        await _open(pilot, screen, "embed")
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: _fits(screen) == {"e": FitLevel.FITS, "f": None})
+        assert judge.unlimited == ["org/e"]
+        assert "org/f" not in judge.asked
+
+
+async def test_the_cursor_row_is_judged_when_the_header_limit_ends_on_its_tab(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    """The cursor was there before the limit ended, so no move of it asks again."""
+    families += [_family("e", 1, ModelTask.EMBEDDING)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._fit.running = True
+        await _open(pilot, screen, "embed")
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 0)
+        judge.unlimited.clear()
+
+        screen._fit.budget.remaining = 0
+        screen._fit.running = False
+        screen._start_fit_check()
+
+        assert await wait_until(pilot, lambda: _fits(screen) == {"e": FitLevel.FITS})
+        assert judge.unlimited == ["org/e"]
+
+
+async def test_the_drawer_takes_a_late_answer(judge: _Judge, families: list[ModelFamily]) -> None:
+    judge.answers, judge.late = {"org/b": _TOO_BIG}, {"org/b"}
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 1)
+
+        def drawer() -> str:
+            fit = screen.query_one(CatalogDetailDrawer).query_one("#catalog-detail-fit", Static)
+            return str(fit.render())
+
+        assert await wait_until(pilot, lambda: drawer() == msg.CATALOG_NOT_CHECKED)
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: "No room." in drawer())
+
+
+async def test_the_list_judges_the_row_under_its_cursor(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        families.append(_family("e", 9000))
+        screen._fit.budget.remaining = 0
+        screen._families = list(families)
+        screen._restamp_fit()
+        await pilot.press("v")
+        await _judged(pilot, screen)
+
+        await pilot.press("G")
+
+        assert await wait_until(pilot, lambda: "org/e" in judge.asked)
+
+
+async def test_the_picks_show_when_the_kept_answers_cannot_be_read(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unread(_self: object) -> KeptFits:
+        raise OSError("no such folder")
+
+    monkeypatch.setattr(fit_judge.FitJudge, "kept", unread)
+    async with _catalog() as (pilot, screen):
+        await settle_workers(pilot)
+
+        assert _names(screen) == "a b c d"
+        assert not screen._fit.running
+
+
+async def test_a_changed_setting_judges_the_rows_again(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        before = judge.asked.count("org/b")
+        judge.answers, judge.facts = {"org/b": _TOO_BIG}, "later"
+
+        await pilot.app.push_screen(ConfirmDialog("t", "b"))
+        await pilot.app.pop_screen()
+
+        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.WONT_RUN)
+        assert judge.asked.count("org/b") == before + 1
+
+
+async def test_discover_offers_the_next_pick_of_the_role(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {"org/a": _TOO_BIG, "org/b": _TOO_BIG}
+    async with _catalog("discover") as (pilot, screen):
+        screen.set_focus(None)
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["c"])
+        assert "org/d" not in judge.asked
+
+
+async def test_a_computer_where_no_pick_runs_says_so(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {f"org/{name}": _TOO_BIG for name in "abcd"}, {"org/a"}
+    async with _catalog("discover") as (pilot, screen):
+        screen.set_focus(None)
+        judge.release.set()
+        await _judged(pilot, screen)
+        assert await wait_until(pilot, lambda: _picks_of_discover(screen) == [])
+        heading = screen.query_one(DiscoverRails).query_one("#heading-for-you")
+        assert msg.CATALOG_NONE_RUNS in str(heading.render())
+
+        screen.query_one("#catalog-tabs", TabbedContent).active = "chat"
+        assert await wait_until(pilot, lambda: _names(screen) == "a b c d")
+        assert await wait_until(pilot, lambda: msg.CATALOG_NONE_RUNS in _headings(screen))
+
+
+async def test_a_tab_says_when_no_pick_is_known_to_run(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers = {f"org/{name}": _TOO_BIG for name in "abd"} | {"org/c": NO_ANSWER}
+    judge.late = {"org/a"}
+    async with _catalog() as (pilot, screen):
+        screen.set_focus(None)
+        assert msg.CATALOG_NONE_RUNS_YET not in _headings(screen)
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: _names(screen) == "c a b d")
+        assert await wait_until(pilot, lambda: msg.CATALOG_NONE_RUNS_YET in _headings(screen))
+
+
+async def test_a_refusal_that_lands_on_another_tab_counts_at_the_return(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        assert _names(screen) == "a b c d"
+        screen.query_one("#catalog-tabs", TabbedContent).active = "discover"
+        await pilot.pause()
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        await _open(pilot, screen, "chat")
+
+        assert _names(screen) == "b c d a"
+
+
+@pytest.mark.live_picks
+async def test_a_pick_the_engine_refuses_is_replaced_by_the_next_candidate(
+    monkeypatch: pytest.MonkeyPatch, judge: _Judge
+) -> None:
+    models = [
+        replace(
+            make_test_catalog_model(
+                hf_repo=f"e/embed-{n}-GGUF",
+                gguf_filename=f"embed-{n}-Q4_K_M.gguf",
+                task=ModelTask.EMBEDDING,
+            ),
+            architecture="nomic-bert",
+        )
+        for n in "abcdefghij"
+    ]
+
+    def fetch(**kw: object) -> HfPage:
+        task = pipeline_to_task(str(kw.get("pipeline_tag", "")))
+        return HfPage(models=list(models) if task == "embedding" else [])
+
+    picks_mod.reset_picks()
+    monkeypatch.setattr(get_services().hf_client, "fetch_models", fetch)
+    judge.answers = {"e/embed-b-GGUF": _BROKEN}
+    notices: list[str] = []
+    monkeypatch.setattr(CatalogScreen, "notify", lambda self, text, **_: notices.append(str(text)))
+
+    def refs(screen: CatalogScreen) -> set[str]:
+        grid = _grid(screen)
+        return set() if grid is None else {r.ref for r in grid.rows if r.kind == "local"}
+
+    async with _catalog("embed") as (pilot, screen):
+        assert await wait_until(pilot, lambda: "e/embed-i-GGUF" in refs(screen), timeout=30.0)
+        await _judged(pilot, screen)
+
+        assert refs(screen) == {f"e/embed-{n}-GGUF" for n in "acdefghi"}
+        assert "e/embed-i-GGUF" in judge.asked
+        assert len([n for n in notices if "engine cannot load" in n]) == 1
+    picks_mod.reset_picks()
+
+
+@pytest.fixture
+def downloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The models that the catalog hands to the download queue."""
+    queued: list[str] = []
+    monkeypatch.setattr(screen_mod, "_pull_refusal", lambda model: None)
+    monkeypatch.setattr(CatalogScreen, "_offer_or_save_engine", lambda *a: False)
+    monkeypatch.setattr(
+        CatalogScreen, "_enqueue_unless_pending", lambda self, model: queued.append(model.hf_repo)
+    )
+    return queued
+
+
+@pytest.mark.parametrize(("key", "queued"), [("y", ["org/b"]), ("n", [])])
+async def test_a_download_of_a_model_that_does_not_run_is_asked_first(
+    judge: _Judge, families: list[ModelFamily], downloads: list[str], key: str, queued: list[str]
+) -> None:
+    judge.answers = {"org/b": _TOO_BIG}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._install_variant(families[1].variants[0], families[1])
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, ConfirmDialog))
+        assert downloads == []
+
+        await pilot.press(key)
+        await settle_workers(pilot)
+
+        assert downloads == queued
+        assert pilot.app.screen is screen
+
+
+async def test_a_refused_model_that_is_no_pick_is_asked_about_with_the_reason(
+    judge: _Judge, families: list[ModelFamily], downloads: list[str]
+) -> None:
+    judge.answers = {"org/b": _BROKEN}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._install_variant(families[1].variants[0], families[1])
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, ConfirmDialog))
+
+        shown = " ".join(str(part.render()) for part in pilot.app.screen.query(Static))
+        assert "B does not run on this computer. Broken." in shown
+        assert downloads == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "is_pick"), [(_FITS, False), (NO_ANSWER, False), (_BROKEN, True)]
+)
+async def test_a_download_is_not_asked_about_otherwise(
+    judge: _Judge,
+    families: list[ModelFamily],
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: FileAnswer,
+    is_pick: bool,
+) -> None:
+    """A pick that the engine refuses is refused by the download itself."""
+    judge.answers = {"org/b": answer}
+    if is_pick:
+        pick = make_test_catalog_model(hf_repo="org/b")
+        monkeypatch.setattr(picks_mod, "_resolve_picks", lambda **_: (pick,))
+        picks_mod.reset_picks()
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._install_variant(families[1].variants[0], families[1])
+        assert await wait_until(pilot, lambda: bool(downloads))
+
+        assert downloads == ["org/b"]
+        assert pilot.app.screen is screen
+
+
+def test_a_model_of_an_architecture_no_engine_loads_is_left_to_the_download(
+    judge: _Judge,
+) -> None:
+    model = make_test_catalog_model(compat=ModelCompat.UNSUPPORTED)
+
+    assert screen_mod._unfit_reason(model) is None
+    assert judge.asked == []
+
+
+def _local_row(name: str, **fields: object) -> LocalCatalogRow:
+    values: dict[str, object] = {
+        "name": name,
+        "task": "chat",
+        "params": "8B",
+        "size": "4 GB",
+        "quant": "Q4_K_M",
+        "downloads": "1",
+        "featured": True,
+        "installed": False,
+        "sort_downloads": 1,
+        "sort_size": 4.0,
+        "ref": name,
+    }
+    return LocalCatalogRow(**{**values, **fields})  # type: ignore[arg-type]
+
+
+def test_an_unchecked_row_reads_not_checked_in_the_card_and_the_list() -> None:
+    row = _local_row("a/b", unchecked=True)
+
+    lines = catalog_card_shared._local_card_lines(row, selected=False, body_width=60)
+    card = "\n".join(str(line) for line in lines if line is not None)
+    headline = "".join(str(part) for part in model_list._render_local_headline(row))
+
+    for text in (card, headline):
+        assert msg.CATALOG_NOT_CHECKED in text
+        assert "fits" not in text
+
+
+class _GridApp(App[None]):
+    CSS = "VerticalScroll { height: 12; }"
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll():
+            yield ModelGrid([_local_row(f"a/model-{n}") for n in range(40)])
+
+
+async def test_the_grid_names_only_the_rows_that_show() -> None:
+    async with _GridApp().run_test(size=(60, 20)) as pilot:
+        grid = pilot.app.query_one(ModelGrid)
+        at_top = [row.name for row in grid.rows_on_screen()]
+        pilot.app.query_one(VerticalScroll).scroll_end(animate=False)
+        assert await wait_until(
+            pilot, lambda: "a/model-39" in [row.name for row in grid.rows_on_screen()]
+        )
+        at_end = [row.name for row in grid.rows_on_screen()]
+        grid.display = False
+
+        assert at_top[0] == "a/model-0" and "a/model-39" not in at_top
+        assert at_end[-1] == "a/model-39" and "a/model-0" not in at_end
+        assert await wait_until(pilot, lambda: grid.rows_on_screen() == [])
+
+
+async def test_a_grid_that_is_not_on_a_screen_names_no_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _GridApp().run_test(size=(60, 20)) as pilot:
+        grid = pilot.app.query_one(ModelGrid)
+        monkeypatch.setattr(pilot.app.screen, "find_widget", MagicMock(side_effect=NoWidget))
+
+        assert grid.rows_on_screen() == []
+
+
+async def test_the_pointer_stays_on_a_row_that_kept_its_place() -> None:
+    async with _GridApp().run_test(size=(60, 20)) as pilot:
+        grid = pilot.app.query_one(ModelGrid)
+        rows: list = list(grid.rows)
+        await pilot.hover(grid, offset=(2, 1))
+
+        def pointed() -> list[str]:
+            return [r.name for r in grid.held_rows()]
+
+        assert pointed() == ["a/model-0"]
+
+        grid.set_rows([rows[0], *reversed(rows[1:])])
+        assert pointed() == ["a/model-0"]
+        assert [key_of(r) for r in grid.held_rows()] == [("a/model-0", "chat")]
+
+        grid.set_rows(list(reversed(rows)))
+        assert pointed() == []
+
+        grid.set_rows([])
+        assert grid.held_rows() == []

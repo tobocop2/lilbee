@@ -75,14 +75,6 @@ def test_size_variants_carry_hf_repo_as_ref() -> None:
     assert variants[0].ref == "meta/llama-3.1-8b-gguf"
 
 
-def test_size_variants_default_fit_is_none() -> None:
-    family = _family(_variant("Q4_K_M", size_mb=4_600))
-
-    variants = family_to_size_variants(family)
-
-    assert variants[0].fit is None
-
-
 def test_local_catalog_row_default_size_variants_empty() -> None:
     row = LocalCatalogRow(
         name="Qwen3 8B",
@@ -104,7 +96,7 @@ def test_local_catalog_row_default_size_variants_empty() -> None:
 def test_local_catalog_row_accepts_size_variants_and_fit() -> None:
     from lilbee.runtime.hardware import FitChip, FitLevel
 
-    chip = FitChip(level=FitLevel.FITS, headroom_gb=8.0)
+    chip = FitChip(level=FitLevel.FITS)
     variants = [
         SizeVariant(label="8B Q4_K_M", quant="Q4_K_M", size_gb=4.6, ref="r/q4"),
         SizeVariant(label="8B F16", quant="F16", size_gb=16.0, ref="r/f16"),

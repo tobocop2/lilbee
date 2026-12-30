@@ -190,27 +190,14 @@ wait_for = "scripted-writer              ⓘ"
 [scenario.steps.expect]
 screen_contains = ["scripted-writer              ⓘ"]
 
+# The first card under Chat depends on the memory, so these steps name no model.
 [[scenario.steps]]
 kind = "tui"
 keys = ["Down"]
-wait_for = "Qwen3 14B                    ⓘ"
+wait_for = "↵ Enter to install"
 [scenario.steps.expect]
-screen_contains = ["Qwen3 14B                    ⓘ"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["i"]
-wait_for = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["Esc / i / q to close"]
-screen_not_contains = ["lm_studio/scripted-writer", "Qwen/Qwen3-4B-GGUF"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["Escape"]
-until_gone = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["1 Discover"]
+screen_contains = ["↵ Enter to install"]
+screen_not_contains = ["scripted-writer              ⓘ"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -229,24 +216,10 @@ screen_contains = ["1 Discover"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["j"]
-wait_for = "Qwen3 14B                    ⓘ"
+wait_for = "↵ Enter to install"
 [scenario.steps.expect]
-screen_contains = ["Qwen3 14B                    ⓘ"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["i"]
-wait_for = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["Esc / i / q to close"]
-screen_not_contains = ["lm_studio/scripted-writer"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["Escape"]
-until_gone = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["1 Discover"]
+screen_contains = ["↵ Enter to install"]
+screen_not_contains = ["scripted-writer              ⓘ"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -265,24 +238,10 @@ screen_contains = ["1 Discover"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["C-d"]
-wait_for = "Qwen3 14B                    ⓘ"
+wait_for = "↵ Enter to install"
 [scenario.steps.expect]
-screen_contains = ["Qwen3 14B                    ⓘ"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["i"]
-wait_for = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["Esc / i / q to close"]
-screen_not_contains = ["lm_studio/scripted-writer"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["Escape"]
-until_gone = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["1 Discover"]
+screen_contains = ["↵ Enter to install"]
+screen_not_contains = ["scripted-writer              ⓘ"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -301,24 +260,10 @@ screen_contains = ["1 Discover"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Space"]
-wait_for = "Qwen3 14B                    ⓘ"
+wait_for = "↵ Enter to install"
 [scenario.steps.expect]
-screen_contains = ["Qwen3 14B                    ⓘ"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["i"]
-wait_for = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["Esc / i / q to close"]
-screen_not_contains = ["lm_studio/scripted-writer"]
-
-[[scenario.steps]]
-kind = "tui"
-keys = ["Escape"]
-until_gone = "Esc / i / q to close"
-[scenario.steps.expect]
-screen_contains = ["1 Discover"]
+screen_contains = ["↵ Enter to install"]
+screen_not_contains = ["scripted-writer              ⓘ"]
 
 # o picks the cloud source, which has no chat model here, so the count of loaded models moves into view.
 [[scenario.steps]]

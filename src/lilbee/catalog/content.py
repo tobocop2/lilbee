@@ -3,6 +3,8 @@
 import re
 from collections.abc import Iterable
 
+from lilbee.catalog.header_probe import SPLIT_GGUF_NAME, GgufHeader
+
 # Tag stems marking a safety-stripped (abliterated/uncensored) model.
 # Surveyed 2026-09-12 over 200 trending text-generation GGUF repos: uncensored
 # (38) and abliterated (28) dominate; decensored, nsfw, and heretic cover the
@@ -28,6 +30,19 @@ _NAME_SEPARATORS = re.compile(r"[-_.]+")
 def is_drafter_arch(architecture: str) -> bool:
     """True when a GGUF header's architecture is that of a drafter."""
     return architecture in _DRAFTER_GGUF_ARCHS or architecture.endswith(_DRAFTER_GGUF_ARCH_SUFFIX)
+
+
+def is_drafter_file(header: GgufHeader, filename: str) -> bool:
+    """True when the header of *filename* is that of a drafter.
+
+    A drafter names a drafter architecture, or holds fewer tensors than the layers it
+    declares, so it cannot hold the model. A shard of a split file holds only a part of the
+    tensors, so its count says nothing.
+    """
+    if is_drafter_arch(header.architecture):
+        return True
+    split = SPLIT_GGUF_NAME.match(filename)
+    return split is None and 0 < header.tensor_count < header.block_count
 
 
 def drafter_refusal(ref: str) -> str:

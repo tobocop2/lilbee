@@ -98,8 +98,11 @@ edge of the tabs is not drawn.
 
 ### First run
 
-A fresh install opens on the model catalog. Each card carries a fit chip that
-says whether the model runs on this machine. Pick a chat model and pull it; the
+A fresh install opens on the model catalog. lilbee checks the models
+it shows first, and the fit chip of a card says whether the model runs on this
+machine: `fits`, `tight` or `won't run`. A card that says `not checked`, or has no
+chip, is checked when you move to it. The terminal app asks before it downloads a
+model that does not run here. Pick a chat model and pull it; the
 first model you install becomes the active one, and a toast tells you chat is
 ready. A model that you pull from the command line, the HTTP API or MCP is also
 set when its role has no model, and the command says so. A pull never replaces a

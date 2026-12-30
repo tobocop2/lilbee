@@ -698,7 +698,13 @@ class CatalogEntryResponse(BaseModel):
     downloads: int
     installed: bool
     source: ModelSource
-    fit: FitLevel | None = None
+    fit: FitLevel | None = Field(
+        default=None,
+        description=(
+            "Whether the model runs on this computer: fits, tight or wont_run. "
+            "Null means that the model was not judged yet, not that it does not run."
+        ),
+    )
     size_variants: list[SizeVariantInfo] = []
     architecture: str = ""
     compat: ModelCompat = ModelCompat.UNKNOWN

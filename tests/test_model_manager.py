@@ -817,6 +817,7 @@ class TestModelManagerPull:
         *,
         size_known: bool = True,
         on_notice: Callable[[str], None] | None = None,
+        steps: list[object] | None = None,
     ) -> list[object]:
         """Pull one entry through ``_pull_native``; return the fit and download steps in order."""
         from lilbee.catalog.pull_fit import PullFit
@@ -834,7 +835,7 @@ class TestModelManagerPull:
             task=task,
             format=fmt,
         )
-        steps: list[object] = []
+        steps = [] if steps is None else steps
 
         engine = mock.Mock()
 
@@ -867,6 +868,23 @@ class TestModelManagerPull:
         assert steps == [("fit", "acme/test-model", True), "download"]
         assert "acme/test-model: This model needs 5.0 GiB at a context of" in caplog.text
         assert [r.levelno for r in caplog.records if "needs 5.0 GiB" in r.message] == [logging.INFO]
+
+    def test_a_model_the_engine_refuses_is_judged_before_the_download(self, tmp_path: Path) -> None:
+        steps: list[object] = []
+
+        def refuse(
+            entry: CatalogModel, _judge: object, _on_notice: object, *, hf_client: object
+        ) -> None:
+            steps.append(("judged", entry.hf_repo))
+            raise RuntimeError("the engine refuses it")
+
+        with (
+            mock.patch("lilbee.modelhub.pick_check.require_loadable", side_effect=refuse),
+            pytest.raises(RuntimeError, match="the engine refuses it"),
+        ):
+            self._pull_entry(tmp_path, ModelFormat.GGUF, ModelTask.CHAT, steps=steps)
+
+        assert steps == [("judged", "acme/test-model")]
 
     def test_an_unknown_size_goes_to_the_notice_callback(self, tmp_path: Path) -> None:
         notices: list[str] = []

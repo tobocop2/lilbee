@@ -91,6 +91,7 @@ from lilbee.app.settings import (
     requires_services_reset,
     reset_settings,
 )
+from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
 from lilbee.core.client_text import client_text, client_words
@@ -141,7 +142,7 @@ from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import hold_exit, run_main, run_waking_on_signals
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
-from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
+from lilbee.runtime.hardware import FitChip, FitLevel, level_of, make_fit_filter
 from lilbee.runtime.lock import LibraryRefusedError, ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
@@ -1865,6 +1866,15 @@ def model_list(source: str = "", task: str = "") -> dict[str, Any]:
     return list_models_data(source=src, task=parsed_task).model_dump()
 
 
+def _kept_fits() -> Callable[[CatalogModel], FitChip | None]:
+    """The fit of a catalog row, from the answers kept on this computer."""
+    from lilbee.app.fit import fit_judge
+
+    kept = fit_judge().kept()
+    installed = {m.ref for m in get_services().registry.list_installed()}
+    return lambda model: kept.of_row(model, installed)
+
+
 @_tool
 def catalog_browse(
     task: str = "",
@@ -1877,11 +1887,10 @@ def catalog_browse(
     limit: int = 20,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Browse the model catalog. ``task``: chat/embedding/vision/rerank.
-    ``size``: small/medium/large/huge, by parameter count.
-    ``max_fit``: fits/tight/wont_run, worst fit to keep.
+    """Browse the catalog. ``task``: chat/embedding/vision/rerank.
+    ``size``: small/medium/large/huge, by parameters.
+    ``max_fit``: fits/tight/wont_run, worst to keep; unjudged models stay.
     ``sort``: featured/downloads/name/size_asc/size_desc."""
-    from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.query import get_catalog
     from lilbee.catalog.types import (
         CatalogSize,
@@ -1897,9 +1906,7 @@ def catalog_browse(
         parsed_max_fit = FitLevel(max_fit) if max_fit else None
     except ValueError as exc:
         return _failure(exc)
-    # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
-    budget = fit_budget() if parsed_max_fit is not None else None
-    probes = LayoutProbes(get_services().hf_client)
+    fit_of = _kept_fits()
     try:
         result = get_catalog(
             task=parsed_task,
@@ -1907,8 +1914,7 @@ def catalog_browse(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
-            warm_fit=make_fit_warmup(budget, probes.prefetch),
+            fit_filter=make_fit_filter(parsed_max_fit, fit_of),
             sort=parsed_sort,
             limit=limit,
             offset=offset,
@@ -1940,6 +1946,7 @@ def catalog_browse(
                 "description": m.description,
                 "architecture": m.architecture,
                 "compat": m.compat.value,
+                "fit": level_of(fit_of(m)),
                 "safety_stripped": m.safety_stripped,
                 "listed_by": m.listed_by,
                 "formats": sorted(f.value for f in m.formats),

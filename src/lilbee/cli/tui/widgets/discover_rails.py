@@ -23,6 +23,7 @@ from textual.widgets import Static
 
 from lilbee.cli.tui.screens.catalog_utils import CatalogRow, LocalCatalogRow
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
+from lilbee.cli.tui.widgets.model_list import section_title
 
 _CSS_FILE = Path(__file__).parent / "discover_rails.tcss"
 
@@ -85,16 +86,28 @@ class DiscoverRails(VerticalScroll):
         for_you: list[LocalCatalogRow],
         collection: list[LocalCatalogRow],
         fresh: list[LocalCatalogRow],
+        for_you_note: str = "",
     ) -> None:
         """Push three row slices into their respective rail grids.
 
         Empty lists render an empty grid (zero height); we don't omit
         the heading because a steady three-rail layout reads better than
         a layout that shifts when one rail has data and another doesn't.
+        *for_you_note* is a line under the first heading.
         """
+        heading = section_title(self._RAIL_FOR_YOU, for_you_note)
+        self.query_one("#heading-for-you", _RailHeading).update(heading)
         self._set_rail("for-you", for_you)
         self._set_rail("collection", collection)
         self._set_rail("fresh", fresh)
+
+    def shown_rows(self) -> dict[str, list[LocalCatalogRow]]:
+        """The rows that the two rails with offers show now, by their ``set_rails`` names."""
+        grids = {"for_you": "#discover-grid-for-you", "fresh": "#discover-grid-fresh"}
+        return {
+            name: cast(list[LocalCatalogRow], self.query_one(grid, ModelGrid).rows)
+            for name, grid in grids.items()
+        }
 
     def _set_rail(self, rail_id: str, rows: list[LocalCatalogRow]) -> None:
         try:

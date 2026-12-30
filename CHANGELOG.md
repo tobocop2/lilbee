@@ -22,6 +22,14 @@ When a model waits for its engine to download, a newer model that you picked for
 
 A chat answer, a wiki page or a model description with very many bare addresses in one paragraph no longer slows the screen. In such a paragraph, addresses written without link syntax show as plain text and are not clickable. Links written as `[label](address)` and addresses in other paragraphs stay links.
 
+In the model catalog, `fits` and `tight` now mean that lilbee loads the model on your computer. Before, lilbee worked this out from an estimated size, and a model that said `fits` could then fail to load. A model that does not run here goes behind the others, and its details give the reason in place of a number of GB. A model that lilbee did not check yet says `not checked`, and lilbee checks it when you move to it. The terminal app asks before it downloads a model that does not run here. The command line, HTTP and MCP download it and give a warning.
+
+Over HTTP and MCP, each row of the catalog has a `fit` with the answer that lilbee already has: `fits`, `tight` or `wont_run`. A `fit` of `null` means that the model was not checked yet, and `max_fit` keeps such a model.
+
+lilbee now asks the engine whether it can load each model that the catalog offers first. It reads only the start of the file for this. When the engine refuses one, for example because a part of the file is missing, the terminal app shows the next model in its place. A pull of the refused model stops before the download and says why, from the terminal app, the command line, HTTP and MCP.
+
+A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
+
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
 When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` in the folder's `.lilbee`, neither at once nor when the file changes later. The session keeps its values, the other settings of that file apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
