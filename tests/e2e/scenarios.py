@@ -28,7 +28,7 @@ FIXTURE_DIR = HERE / "fixtures" / "data"
 ISSUE_REF = re.compile(r"#[1-9]\d*")
 ENGINE_CELL_RECIPE = "engine-cell"
 RECIPES = frozenset({ENGINE_CELL_RECIPE})
-SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat", "hub"})
+SETUP_KEYS = frozenset({"data", "config", "env", "files", "chat", "hub", "broken_model"})
 SCENARIO_KEYS = frozenset(
     {
         "id",
@@ -220,6 +220,8 @@ class Setup:
     # Start the scripted chat server and point the chat model at it.
     chat: ChatMode | None = None
     hub: HubSource = HubSource.RECORDED
+    # The repository whose model files the engine refuses; it needs the recorded Hub.
+    broken_model: str = ""
 
 
 @dataclass(frozen=True)
@@ -497,6 +499,9 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
         hub = HubSource(raw.get("hub", HubSource.RECORDED))
     except ValueError as exc:
         raise ScenarioError(f"{where}: hub must be recorded or live") from exc
+    broken_model = str(raw.get("broken_model", ""))
+    if broken_model and hub is HubSource.LIVE:
+        raise ScenarioError(f"{where}: broken_model needs the recorded hub")
     return Setup(
         data=data,
         config=dict(raw.get("config", {})),
@@ -504,6 +509,7 @@ def _setup(raw: dict[str, Any], where: str) -> Setup:
         files=files,
         chat=chat,
         hub=hub,
+        broken_model=broken_model,
     )
 
 

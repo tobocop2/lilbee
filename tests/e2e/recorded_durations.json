@@ -1,4 +1,5 @@
 {
+    "tests/e2e/test_scenarios_run.py::test_scenario[cli-broken-model:pull]": 15.0,
     "tests/e2e/test_scenarios_run.py::test_scenario[cli-local:acp]": 6.5,
     "tests/e2e/test_scenarios_run.py::test_scenario[cli-local:engines]": 16.5,
     "tests/e2e/test_scenarios_run.py::test_scenario[cli-local:init-and-reset]": 8.6,
@@ -35,6 +36,7 @@
     "tests/e2e/test_scenarios_run.py::test_scenario[tui-catalog-toggle:flip-keys]": 30.5,
     "tests/e2e/test_scenarios_run.py::test_scenario[tui-catalog-toggle:info-engine]": 29.8,
     "tests/e2e/test_scenarios_run.py::test_scenario[tui-catalog:browse]": 56.3,
+    "tests/e2e/test_scenarios_run.py::test_scenario[tui-catalog:fit-label]": 35.0,
     "tests/e2e/test_scenarios_run.py::test_scenario[tui-chat-mode:pills]": 24.7,
     "tests/e2e/test_scenarios_run.py::test_scenario[tui-chat-scroll:transcript-keys]": 44.2,
     "tests/e2e/test_scenarios_run.py::test_scenario[tui-chat:slash-notices]": 62.5,

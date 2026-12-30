@@ -7,6 +7,12 @@ Each scenario has its own empty Hugging Face folder and no token, so a request t
 file would hide reaches the proxy. A file download is never recorded: a scenario that downloads
 takes the live Hub.
 
+lilbee reads the file sizes and the header of a model to judge it, and which models it reads depends
+on the memory and the speed of the machine. So only the models in ``JUDGED_MODELS`` have those
+answers. To the same question about any other model the answer is 404, and the catalog shows it as
+not checked on every machine. The ``broken_model`` of a scenario names a repository whose files the
+engine refuses.
+
 A run with ``LILBEE_E2E_HUB_RECORD=1`` records each request that the folder lacks:
 ``make test-e2e-recorded LILBEE_E2E_HUB_RECORD=1``. To record every answer again, delete
 ``tests/e2e/fixtures/hub`` first, then change the model names that the scenarios expect to the
@@ -26,6 +32,7 @@ from types import TracebackType
 import certifi
 
 from tests.e2e.hub_store import (
+    BROKEN_ENV,
     DIR_ENV,
     FAILURES_ENV,
     HUB_HOSTS,
@@ -58,10 +65,13 @@ def _free_port() -> int:
 class RecordedHub:
     """A proxy for the run of one scenario; `env` sends lilbee's Hub requests to it."""
 
-    def __init__(self, scenario_id: str, work: Path, folder: Path = HUB_DIR) -> None:
+    def __init__(
+        self, scenario_id: str, work: Path, folder: Path = HUB_DIR, *, broken_model: str = ""
+    ) -> None:
         self._scenario_id = scenario_id
         self._work = work
         self._folder = folder
+        self._broken_model = broken_model
         self._failures = work / "hub-failures.txt"
         self._process: subprocess.Popen[bytes] | None = None
         self.env: dict[str, str] = {}
@@ -90,6 +100,7 @@ class RecordedHub:
             **os.environ,
             DIR_ENV: str(self._folder),
             FAILURES_ENV: str(self._failures),
+            BROKEN_ENV: self._broken_model,
         }
         log = self._work / "hub-proxy.log"
         with log.open("wb") as sink:
