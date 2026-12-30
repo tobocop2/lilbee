@@ -1255,14 +1255,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _check_picks(self, chosen: list[str], shown: list[str]) -> None:
         """Check *chosen*, then *shown* inside the header limit, while the catalog is in front."""
         app = self.app
-        answered: list[str] = []
+        refused: list[str] = []
 
         def _answer(model: CatalogModel, verdict: LoadVerdict) -> None:
-            answered.append(model.hf_repo)
             if verdict.answer is LoadAnswer.REFUSED:
+                refused.append(model.hf_repo)
                 text = msg.CATALOG_PICK_REFUSED.format(name=model.display_name)
                 call_from_thread(app, self.notify, text, severity="warning")
-            call_from_thread(app, self._restamp_picks)
+                call_from_thread(app, self._fetch_families)
+            else:
+                call_from_thread(app, self._restamp_fit)
 
         def _left() -> bool:
             return app.screen is not self
@@ -1277,13 +1279,9 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 self._picks.shown.update(shown)
         finally:
             self._picks.running = False
-        if answered:
-            call_from_thread(app, self._restamp_picks)
-
-    def _restamp_picks(self) -> None:
-        """Rebuild the rows so each pick shows what the engine said."""
-        if self.is_attached:
-            self._fetch_families()
+        if refused:
+            # The picks that took the places of the refused ones have no answer yet.
+            call_from_thread(app, self._start_pick_check)
 
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
     def _fetch_frontier_models(self) -> list[FrontierCatalogRow]:
@@ -2568,6 +2566,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _offer_formats(self, model: CatalogModel) -> None:
         """Work out the format rows off the UI thread (a safetensors row reads the Hub)."""
         rows = format_rows(model, self._fit_budget, LayoutProbes(get_services().hf_client))
+        if model.featured and load_answer(model.hf_repo) is not LoadAnswer.ACCEPTED:
+            rows = [r if r.fit is FitLevel.WONT_RUN else replace(r, fit=None) for r in rows]
         call_from_thread(self, self._pick_format, model, rows)
 
     def _pick_format(self, model: CatalogModel, rows: list[FormatRow]) -> None:

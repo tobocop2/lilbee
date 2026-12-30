@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,8 +10,9 @@ from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
 from textual.errors import NoWidget
 
-from lilbee.catalog.types import LoadAnswer
+from lilbee.catalog.types import LoadAnswer, ModelFormat
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.format_rows import FormatRow
 from lilbee.cli.tui.screens import catalog as screen_mod
 from lilbee.cli.tui.screens.catalog_utils import LocalCatalogRow
 from lilbee.cli.tui.widgets import catalog_card_shared, catalog_detail, model_list
@@ -129,19 +131,20 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
         monkeypatch.setattr(screen, "_highlighted_refs", lambda: ["a/third"])
         monkeypatch.setattr(screen, "_refs_on_screen", lambda: ["a/first", "a/third", "a/second"])
         monkeypatch.setattr(screen, "notify", lambda text, **_: notices.append(str(text)))
-        monkeypatch.setattr(screen, "_restamp_picks", lambda: None)
+        restamps: list[str] = []
+        monkeypatch.setattr(screen, "_restamp_fit", lambda: restamps.append("fit"))
+        monkeypatch.setattr(screen, "_fetch_families", lambda: restamps.append("families"))
         await pilot.app.push_screen(screen)
         await pilot.pause()
         screen._start_pick_check()
         await screen.workers.wait_for_complete()
         await pilot.pause()
 
-        assert runs == [([], False), (["a/first", "a/third", "a/second"], True)]
+        # The first run is all inside the limit; the refusal starts one more run.
+        assert runs[:2] == [([], False), (["a/first", "a/third", "a/second"], True)]
         assert notices == [msg.CATALOG_PICK_REFUSED.format(name="a/second")]
-
+        assert restamps.count("families") == 1 and restamps.count("fit") >= 2
         # A pick the limit left out is read when it is highlighted, and only once.
-        screen._start_pick_check()
-        await screen.workers.wait_for_complete()
         assert runs[2:] == [(["a/third"], False), ([], True)]
         screen._start_pick_check()
         await screen.workers.wait_for_complete()
@@ -152,6 +155,37 @@ async def test_the_catalog_asks_about_the_highlighted_and_the_shown_picks(
         screen._start_pick_check()
         await screen.workers.wait_for_complete()
         assert len(runs) == 4
+
+
+@pytest.mark.parametrize(
+    ("featured", "answer", "claims"),
+    [(True, None, False), (True, LoadAnswer.ACCEPTED, True), (False, None, True)],
+)
+async def test_the_format_picker_claims_no_fit_for_a_pick_not_accepted(
+    monkeypatch: pytest.MonkeyPatch, featured: bool, answer: LoadAnswer | None, claims: bool
+) -> None:
+    rows = [
+        FormatRow(ModelFormat.GGUF, True, "llama", 10, FitLevel.FITS, None),
+        FormatRow(ModelFormat.MLX, False, "mlx", 10, FitLevel.WONT_RUN, None),
+    ]
+    monkeypatch.setattr(screen_mod, "unchecked_picks", tuple)
+    monkeypatch.setattr(screen_mod, "format_rows", lambda *a: rows)
+    monkeypatch.setattr(screen_mod, "load_answer", lambda ref: answer)
+    async with _App().run_test(size=(120, 40)) as pilot:
+        screen = screen_mod.CatalogScreen()
+        await pilot.app.push_screen(screen)
+        await pilot.pause()
+        picked: list[list[FormatRow]] = []
+        monkeypatch.setattr(screen, "_pick_format", lambda model, shown: picked.append(shown))
+
+        model = MagicMock(featured=featured, hf_repo="a/b")
+        await asyncio.to_thread(screen._offer_formats, model)
+        await pilot.pause()
+
+        assert [row.fit for row in picked[0]] == [
+            FitLevel.FITS if claims else None,
+            FitLevel.WONT_RUN,
+        ]
 
 
 async def test_the_catalog_reads_its_rows_from_the_tab_in_front(monkeypatch) -> None:
@@ -166,8 +200,6 @@ async def test_the_catalog_reads_its_rows_from_the_tab_in_front(monkeypatch) -> 
 
         assert screen._highlighted_refs() == ["a/two"]
         assert screen._refs_on_screen() == ["a/one", "a/two"]
-
-        screen._restamp_picks()
 
 
 def test_the_drawer_shows_no_chip_glyph_for_a_size_of_an_unchecked_row() -> None:
