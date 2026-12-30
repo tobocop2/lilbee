@@ -14,6 +14,7 @@ from textual.containers import VerticalScroll
 from textual.errors import NoWidget
 from textual.pilot import Pilot
 from textual.widgets import Static, TabbedContent
+from textual.worker import get_current_worker
 
 from conftest import make_test_catalog_model
 from lilbee.app.services import get_services
@@ -322,12 +323,12 @@ async def test_an_answer_that_lands_after_the_catalog_closed_changes_nothing(
 ) -> None:
     judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
     async with _catalog() as (pilot, screen):
-        app = pilot.app
-        await app.pop_screen()
+        assert await wait_until(pilot, lambda: judge.asked == ["org/a"], timeout=30.0)
+        await pilot.app.pop_screen()
         judge.release.set()
+        assert await wait_until(pilot, lambda: not screen._fit.running, timeout=30.0)
         await settle_workers(pilot)
 
-        assert not screen._fit.running
         assert judge.asked == ["org/a"]
 
 
@@ -477,15 +478,22 @@ async def test_the_list_judges_the_row_under_its_cursor(
 async def test_the_picks_show_when_the_kept_answers_cannot_be_read(
     judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    checks: list[str] = []
+
     def unread(_self: object) -> KeptFits:
+        checks.append(get_current_worker().name)
         raise OSError("no such folder")
 
     monkeypatch.setattr(fit_judge.FitJudge, "kept", unread)
     async with _catalog() as (pilot, screen):
-        await settle_workers(pilot)
+        # The check ends with the error of the read, so a wait for its worker raises it.
+        assert await wait_until(
+            pilot,
+            lambda: screen_mod._WORKER_CHECK_FITS in checks and not screen._fit.running,
+            timeout=30.0,
+        )
 
         assert _names(screen) == "a b c d"
-        assert not screen._fit.running
 
 
 async def test_a_changed_setting_judges_the_rows_again(
