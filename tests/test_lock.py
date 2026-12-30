@@ -46,6 +46,7 @@ from lilbee.runtime.lock import (
     write_lock,
 )
 from tests._async_wait import poll_until
+from tests._clock import CLOCK_TICK_S
 from tests.conftest import (
     cancel_set_when_the_sync_lock_is_granted,
     read_takes_hooked,
@@ -226,7 +227,7 @@ class TestWriteLock:
         mutex._closed = True
         begun = time.monotonic()
         assert not mutex.acquire(timeout=0.3)
-        assert time.monotonic() - begun >= 0.3
+        assert time.monotonic() - begun >= 0.3 - CLOCK_TICK_S
 
     def test_an_exit_looks_at_the_lock_until_the_write_ends(self, monkeypatch, tmp_path):
         """The write ends only after the exit found the lock busy three times."""

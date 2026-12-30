@@ -23,6 +23,7 @@ from lilbee.modelhub.model_manager import discovery
 from lilbee.modelhub.model_manager.core import ModelManager
 from lilbee.providers.local_servers import OLLAMA
 from lilbee.server.handlers import models as handlers
+from tests._clock import CLOCK_TICK_S
 from tests.conftest import make_hf_client, make_mock_services
 
 pytestmark = pytest.mark.real_discovery_http
@@ -179,7 +180,7 @@ def test_details_give_up_on_a_server_that_does_not_answer(
     # Longer than the two seconds a server gets, far shorter than no limit at all.
     asked.join(timeout=20)
     assert shown == [None]
-    assert time.monotonic() - started >= 2.0
+    assert time.monotonic() - started >= 2.0 - CLOCK_TICK_S
 
 
 def test_the_wait_a_caller_sets_reaches_the_server_request(

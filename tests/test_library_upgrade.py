@@ -38,6 +38,7 @@ from lilbee.runtime.progress import (
     UpgradeTable,
 )
 from lilbee.server import auth as auth_mod
+from tests._clock import CLOCK_TICK_S
 from tests._toasts import posted_toasts
 from tests.test_store import _meta_rows, _path_keyed_tables
 
@@ -295,7 +296,7 @@ class TestStoreReportsTheUpgrade:
             6,
         )
         assert (progress.table, progress.rows) == (UpgradeTable.SOURCES, 2)
-        assert progress.elapsed_s >= 0.3
+        assert progress.elapsed_s >= 0.3 - CLOCK_TICK_S
         assert is_open is False
 
     def test_the_health_of_a_library_not_open_opens_nothing(self, library):
