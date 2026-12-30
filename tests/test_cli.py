@@ -4681,7 +4681,7 @@ class TestAskNamesTheMissingEngine:
         assert result.exit_code == 1
         flat = " ".join(result.output.split())
         assert f"No installed engine loads the gguf format of {ref}." in flat
-        assert "Run lilbee engine list to see the installed engines." in flat
+        assert "llama.cpp or ik_llama.cpp or mistral.rs or openvino loads it." in flat
 
 
 class TestAskWithoutEmbedder:

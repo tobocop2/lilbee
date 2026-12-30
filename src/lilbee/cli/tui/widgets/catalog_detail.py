@@ -206,7 +206,8 @@ def _format_engine(
     name = _engine_name(installed_ref or replace(model, format=fmt).pull_ref)
     if name is not None:
         return engine_mark(name)
-    options = engine_service.engine_options(replace(model, format=fmt).pull_ref)
+    picked = replace(model, format=fmt)
+    options = engine_service.engine_options(picked.pull_ref, declared=picked.declared)
     missing = [o for o in options if o.name != AUTO and not o.installed]
     if not missing:
         return Content(msg.CATALOG_FORMAT_NO_ENGINE)

@@ -157,13 +157,15 @@ class TestEngineUseBoundary:
     def test_qualified_ref_names_the_configured_model(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        chosen: list[tuple[str, str]] = []
+        chosen: list[tuple[str, str, WorkerRole]] = []
         monkeypatch.setattr(
-            engine_service, "use", lambda model, name, confirmed=False: chosen.append((model, name))
+            engine_service,
+            "use",
+            lambda model, name, confirmed=False, role=None: chosen.append((model, name, role)),
         )
         config = SimpleNamespace(chat_model="org/repo/f.gguf")
         engine_service.use_for_role(WorkerRole.CHAT, "org/repo/f.gguf#gguf", "auto", config)
-        assert chosen == [("org/repo/f.gguf", "auto")]
+        assert chosen == [("org/repo/f.gguf", "auto", WorkerRole.CHAT)]
 
     def test_a_different_model_is_still_refused(self) -> None:
         config = SimpleNamespace(chat_model="org/repo/f.gguf")
@@ -288,7 +290,7 @@ class TestAdoptEmbedder:
 
 _NO_ENGINE_SENTENCE = (
     "No installed engine loads the safetensors format of org/repo#safetensors. "
-    "Run lilbee engine list to see the installed engines."
+    "mistral.rs or tei loads it. Run lilbee engine install mistral.rs."
 )
 
 

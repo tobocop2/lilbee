@@ -17,10 +17,12 @@ from lilbee.app.engine_choice import (
     CHOICES_KEY,
     add_pick_choices,
     choices_with,
+    choosable_names,
     default_engine,
     engine_a_pick_saves,
     engine_for_format,
     listing_names,
+    refusal_for,
     resolve_engines,
     stored_choices,
 )
@@ -788,14 +790,18 @@ def _bundled_backend(name: EngineName) -> str:
 
 
 def engine_options(
-    model: str, reads: EngineReads | None = None, role: WorkerRole | None = None
+    model: str,
+    reads: EngineReads | None = None,
+    role: WorkerRole | None = None,
+    declared: DeclaredArch | None = None,
 ) -> list[EngineOption]:
     """The rows a surface shows to choose the engine of *model*: ``auto``, then each engine.
 
     An engine row appears for an engine that loads the format of *model* and that the host
     gate lets this host run, whether or not a build of it is installed. With *role*, only an
-    engine that can serve the role appears. A caller that asks for many models passes one
-    ``read_engines()`` result, so the store is read once.
+    engine that can serve the role appears. An engine that does not list the architecture of
+    the model has no row; *declared* states it for a model that is not on disk. A caller that
+    asks for many models passes one ``read_engines()`` result, so the store is read once.
     """
     fmt = model_format(model)
     reads = reads or read_engines()
@@ -813,7 +819,9 @@ def engine_options(
             rows.append(EngineOption(str(name), bundled=adapter.bundled, backend=backend))
         elif _install_gate(name).ok:
             rows.append(_missing_option(name, adapter))
-    return rows
+    names = [row.name for row in rows if row.name != AUTO]
+    able = choosable_names(cfg, model, names, role, reads.offered, declared)
+    return [row for row in rows if row.name == AUTO or row.name in able]
 
 
 @dataclass(frozen=True)
@@ -887,8 +895,13 @@ def pull_declared(model: CatalogModel) -> DeclaredArch:
     """
     if model.declared.stated or model.format is ModelFormat.GGUF:
         return model.declared
-    model_type, classes = config_identifiers(read_model_config(model.hf_repo))
-    return DeclaredArch(model.format, model_type=model_type, classes=classes)
+    return hub_declared(model.hf_repo, model.format)
+
+
+def hub_declared(hf_repo: str, fmt: ModelFormat) -> DeclaredArch:
+    """The architecture the Hub states for a folder model; blocks on the network."""
+    model_type, classes = config_identifiers(read_model_config(hf_repo))
+    return DeclaredArch(fmt, model_type=model_type, classes=classes)
 
 
 def save_pick(ref: str, role: WorkerRole, declared: DeclaredArch | None = None) -> None:
@@ -1329,7 +1342,7 @@ def use_for_role(
         )
     if name != AUTO:
         _require_serves(_engine_name(name), role, model)
-    return use(model, name, confirmed)
+    return use(model, name, confirmed, role)
 
 
 def _require_serves(name: EngineName, role: WorkerRole, model: str) -> None:
@@ -1375,7 +1388,7 @@ def _placed_target(role: WorkerRole) -> RoleTarget:
     return entry.device_target
 
 
-def use(model: str, name: str, confirmed: bool = False) -> str:
+def use(model: str, name: str, confirmed: bool = False, role: WorkerRole | None = None) -> str:
     """Store the engine for *model*; ``auto`` removes it. Refuses an engine that cannot run it."""
     if not model.strip():
         raise EngineRefusedError("Give the model to choose an engine for.")
@@ -1389,6 +1402,8 @@ def use(model: str, name: str, confirmed: bool = False) -> str:
                 f"Engine {name} cannot load the {fmt} format of {model}. "
                 f"Choose an engine that loads {fmt}."
             )
+        if refusal := refusal_for(cfg, model, engine, role, installed):
+            raise EngineRefusedError(refusal)
 
     candidate = cfg.model_copy(
         update={"engine_choices": choices_with(cfg.engine_choices, model, name)}

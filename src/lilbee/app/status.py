@@ -9,8 +9,10 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from lilbee.app.engine_choice import EngineBook
 from lilbee.app.services import get_services
 from lilbee.app.settings import chunk_drift, scanned_pages_state
+from lilbee.core.client_text import TwoSided
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType, OcrMode
 from lilbee.core.system import LOCAL_ROOT_DIRNAME, default_data_dir
@@ -25,6 +27,7 @@ from lilbee.providers.serving import (
     UNKNOWN_VERSION,
     ServingEngine,
     role_serving,
+    routes_native,
 )
 from lilbee.runtime.engine_lock import machine_engine_dir
 
@@ -160,6 +163,8 @@ class ServingStatus(BaseModel):
     model: str
     engine: str
     version: str
+    notice: TwoSided | None = None
+    """Why the role has no engine; None when it has one."""
 
 
 class StatusResult(BaseModel):
@@ -210,13 +215,22 @@ def serving_roles() -> list[ServingStatus]:
     for role, model in configured:
         if not model:
             continue
+        notice = None
         try:
             served = role_serving(role, model)
+            if served.engine == UNKNOWN_ENGINE and routes_native(model):
+                notice = EngineBook(cfg).read().notices.get(role)
         except OSError:
             log.warning("Cannot read the engine of the %s role", role.value, exc_info=True)
             served = ServingEngine(UNKNOWN_ENGINE, UNKNOWN_VERSION)
         rows.append(
-            ServingStatus(role=role, model=model, engine=served.engine, version=served.version)
+            ServingStatus(
+                role=role,
+                model=model,
+                engine=served.engine,
+                version=served.version,
+                notice=notice,
+            )
         )
     return rows
 

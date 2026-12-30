@@ -387,6 +387,31 @@ def test_the_repair_never_selects_an_engine_that_does_not_list_the_model(
     assert _COMMAND.findall(reason) == commands, reason
 
 
+def test_the_repair_names_no_engine_that_lists_the_model_for_another_role_only(
+    launched: list[_Launched], repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = collect(system="Linux", machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None)
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: host)
+    # mistral.rs lists this class for chat and not for embed.
+    stated = DeclaredArch(ModelFormat.SAFETENSORS, model_type="phi3", classes=("Phi3ForCausalLM",))
+    monkeypatch.setattr(
+        "lilbee.app.engine_choice._installed_arch",
+        lambda _config, ref: stated if ref == _SAFETENSORS_REF else None,
+    )
+
+    reason = _skip_reason(
+        monkeypatch,
+        repo,
+        WorkerRole.EMBED,
+        _SAFETENSORS_REF,
+        ModelFormat.SAFETENSORS,
+        _WITH_MISTRAL,
+        {},
+    )
+
+    assert _COMMAND.findall(reason) == [], reason
+
+
 @pytest.mark.parametrize("choices", [{}, {_OPENVINO_REF: "ovms"}], ids=["none", "stored"])
 def test_an_engine_that_cannot_be_installed_gets_no_command(
     launched: list[_Launched],

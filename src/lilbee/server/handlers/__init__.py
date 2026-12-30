@@ -274,6 +274,8 @@ async def gpu_stats_stream(
 async def status() -> StatusResponse:
     """Return config, sources, and chunk counts."""
     raw = await asyncio.to_thread(gather_status)
+    for served in raw.serving:
+        served.notice = served.notice and name_routes(served.notice)
     return StatusResponse(**raw.model_dump(exclude_none=True))
 
 

@@ -1241,7 +1241,7 @@ class TestProvider:
         code, message = warnings[0]
         assert code is WarningCode.ENGINE_FALLBACK
         assert message.startswith("For chat: No installed engine loads the mlx format")
-        assert "Run lilbee engine list" in message
+        assert "mlx loads it." in message
 
     def test_reload_gives_one_warning_for_a_role_with_no_engine(
         self, spy: SpyEngine, model_file: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

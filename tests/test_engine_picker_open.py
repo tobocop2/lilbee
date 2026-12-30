@@ -280,7 +280,9 @@ async def _drive(
     from lilbee.cli.tui.widgets import fleet_body, gpu_fleet_panel
 
     monkeypatch.setattr(
-        engine_service, "engine_options", lambda _model, reads=None, role=None: list(rows)
+        engine_service,
+        "engine_options",
+        lambda _model, reads=None, role=None, declared=None: list(rows),
     )
     monkeypatch.setattr(fleet_body, "get_placement", _fleet_view)
     monkeypatch.setattr(gpu_fleet_panel, "probe_gpu_stats", lambda devices: {})
@@ -297,7 +299,12 @@ async def test_each_opener_asks_only_for_engines_that_serve_the_role(
     app = app_cls()
     asked: list[WorkerRole | None] = []
 
-    def _options(_model: str, reads: object = None, role: WorkerRole | None = None):
+    def _options(
+        _model: str,
+        reads: object = None,
+        role: WorkerRole | None = None,
+        declared: object = None,
+    ):
         asked.append(role)
         return _rows(LLAMA, LEMONADE_BY_HAND)
 

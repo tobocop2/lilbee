@@ -15,7 +15,7 @@ from rich.progress import BarColumn, TextColumn, TimeRemainingColumn
 from rich.table import Table
 from rich.text import Text
 
-from lilbee.app.download_label import download_target, pull_wire_fields
+from lilbee.app.download_label import pull_target, pull_wire_fields
 from lilbee.app.model_description import ModelDescription
 from lilbee.app.model_facts import ModelFacts
 from lilbee.app.models import (
@@ -326,7 +326,7 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
         ) as progress:
             line = f"Downloading {ref}"
             if src is ModelSource.NATIVE:
-                line = download_target(ref).label(line)
+                line = pull_target(ref).label(line)
             task_id = progress.add_task(line, total=100, detail="")
 
             def on_update(p: DownloadProgress) -> None:

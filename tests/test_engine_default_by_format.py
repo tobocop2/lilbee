@@ -269,13 +269,14 @@ def test_auto_names_the_engine_that_a_run_of_this_model_takes(
     assert (engine, missing) == (str(_TEI), None)
 
 
-def test_a_preference_stands_when_no_installed_engine_lists_the_model(
+def test_a_preference_gives_way_when_no_installed_engine_lists_the_model(
     host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host(_L, _MIS)
     monkeypatch.setattr(engine_choice, "_installed_arch", lambda _config, _ref: _BERT)
     cfg.preferred_engine = str(_MIS)
-    assert _runs_on(SAFETENSORS_REF, WorkerRole.EMBED) == _MIS
+    assert _runs_on(SAFETENSORS_REF, WorkerRole.EMBED) is None
+    assert "tei loads it. Run lilbee engine install tei." in _notice()
 
 
 def _notice(role: WorkerRole = WorkerRole.EMBED) -> str:
@@ -409,14 +410,14 @@ def test_a_role_that_no_engine_serves_here_does_not_blame_the_architecture(
     assert "architecture" not in notice
 
 
-def test_a_lone_engine_of_another_format_is_told_about_the_format(
+def test_a_lone_engine_of_another_format_is_told_about_the_architecture(
     host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host(_L)
     _declares(monkeypatch, _BERT)
     assert _notice() == (
-        f"For embed: No installed engine loads the safetensors format of {SAFETENSORS_REF}. "
-        "Run lilbee engine list to see the installed engines."
+        f"For embed: No installed engine loads the architecture of {SAFETENSORS_REF}. "
+        "tei loads it. Run lilbee engine install tei."
     )
 
 

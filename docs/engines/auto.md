@@ -35,6 +35,18 @@ list that architecture. If only an engine that is not installed lists it, the mo
 default. If no engine that can run on this computer lists it, the model has no default
 either. If lilbee cannot read the architecture, it skips no engine for this reason.
 
+## A choice of an engine that cannot load the model
+
+lilbee refuses a choice of an engine that does not list the architecture of the model, and
+names the engines that do. A choice that is already saved, or a preferred engine, gives way
+to an installed engine that lists it. If no installed engine does, the role has no engine
+and `lilbee status` says why.
+
+lilbee refuses nothing when it cannot know the answer: the engine has no list of
+architectures, or the architecture of the model cannot be read. If you set
+`llama_server_path`, `llama.cpp` is not refused for an architecture that another engine
+lists, because your build can be newer than the list.
+
 For `gguf` and `mlx` models, lilbee chooses the default from two engines only:
 
 - On Apple Silicon (macOS on arm64), `mlx` comes first, if it is installed.
@@ -93,7 +105,7 @@ shows one of six notices. `lilbee engine roles` starts each notice with
   `Engine ik_llama.cpp loads the gguf format of org/repo but cannot run on this computer. Xeon lacks AVX2. ik_llama.cpp needs a CPU with AVX2 or NEON.`
   The notice names every such engine. It does not tell you to install an engine.
 - If no installed engine loads the format, the notice is, for example,
-  `No installed engine loads the safetensors format of org/repo. Run lilbee engine list to see the installed engines.`
+  `No installed engine loads the safetensors format of org/repo. mistral.rs or tei loads it. Run lilbee engine install mistral.rs.`
 
 The text `of org/repo` shows only when lilbee knows the name of the model.
 

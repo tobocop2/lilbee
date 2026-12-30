@@ -319,6 +319,8 @@ class ServingInfo(BaseModel):
     model: str
     engine: str
     version: str
+    notice: str | None = None
+    """Why the role has no engine; absent when it has one."""
 
 
 class StatusResponse(BaseModel):

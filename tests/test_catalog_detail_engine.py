@@ -88,7 +88,7 @@ def _engines(monkeypatch: pytest.MonkeyPatch, installed: dict[ModelFormat, str])
 def _options(monkeypatch: pytest.MonkeyPatch, options: list[EngineOption]) -> list[str]:
     asked: list[str] = []
 
-    def _fake(ref: str) -> list[EngineOption]:
+    def _fake(ref: str, declared: object = None) -> list[EngineOption]:
         asked.append(ref)
         return [EngineOption("auto"), *options]
 

@@ -856,6 +856,23 @@ def test_the_probes_answer_unknown_without_running_the_binary(tmp_path: Path) ->
     assert "mistral.rs" in MISTRAL.identity(tmp_path / "mistralrs")
 
 
+@pytest.mark.parametrize(
+    ("arch", "roles"),
+    [
+        ("lfm2", {None, WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.VISION}),
+        # Loads with a projector; the text loader for it refuses the window flag chat gets.
+        ("gemma3", {None, WorkerRole.VISION}),
+    ],
+)
+def test_the_role_decides_the_gguf_architectures(arch: str, roles: set[WorkerRole | None]) -> None:
+    listed = {
+        role
+        for role in (None, WorkerRole.CHAT, WorkerRole.EMBED, WorkerRole.VISION)
+        if arch in MISTRAL.arch_set(ModelFormat.GGUF, role, session_host()).names
+    }
+    assert listed == roles
+
+
 def make_pack(path: Path, key: str | None = None) -> str:
     """A pack with one executable in bin and an MIT licence; returns its sha256."""
     row = row_for(EngineName.MISTRAL, key)

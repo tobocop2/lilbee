@@ -123,16 +123,14 @@ def test_a_cause_that_holds_for_every_role_names_no_role() -> None:
         "Run lilbee engine list to see the installed engines."
     )
     none = choose_engine(**{**kwargs, "fmt": ModelFormat.MLX, "preferred": "auto"})
-    assert none.notice == (
-        "No installed engine loads the mlx format. "
-        "Run lilbee engine list to see the installed engines."
-    )
+    advice = "mlx loads it. No engine for this model can be installed on this computer. "
+    advice += "mlx is not offered on linux x86_64."
+    assert none.notice == f"No installed engine loads the mlx format. {advice}"
     with_model = choose_engine(
         **{**kwargs, "fmt": ModelFormat.MLX, "preferred": "auto"}, model="org/embedder#mlx"
     )
     assert with_model.notice == (
-        "No installed engine loads the mlx format of org/embedder#mlx. "
-        "Run lilbee engine list to see the installed engines."
+        f"No installed engine loads the mlx format of org/embedder#mlx. {advice}"
     )
     named = choose_engine(
         **{**kwargs, "fmt": ModelFormat.MLX, "preferred": "auto"}, role=WorkerRole.EMBED

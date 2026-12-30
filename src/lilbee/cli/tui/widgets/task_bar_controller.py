@@ -762,7 +762,9 @@ def _pull_key_prefixes(ref: str) -> tuple[str, ...]:
 
 def download_label(model: CatalogModel) -> str:
     """The display name of *model* with the format and engine of its download."""
-    return download_target(model.pull_ref, TASK_ROLE.get(model.task)).label(model.display_name)
+    role = TASK_ROLE.get(model.task)
+    target = download_target(model.pull_ref, role, declared=model.declared)
+    return target.label(model.display_name)
 
 
 def _download_target(

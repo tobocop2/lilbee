@@ -44,5 +44,7 @@ def test_the_download_needs_no_engine_and_the_load_names_the_fix(models_dir: Pat
     assert path.name == "model.safetensors"
     assert path.stat().st_size > 0
     assert [m.ref for m in ModelRegistry(models_dir).list_installed()] == [_REF]
-    with pytest.raises(NoEngineError, match="No installed engine loads the safetensors format"):
+    with pytest.raises(NoEngineError) as refused:
         engine_choice.engine_for_ref(_REF, cfg)
+    assert f"No installed engine loads the architecture of {_REF}." in str(refused.value)
+    assert "Run lilbee engine install mistral.rs." in str(refused.value)

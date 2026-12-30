@@ -253,7 +253,8 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
     yield _label_line("Reranker", reranker)
     for served in status.serving:
         yield _label_line(
-            f"{served.role.value.capitalize()} engine", f"{served.engine} {served.version}"
+            f"{served.role.value.capitalize()} engine",
+            full_text(served.notice or f"{served.engine} {served.version}"),
         )
     if status.chat_ctx is not None:
         yield _label_line(

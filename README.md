@@ -360,10 +360,10 @@ Each engine loads its own set of architectures, and the table below comes from t
 | `gpt_neox_japanese` | OpenVINO Model Server |
 | `gptj` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `gptneox` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
-| `granite` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `granite` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `granite_swa` | llama.cpp |
 | `granitehybrid` | llama.cpp, mistral.rs, MLX |
-| `granitemoe` | llama.cpp, ik_llama.cpp, MLX, OpenVINO Model Server |
+| `granitemoe` | llama.cpp, ik_llama.cpp, mistral.rs, MLX, OpenVINO Model Server |
 | `graniteswitch` | llama.cpp |
 | `grok` | llama.cpp, ik_llama.cpp |
 | `grovemoe` | llama.cpp |

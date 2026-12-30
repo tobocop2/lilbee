@@ -13,6 +13,7 @@ from lilbee._generated.engine_archs import (
     MISTRALRS_CHAT_CLASSES,
     MISTRALRS_EMBED_CLASSES,
     MISTRALRS_GGUF_ARCHS,
+    MISTRALRS_GGUF_VISION_ARCHS,
     MISTRALRS_VISION_CLASSES,
 )
 from lilbee._generated.engine_pins import MISTRALRS_VERSION
@@ -333,7 +334,10 @@ class MistralAdapter:
 
     def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
         if fmt is ModelFormat.GGUF:
-            return ArchSet(ArchKey.GGUF, MISTRALRS_GGUF_ARCHS)
+            # A projector beside the file opens more architectures, to vision only.
+            projected = role in (None, WorkerRole.VISION)
+            vision = MISTRALRS_GGUF_VISION_ARCHS if projected else frozenset()
+            return ArchSet(ArchKey.GGUF, MISTRALRS_GGUF_ARCHS | vision)
         names = _CLASSES.get(role) if role is not None else None
         return ArchSet(ArchKey.CLASSES, names or frozenset().union(*_CLASSES.values()))
 

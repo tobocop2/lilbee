@@ -226,7 +226,9 @@ def test_a_row_built_without_engines_carries_an_empty_list() -> None:
 def _stub_options(
     monkeypatch: pytest.MonkeyPatch, rows: list[EngineOption]
 ) -> Callable[[], tuple[str | None, EngineOption | None]]:
-    monkeypatch.setattr(engine_service, "engine_options", lambda _ref, _reads=None: list(rows))
+    monkeypatch.setattr(
+        engine_service, "engine_options", lambda _ref, _reads=None, declared=None: list(rows)
+    )
     return lambda: engine_service.format_engine("org/repo")
 
 

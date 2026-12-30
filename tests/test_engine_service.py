@@ -236,7 +236,7 @@ def test_the_role_view_of_a_role_with_no_engine_names_the_model_and_format() -> 
     assert (chat.engine, chat.model, chat.format) == (None, MLX_REF, "mlx")
     assert chat.notice == (
         "For chat: No installed engine loads the mlx format of org/repo#mlx. "
-        "Run lilbee engine list to see the installed engines."
+        "mlx loads it. Run lilbee engine install mlx."
     )
 
 

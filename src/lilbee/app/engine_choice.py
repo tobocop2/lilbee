@@ -30,9 +30,9 @@ from lilbee.providers.fleet.engines.choice import (
     NoEngineError,
     RoleEngine,
     choose_engine,
-    engines_loading,
     host_answer,
     installed_engines,
+    listing_advice,
     outdated_engines,
     serving_engines,
 )
@@ -116,7 +116,7 @@ def _listing_engines(
     fmt = model_format(ref)
     every = fmt in INSTALL_DEPENDENT_FORMATS
     # One engine leaves no default to choose between, unless a missing engine may list the model.
-    if len(installed) < _A_CHOICE and not (every and engines_loading(fmt, installed)):
+    if len(installed) < _A_CHOICE and not every:
         return None
     if declared is None or not declared.stated:
         declared = _installed_arch(config, ref)
@@ -126,8 +126,67 @@ def _listing_engines(
     adapters = [adapter for name, adapter in ADAPTERS.items() if every or name in installed]
     able = [a for a in candidates(adapters, declared.format, role) if a.host_gate(host).ok]
     names = frozenset(EngineName(a.name) for a in able if lists(a, declared, role, host))
+    names = _with_custom_build(config, names)
     # With no able engine the cause is the role or the host, not the architecture.
     return names if names or (every and able) else None
+
+
+def _with_custom_build(config: Config, names: frozenset[EngineName]) -> frozenset[EngineName]:
+    """*names* plus llama.cpp when a set binary runs it, whose architectures are not known.
+
+    A model that no engine lists stays listed by none: its choice is not restricted.
+    """
+    if names and config.llama_server_path:
+        return names | {EngineName.LLAMA}
+    return names
+
+
+def refusal_for(
+    config: Config,
+    ref: str,
+    name: EngineName,
+    role: WorkerRole | None,
+    installed: InstalledEngines,
+    declared: DeclaredArch | None = None,
+) -> str:
+    """Why ``use`` refuses engine *name* for the model *ref*; empty when it does not."""
+    role = role or _installed_role(config, ref)
+    # A gated role is proven by a canary on the model file, not by the listed architectures.
+    if role is not None and role not in ADAPTERS[name].served_roles:
+        return ""
+    listed = _listing_engines(config, ref, installed, role, declared)
+    if listed is None or name in listed:
+        return ""
+    host = runnable.session_host()
+    answer = host_answer(name, lambda: host)
+    if not answer.ok:
+        return joined(f"Engine {name} cannot run on this computer. ", answer.reason)
+    advice = listing_advice(listed, installed, host, role)
+    return joined(f"Engine {name} does not support the architecture of {ref}. ", advice)
+
+
+def choosable_names(
+    config: Config,
+    ref: str,
+    names: list[_Name],
+    role: WorkerRole | None,
+    installed: InstalledEngines,
+    declared: DeclaredArch | None = None,
+) -> list[_Name]:
+    """The engines of *names* that ``use`` accepts, now or after their install."""
+    if declared is None or not declared.stated:
+        declared = _installed_arch(config, ref)
+    if declared is None or not declared.stated:
+        return names
+    listed = listing_names(config, ref, names, role, declared)
+
+    def accepted(name: _Name) -> bool:
+        engine = EngineName(name)
+        if engine not in installed:
+            return name in listed
+        return not refusal_for(config, ref, engine, role, installed, declared)
+
+    return [name for name in names if accepted(name)]
 
 
 def listing_names(
@@ -148,6 +207,9 @@ def listing_names(
         return names
     host = runnable.session_host()
     listed = [name for name in names if lists(ADAPTERS[EngineName(name)], declared, role, host)]
+    if listed:
+        custom = _with_custom_build(config, frozenset(EngineName(name) for name in listed))
+        listed = [name for name in names if EngineName(name) in custom]
     return listed if listed or model_format(ref) in INSTALL_DEPENDENT_FORMATS else names
 
 

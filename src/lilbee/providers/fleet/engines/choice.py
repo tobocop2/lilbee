@@ -379,9 +379,53 @@ def _unlisted_notice(
     asked = request[0] if request else AUTO
     missing = sorted((n for n in EngineName if n in listed), key=lambda name: name != asked)
     return joined(
-        f"No installed engine loads the architecture{of_model}. {' or '.join(missing)} loads it. ",
+        f"No installed engine loads the architecture{of_model}. {_loaded_by(missing)} ",
         server_advice(missing, host()),
     )
+
+
+def _loaded_by(names: Sequence[EngineName]) -> str:
+    """The sentence that names the engines that load a model."""
+    return f"{' or '.join(names)} loads it."
+
+
+def listing_advice(
+    listed: frozenset[EngineName],
+    installed: InstalledEngines,
+    host: HostCaps,
+    role: WorkerRole | None,
+) -> str:
+    """The engines that list an architecture and, when none is installed, how to get one."""
+    if not listed:
+        # Another role can have an engine that lists it.
+        for_role = f" for {role.value}" if role else ""
+        return f"No engine that can run on this computer supports it{for_role}."
+    loaders = [name for name in EngineName if name in listed]
+    here = [name for name in loaders if name in installed]
+    if here:
+        return _loaded_by(here)
+    return joined(_loaded_by(loaders), " ", server_advice(loaders, host))
+
+
+def _format_advice(
+    fmt: ModelFormat,
+    installed: InstalledEngines,
+    role: WorkerRole | None,
+    outdated: Collection[EngineName],
+    host: HostSource,
+) -> str:
+    """How to get an engine for *fmt* when no installed engine can take the model."""
+    old = [name for name in sorted(outdated) if fmt in ADAPTERS[name].formats]
+    if old:
+        return joined(*(outdated_advice(name, host()) for name in old), separator=" ")
+    loaders = (
+        serving_engines(fmt, role)
+        if role
+        else [name for name, adapter in ADAPTERS.items() if fmt in adapter.formats]
+    )
+    if engines_loading(fmt, installed) or not loaders:
+        return LIST_HINT
+    return joined(_loaded_by(loaders), " ", server_advice(loaders, host()))
 
 
 def _by_default(
@@ -426,11 +470,20 @@ def _by_default(
             separator=" ",
         )
     else:
-        old = [name for name in outdated if fmt in ADAPTERS[name].formats]
-        advised = [outdated_advice(name, host()) for name in sorted(old)]
-        hint = joined(*advised, separator=" ") or LIST_HINT
-        text = joined(f"No installed engine loads the {fmt} format{of_model}. ", hint)
+        advice = _format_advice(fmt, installed, role, outdated, host)
+        text = joined(f"No installed engine loads the {fmt} format{of_model}. ", advice)
     return EngineChoice(None, joined(f"For {role.value}: ", text) if role else text)
+
+
+def _last_cause(
+    subject: str, of_model: str, answer: HostGate, unsupported: bool
+) -> tuple[str, str]:
+    """Why an engine that loads and serves is not used, and what none of the others does."""
+    if unsupported:
+        reason = f"{subject} does not support the architecture{of_model}."
+        return reason, "loads this architecture"
+    reason = joined(f"{subject} cannot run on this computer. ", answer.reason)
+    return reason, "that loads this model can run on this computer"
 
 
 def choose_engine(
@@ -452,8 +505,8 @@ def choose_engine(
     that holds the reason. An override that is installed but cannot load *fmt*
     gives no engine. A notice names *model* when given. It names *role* only when the
     cause is specific to that role. *listed* holds the engines that list the model's
-    architecture; only the installed ones are defaults, and a preference for another is
-    skipped when there is one. Empty means that no engine for this computer lists it, so
+    architecture; only the installed ones are defaults, and a request for another
+    installed one is not used. Empty means that no engine for this computer lists it, so
     there is no default. ``None`` means that nothing is known, so every installed one stays
     eligible.
     *outdated* holds the engines with a build that is not the pin; a notice names the
@@ -473,7 +526,9 @@ def choose_engine(
         kind is NoticeKind.OVERRIDE_UNUSABLE and role is not None and gates(name, role)
     )
     answer = host_answer(name, host) if loads and serves else PASS
-    if loads and serves and answer.ok:
+    # A gated role is proven by a canary on the model file, not by the listed architectures.
+    unsupported = loads and answer.ok and name not in eligible and _accepts(name, role, fmt)
+    if loads and serves and answer.ok and not unsupported:
         return EngineChoice(EngineName(name), None)
     # A cause that holds for every role names no role, so one engine gives one notice text.
     subject = f"Engine {name}"
@@ -495,8 +550,7 @@ def choose_engine(
         reason = f"{role_subject} does not serve this role."
         left = "serves this role"
     else:
-        reason = joined(f"{subject} cannot run on this computer. ", answer.reason)
-        left = "that loads this model can run on this computer"
+        reason, left = _last_cause(subject, of_model, answer, unsupported)
     default = _default(fmt, host, eligible, role)
     if default is None:
         candidates = _candidates(fmt, eligible, role, host)

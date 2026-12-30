@@ -165,7 +165,7 @@ format, the pull prints a warning after the download. For the reference
 `org/repo#openvino`, with no installed engine that loads it:
 
 ```
-Warning: No installed engine loads the openvino format of org/repo#openvino. Run lilbee engine list to see the installed engines.
+Warning: No installed engine loads the openvino format of org/repo#openvino. openvino or ovms loads it. Run lilbee engine install openvino.
 ```
 
 If an installed engine loads a `gguf` or `mlx` model but is not a default, the warning

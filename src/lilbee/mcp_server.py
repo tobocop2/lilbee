@@ -617,7 +617,10 @@ def status() -> dict[str, Any]:
     upgrade = get_services().store.upgrade_progress()
     if upgrade is not None:
         return {"detail": UPGRADE_HEADLINE, "upgrade": upgrade.model_dump(mode="json")}
-    result = gather_status().model_dump()
+    gathered = gather_status()
+    for served in gathered.serving:
+        served.notice = served.notice and _name_tools(served.notice)
+    result = gathered.model_dump()
     drift = index_drift_warning()
     result["warnings"] = warnings_payload(name_warnings([drift] if drift else [], _name_tools))
     return result

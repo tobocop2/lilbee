@@ -180,7 +180,10 @@ def test_not_installed_with_no_fallback_names_the_format() -> None:
 def test_auto_with_no_engine_returns_text_and_require_raises() -> None:
     got = _ask(fmt=ST)
     assert got.name is None
-    assert got.notice == (f"No installed engine loads the safetensors format. {LIST_HINT}")
+    assert got.notice == (
+        "No installed engine loads the safetensors format. "
+        "mistral.rs or tei loads it. Run lilbee engine install mistral.rs."
+    )
     with pytest.raises(NoEngineError, match="No installed engine loads the safetensors") as caught:
         got.require()
     assert caught.value.kind is ProviderErrorKind.BAD_REQUEST
