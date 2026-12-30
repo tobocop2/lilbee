@@ -23,7 +23,6 @@ _REFUSAL = (
     "so lilbee did not download it. Pick another model."
 )
 _DOES_NOT_FIT = "{repo} does not run on this computer. {reason}"
-_CHECKING = "Checking that the engine can load this model."
 
 
 class ModelNotLoadableError(RuntimeError):
@@ -95,20 +94,16 @@ def require_loadable(
     Raises ``ModelNotLoadableError`` for a refused pick. A pull that starts before the
     background check reaches the model waits for it here.
     """
-
-    def _say(text: str) -> None:
-        if on_notice is not None:
-            on_notice(text)
-
     if entry.format is not ModelFormat.GGUF:
         return
-    answer = judge.check(entry, on_fetch=lambda: _say(_CHECKING))
+    answer = judge.check(entry)
     if answer is None or answer.fit is None or runs(answer.fit):
         return
     if is_refused_pick(entry, answer, hf_client=hf_client):
         _record(entry, answer)
         raise ModelNotLoadableError(_REFUSAL.format(repo=entry.hf_repo))
-    _say(_DOES_NOT_FIT.format(repo=entry.hf_repo, reason=answer.fit.reason).strip())
+    if on_notice is not None:
+        on_notice(_DOES_NOT_FIT.format(repo=entry.hf_repo, reason=answer.fit.reason).strip())
 
 
 def _record(model: CatalogModel, answer: FileAnswer) -> None:

@@ -414,15 +414,6 @@ def test_a_spent_budget_leaves_the_model_without_an_answer(world: _World, tmp_pa
     assert _judge(tmp_path).check(_model(), budget=ByteBudget(10)) == NO_ANSWER
 
 
-def test_the_notice_comes_only_before_a_header_read(world: _World, tmp_path: Path) -> None:
-    notices: list[int] = []
-
-    _judge(tmp_path).check(_model(), on_fetch=lambda: notices.append(len(world.fetched)))
-    _judge(tmp_path).check(_model(), on_fetch=lambda: notices.append(len(world.fetched)))
-
-    assert notices == [0]
-
-
 def test_a_vision_model_is_judged_beside_its_projector(world: _World, tmp_path: Path) -> None:
     world.files = {_FILE: 2 * _GIB, _PROJECTOR: _GIB}
 

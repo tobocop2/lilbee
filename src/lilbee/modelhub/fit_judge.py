@@ -180,12 +180,10 @@ class FitJudge:
         model: CatalogModel,
         *,
         budget: ByteBudget | None = None,
-        on_fetch: Callable[[], None] | None = None,
     ) -> FileAnswer | None:
         """The answer for the file that a pull of *model* fetches; None when *budget* ended first.
 
-        *on_fetch* runs when no answer is kept and a header must be read. A look at a model never
-        installs an engine: without one there is no answer.
+        A look at a model never installs an engine: without one there is no answer.
         """
         if model.format is not ModelFormat.GGUF:
             return NO_ANSWER
@@ -201,7 +199,7 @@ class FitJudge:
             engine = self._engine_of(model.hf_repo)
             can_load = engine_load_check(engine, hf_token())
             filename = resolve_filename(model, engine, can_load=can_load)
-            answer = self._read(model, filename, listing, engine, budget, on_fetch)
+            answer = self._read(model, filename, listing, engine, budget)
         except UnsupportedQuantError as exc:
             refusal = LoadVerdict(LoadAnswer.REFUSED, str(exc))
             answer = FileAnswer(refusal, FitChip(FitLevel.WONT_RUN, _ENGINE_REFUSES))
@@ -241,14 +239,11 @@ class FitJudge:
         listing: RepoListing,
         engine: EngineAdapter,
         budget: ByteBudget | None,
-        on_fetch: Callable[[], None] | None,
     ) -> FileAnswer | None:
         """Read the header of *filename* and ask the engine, then the planner."""
         unread = _unread_answer(listing.file(filename))
         if unread is not None:
             return unread
-        if on_fetch is not None:
-            on_fetch()
         role = TASK_ROLE[model.task]
         with self._standin(model.hf_repo, filename, role, listing, budget) as path:
             if path is None:

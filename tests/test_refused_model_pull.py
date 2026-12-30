@@ -41,6 +41,7 @@ _REFUSAL = (
     f"The engine cannot load {_REPO}. The file is incomplete or made for another engine, "
     "so lilbee did not download it. Pick another model."
 )
+_FITS = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.FITS))
 _NOTICE = f"{_REPO} does not run on this computer. It is broken."
 
 
@@ -101,21 +102,29 @@ def downloads(
     picks_mod.reset_picks()
 
 
+def _check_that_calls_back(*_args: object, **listeners: object) -> FileAnswer:
+    """A check that a model passes, and that calls each listener it gets."""
+    for listener in listeners.values():
+        if callable(listener):
+            listener()
+    return _FITS
+
+
 async def _command_line() -> str:
     result = CliRunner().invoke(root_app, ["--json", "model", "pull", _REPO])
     last = json.loads(result.output.strip().splitlines()[-1])
-    return str(last.get("error") or last["warning"])
+    return str(last.get("error") or last.get("warning") or "")
 
 
 async def _http() -> str:
     events = [chunk async for chunk in handlers.models_pull(_REPO, source="native")]
     last = json.loads(events[-1].split("data: ", 1)[1])
-    return str(last.get("message") or last["warning"])
+    return str(last.get("message") or last.get("warning") or "")
 
 
 async def _mcp() -> str:
     result = await model_pull(model=_REPO)
-    return str(result.get("error") or result["warning"])
+    return str(result.get("error") or result.get("warning") or "")
 
 
 class _Task:
@@ -140,7 +149,7 @@ async def _terminal_app() -> str:
         _download_target(task, _chat_model(_REPO))  # type: ignore[arg-type]
     except RuntimeError as exc:
         return str(exc)
-    return task.warnings[0]
+    return " ".join(task.warnings)
 
 
 _SURFACES = pytest.mark.parametrize("pull", [_command_line, _http, _mcp, _terminal_app])
@@ -170,9 +179,21 @@ async def test_a_refused_model_that_is_no_pick_downloads_with_a_notice(
     assert said.endswith(_NOTICE)
 
 
-def test_the_first_start_refuses_the_pick_that_was_chosen(
-    downloads: list[str], monkeypatch: pytest.MonkeyPatch
+@_SURFACES
+async def test_a_good_pull_has_no_warning(
+    downloads: list[str], monkeypatch: pytest.MonkeyPatch, pull: Callable[[], Awaitable[str]]
 ) -> None:
+    monkeypatch.setattr(FitJudge, "check", _check_that_calls_back)
+
+    said = await pull()
+
+    assert downloads == [_REPO]
+    assert said == ""
+
+
+@pytest.fixture
+def first_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first start whose user picks the model of these tests."""
     chosen = _chat_model(_REPO)
     monkeypatch.setattr(models_hub, "list_installed_models", lambda: [])
     monkeypatch.setattr(models_hub, "_added_server_chats", lambda: False)
@@ -181,6 +202,29 @@ def test_the_first_start_refuses_the_pick_that_was_chosen(
     monkeypatch.setattr(models_hub, "get_free_disk_gb", lambda _path: 500.0)
     monkeypatch.setattr(models_hub, "prompt_model_choice", lambda _ram, **_kwargs: chosen)
 
+
+def test_a_good_pull_at_the_first_start_has_no_warning(
+    downloads: list[str],
+    first_start: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(FitJudge, "check", _check_that_calls_back)
+    monkeypatch.setattr(models_hub.sys, "__stderr__", None)
+
+    models_hub.ensure_chat_model(
+        hf_client=make_hf_client(cfg), describe=str, report_no_engine=False
+    )
+
+    said = capsys.readouterr().err
+    assert downloads == [_REPO]
+    assert "ready" in said
+    assert "Warning" not in said
+
+
+def test_the_first_start_refuses_the_pick_that_was_chosen(
+    downloads: list[str], first_start: None
+) -> None:
     with pytest.raises(RuntimeError) as refusal:
         models_hub.ensure_chat_model(hf_client=make_hf_client(cfg), describe=str)
 

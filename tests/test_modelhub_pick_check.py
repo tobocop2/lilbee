@@ -84,11 +84,8 @@ class _Judge(FitJudge):
         model: CatalogModel,
         *,
         budget: ByteBudget | None = None,
-        on_fetch: Callable[[], None] | None = None,
     ) -> FileAnswer | None:
         self.asked.append(model.hf_repo)
-        if on_fetch is not None:
-            on_fetch()
         return self.answers.get(model.hf_repo, _FITS)
 
 
@@ -239,7 +236,7 @@ def test_a_pull_of_a_refused_pick_ends_in_plain_words(place: int) -> None:
         f"The engine cannot load {_NAMES[place]}. The file is incomplete or made for another "
         "engine, so lilbee did not download it. Pick another model."
     )
-    assert notices == ["Checking that the engine can load this model."]
+    assert notices == []
     assert _NAMES[place] not in _offered()
 
 
@@ -266,7 +263,7 @@ def test_a_pull_of_a_refused_model_that_is_no_pick_only_warns() -> None:
 
     _require(other, judge, notices.append)
 
-    assert notices[1:] == ["z/other-GGUF does not run on this computer. It is broken."]
+    assert notices == ["z/other-GGUF does not run on this computer. It is broken."]
 
 
 def test_a_pull_of_a_model_that_is_too_large_goes_on_with_a_notice() -> None:
@@ -275,12 +272,12 @@ def test_a_pull_of_a_model_that_is_too_large_goes_on_with_a_notice() -> None:
 
     _require(_MODELS[0], _Judge(m0=_TOO_BIG), notices.append)
 
-    assert notices[1:] == [f"{_NAMES[0]} does not run on this computer. No room."]
+    assert notices == [f"{_NAMES[0]} does not run on this computer. No room."]
     assert _NAMES[0] in _offered()
 
 
 @pytest.mark.parametrize("answer", [_FITS, NO_ANSWER, None])
-def test_a_pull_that_nothing_speaks_against_says_only_that_it_checks(
+def test_a_pull_that_nothing_speaks_against_gives_no_notice(
     answer: FileAnswer | None,
 ) -> None:
     notices: list[str] = []
@@ -288,7 +285,7 @@ def test_a_pull_that_nothing_speaks_against_says_only_that_it_checks(
     _require(_MODELS[0], _Judge(m0=answer), notices.append)
     _require(_MODELS[0], _Judge(m0=answer))
 
-    assert notices == ["Checking that the engine can load this model."]
+    assert notices == []
 
 
 def test_a_pull_of_another_format_is_not_judged() -> None:
