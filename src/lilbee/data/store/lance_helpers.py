@@ -14,7 +14,14 @@ from lilbee.core.config import META_TABLE
 from lilbee.runtime.lock import write_lock
 
 from .schema import _meta_schema
-from .types import LOCAL_OWNER, ChunkType
+from .types import (
+    AGENT_OWNER_PREFIX,
+    ANONYMOUS_OWNER,
+    LOCAL_OWNER,
+    OWNER_DIGEST_MARK,
+    ChunkType,
+    is_agent_owner,
+)
 
 if TYPE_CHECKING:
     import pyarrow as pa
@@ -28,6 +35,11 @@ log = logging.getLogger(__name__)
 # arm, named here so the store's query and index code shares one spelling with
 # its sibling _TITLE_COLUMN.
 _CHUNK_COLUMN = "chunk"
+# The memory column that is true on a row whose owner names one agent id.
+OWNER_EXACT_COLUMN = "owner_exact"
+_NO_EXACT_OWNER = f"{OWNER_EXACT_COLUMN} IS NULL"
+# The owners that unnamed agents had, one for each connection.
+_CONNECTION_OWNERS = f"{AGENT_OWNER_PREFIX}anon-{'_' * 12}"
 
 # The age at which a table version is deleted, counted from the version's own creation.
 # A reader keeps its version for one scan, and a full scan of a large table takes seconds
@@ -171,9 +183,34 @@ def human_recall_predicate() -> str:
     return f"owner = '{LOCAL_OWNER}' OR (shared = true AND owner != '{LOCAL_OWNER}')"
 
 
+def owned_predicate(owner: str) -> str:
+    """SQL predicate for the memories *owner* can list and delete.
+
+    An owner with a digest also has the rows without an exact owner that its slug names.
+    """
+    own = f"owner = '{escape_sql_string(owner)}'"
+    if owner == ANONYMOUS_OWNER:
+        shared = f"owner LIKE '{_CONNECTION_OWNERS}'"
+    elif is_agent_owner(owner) and OWNER_DIGEST_MARK in owner:
+        shared = f"owner = '{escape_sql_string(owner.partition(OWNER_DIGEST_MARK)[0])}'"
+    else:
+        return own
+    return f"{own} OR ({shared} AND {_NO_EXACT_OWNER})"
+
+
+def has_owner_exact(memories: LanceTable) -> bool:
+    """Whether the memory table has the exact owner column."""
+    return OWNER_EXACT_COLUMN in memories.schema.names
+
+
+def readable_predicate(memories: LanceTable, predicate: str) -> str:
+    """*predicate* as *memories* can run it: without the column, no row has an exact owner."""
+    return predicate if has_owner_exact(memories) else predicate.replace(_NO_EXACT_OWNER, "true")
+
+
 def agent_recall_predicate(owner: str) -> str:
     """SQL predicate for an agent: its own memories plus the human's shared ones."""
-    return f"owner = '{escape_sql_string(owner)}' OR (shared = true AND owner = '{LOCAL_OWNER}')"
+    return f"{owned_predicate(owner)} OR (shared = true AND owner = '{LOCAL_OWNER}')"
 
 
 def _chunk_type_predicate(chunk_type: ChunkType | str) -> str:

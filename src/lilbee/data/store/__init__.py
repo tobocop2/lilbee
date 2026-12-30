@@ -16,11 +16,13 @@ from .lance_helpers import (  # noqa: E402
     human_recall_predicate,
     install_lancedb_thread_error_suppressor,
     local_owner_predicate,
+    owned_predicate,
     prune_old_versions,
     safe_delete,
 )
 from .ranking import cosine_sim, mmr_rerank  # noqa: E402
 from .types import (  # noqa: E402
+    ANONYMOUS_OWNER,
     DOCUMENTS_PAGE_DEFAULT,
     DOCUMENTS_PAGE_MAX,
     INGEST_FAILURES,
@@ -66,6 +68,7 @@ from .types import (  # noqa: E402
 )
 
 __all__ = [
+    "ANONYMOUS_OWNER",
     "DOCUMENTS_PAGE_DEFAULT",
     "DOCUMENTS_PAGE_MAX",
     "INGEST_FAILURES",
@@ -117,6 +120,7 @@ __all__ = [
     "local_owner_predicate",
     "memory_source",
     "mmr_rerank",
+    "owned_predicate",
     "prune_old_versions",
     "safe_delete",
     "scope_to_chunk_type",

@@ -9,9 +9,7 @@ import inspect
 import json
 import logging
 import os
-import re
 import threading
-import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,7 +18,6 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar, cast
-from weakref import WeakKeyDictionary
 
 import anyio
 from mcp.server.mcpserver import Context, MCPServer
@@ -2251,52 +2248,14 @@ def _client_name(ctx: Context | None) -> str:
     return params.client_info.name if params is not None else ""
 
 
-def _slug(value: str) -> str:
-    """Lowercase, hyphenated id fragment; falls back to ``generic`` when empty."""
-    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-    return slug or "generic"
-
-
-# Per-connection fallback ids for agents that report no identity. Keyed by the
-# live MCP session so each connection gets a distinct, stable namespace instead
-# of every unidentified agent colliding on a shared one. WeakKeyDictionary drops
-# entries once the session is collected, so this does not grow unbounded. The
-# lock guards the get-or-create because sync tool handlers run on the offload
-# threadpool, so concurrent connections (and weakref-removal callbacks) can
-# touch the mapping from different threads.
-_ANON_OWNER_IDS: WeakKeyDictionary[object, str] = WeakKeyDictionary()
-_ANON_OWNER_LOCK = threading.Lock()
-
-
-def _anon_owner_id(ctx: Context | None) -> str:
-    """A stable per-connection id for an agent that reported no identity.
-
-    Without this, two unidentified agents would both slug to ``generic`` and
-    share a memory namespace; keying on the session keeps them isolated.
-    """
-    if ctx is None:
-        return "anonymous"
-    session = ctx.session
-    with _ANON_OWNER_LOCK:
-        existing = _ANON_OWNER_IDS.get(session)
-        if existing is None:
-            existing = f"anon-{uuid.uuid4().hex[:12]}"
-            _ANON_OWNER_IDS[session] = existing
-        return existing
-
-
 def _derive_owner(agent_id: str, ctx: Context | None) -> str:
     """Resolve the calling agent's stable owner namespace.
 
     Precedence: explicit ``agent_id`` argument, then the ``LILBEE_AGENT_ID`` env var
-    (pinned in the client's MCP config), then the MCP client name, then a stable
-    per-connection fallback so unidentified agents never share a namespace.
+    (pinned in the client's MCP config), then the MCP client name. Agents that give
+    none of them have one owner together.
     """
-    explicit = agent_id or os.environ.get("LILBEE_AGENT_ID", "")
-    resolved = explicit or _client_name(ctx)
-    if resolved:
-        return agent_owner(_slug(resolved))
-    return agent_owner(_slug(_anon_owner_id(ctx)))
+    return agent_owner(agent_id or os.environ.get("LILBEE_AGENT_ID", "") or _client_name(ctx))
 
 
 def _embedding_mismatch_error(exc: EmbeddingModelMismatchError) -> dict[str, Any]:

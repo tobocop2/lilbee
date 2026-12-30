@@ -8,7 +8,11 @@ A SafeTensors, OpenVINO or XDNA model now runs on an installed engine that can l
 
 The name of a model from HuggingFace now shows no HTML tag and no image in either of the two kinds of Markdown reader that lilbee checks it with.
 
-An agent that gives no agent id can use the memory tools again. Before, `memory_remember`, `memory_recall`, `memory_list` and `memory_forget` ended with an error over MCP unless you set `LILBEE_AGENT_ID` or the agent sent `agent_id`. lilbee now files those memories under the name of the MCP client. The memories of a client that gives no name are for that connection only.
+An agent that gives no agent id can use the memory tools again. Before, `memory_remember`, `memory_recall`, `memory_list` and `memory_forget` ended with an error over MCP unless you set `LILBEE_AGENT_ID` or the agent sent `agent_id`. lilbee now files those memories under the name of the MCP client.
+
+Agents whose names differ in a sign, an accent or a letter of another alphabet no longer share new memories. Names that differ only in upper and lower case, or in a space, a dot, a hyphen or an underscore between two words, still share them. Agents that give no name now have one set of memories together. They keep it between requests, and each of them can read and delete all of it. Each agent still finds its memories from an earlier version, and so does every other agent that shared them before. When an agent updates such a memory, lilbee stores the new one and keeps the old one too. To delete the old one, use `memory_forget`.
+
+A memory that you or an agent changes is no longer lost when lilbee cannot store the change, for example on a full disk, or stops at that moment. Before, lilbee deleted the old memory first.
 
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 

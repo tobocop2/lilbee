@@ -23,9 +23,8 @@ from lilbee.data.store import (
     MemoryRow,
     MemorySource,
     agent_recall_predicate,
-    escape_sql_string,
     human_recall_predicate,
-    local_owner_predicate,
+    owned_predicate,
 )
 from lilbee.providers.base import aux_options
 
@@ -116,10 +115,7 @@ def list_memories(owner: str = LOCAL_OWNER) -> list[MemoryRow]:
     only rows the caller can delete or re-flag, so it never lists agent-shared
     memories the human cannot act on.
     """
-    predicate = (
-        local_owner_predicate() if owner == LOCAL_OWNER else f"owner = '{escape_sql_string(owner)}'"
-    )
-    return get_services().store.get_memories(owner_predicate=predicate)
+    return get_services().store.get_memories(owner_predicate=owned_predicate(owner))
 
 
 def forget(memory_id: str, *, owner: str = LOCAL_OWNER) -> bool:

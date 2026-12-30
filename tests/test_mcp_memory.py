@@ -11,7 +11,13 @@ from mcp.types import ClientCapabilities, Implementation, InitializeRequestParam
 from lilbee import mcp_server
 from lilbee.app.memory import MEMORY_DISABLED_HINT
 from lilbee.core.config import cfg
-from lilbee.data.store import MemoryKind, MemoryRow, MemorySource
+from lilbee.data.store import (
+    ANONYMOUS_OWNER,
+    MemoryKind,
+    MemoryRow,
+    MemorySource,
+    agent_owner,
+)
 from lilbee.providers.base import BACKEND_FAILURE_MESSAGE
 
 
@@ -44,16 +50,6 @@ def _ctx(name: str | None) -> MagicMock:
     return ctx
 
 
-class TestSlug:
-    def test_lowercases_and_hyphenates(self):
-        assert mcp_server._slug("Open Code") == "open-code"
-        assert mcp_server._slug("claude.ai") == "claude-ai"
-
-    def test_empty_falls_back_to_generic(self):
-        assert mcp_server._slug("") == "generic"
-        assert mcp_server._slug("***") == "generic"
-
-
 class TestClientName:
     def test_none_ctx(self):
         assert mcp_server._client_name(None) == ""
@@ -78,18 +74,23 @@ class TestDeriveOwner:
         monkeypatch.delenv("LILBEE_AGENT_ID", raising=False)
         assert mcp_server._derive_owner("", _ctx("OpenCode")) == "agent:opencode"
 
-    def test_anonymous_when_no_ctx(self, monkeypatch):
+    @pytest.mark.parametrize("name", [None, ""])
+    def test_agents_that_give_no_name_have_one_owner(self, monkeypatch, name):
         monkeypatch.delenv("LILBEE_AGENT_ID", raising=False)
-        assert mcp_server._derive_owner("", None) == "agent:anonymous"
+        owners = {mcp_server._derive_owner("", ctx) for ctx in (None, _ctx(name), _ctx(name))}
+        assert owners == {ANONYMOUS_OWNER}
 
-    def test_unidentified_sessions_get_distinct_owners(self, monkeypatch):
+    @pytest.mark.parametrize("source", ["argument", "env", "client"])
+    def test_each_source_of_a_name_keeps_the_exact_name(self, monkeypatch, source):
         monkeypatch.delenv("LILBEE_AGENT_ID", raising=False)
-        ctx_a, ctx_b = _ctx(None), _ctx(None)
-        owner_a = mcp_server._derive_owner("", ctx_a)
-        owner_b = mcp_server._derive_owner("", ctx_b)
-        assert owner_a != owner_b
-        # Stable within the same connection.
-        assert mcp_server._derive_owner("", ctx_a) == owner_a
+
+        def owner(name: str) -> str:
+            if source == "env":
+                monkeypatch.setenv("LILBEE_AGENT_ID", name)
+            argument = name if source == "argument" else ""
+            return mcp_server._derive_owner(argument, _ctx(name if source == "client" else None))
+
+        assert owner("Café") == agent_owner("Café") != owner("caf")
 
 
 class TestMemoryRememberTool:

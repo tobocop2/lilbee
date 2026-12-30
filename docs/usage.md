@@ -706,14 +706,30 @@ The server logs the current limit at startup when it is low enough to matter.
 Agents get their own [memory](#memory) through the `lilbee_memory_remember` and
 `lilbee_memory_recall` MCP tools (memory must be enabled first, e.g. the agent
 calls `lilbee_settings_set({"memory_enabled": true})`). An agent's memories are
-scoped to that agent and private by default: another agent won't see them, and
-they're never folded into the human TUI's prompt. An agent can recall its own
+scoped to the name of that agent and private by default: an agent with another
+name won't see them (the exceptions are below), and they're never folded into
+the human TUI's prompt. An agent can recall its own
 memories plus any of yours you've marked shared.
 
 Each agent's memories are namespaced by an owner like `agent:opencode`.
 lilbee derives the agent id from the MCP client name when it can, but pin it
-explicitly so it stays stable across sessions and clients. Set
-`LILBEE_AGENT_ID` in the agent's MCP server config:
+explicitly so it stays stable across sessions and clients. A name
+with signs, accents or letters of another alphabet also gets a short code at its
+end, so "Café" and "caf" have different owners.
+
+These agents share memories:
+
+- Agents whose names differ only in upper and lower case, or in a space, a dot, a
+  hyphen or an underscore between two words.
+- Agents that give no name. They have one owner, so each can read and delete the
+  memories of the others, and `memory_max_per_owner` counts them together.
+- Agents that shared an owner in an earlier version. They still share the memories
+  from that time. When one of them updates such a memory, lilbee stores the new
+  one and keeps the old one too. To delete the old one, use
+  `lilbee_memory_forget`.
+
+To give an agent an owner of its own, set `LILBEE_AGENT_ID` in its MCP server
+config:
 
 ```json
 {

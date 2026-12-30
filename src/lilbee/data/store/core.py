@@ -75,6 +75,7 @@ from .fusion import adaptive_weight_scale, fuse_arms, normalized_bm25, vector_si
 from .held_import import legacy_files, read_legacy_records, remove_legacy_files
 from .lance_helpers import (
     _CHUNK_COLUMN,
+    OWNER_EXACT_COLUMN,
     _chunk_type_predicate,
     _has_fts_index,
     _has_scalar_index,
@@ -86,9 +87,12 @@ from .lance_helpers import (
     _vector_index_dangling,
     ensure_table,
     escape_sql_string,
+    has_owner_exact,
     newest_meta_row,
     open_committed,
+    owned_predicate,
     prune_old_versions,
+    readable_predicate,
     refs_compatible,
     stored_width,
     table_names,
@@ -140,6 +144,7 @@ from .types import (
     SourceType,
     StoreMeta,
     failed_page_from_row,
+    is_agent_owner,
     source_type_of,
 )
 
@@ -1238,6 +1243,19 @@ def _add_failed_pages_column(db: LanceDBConnection) -> None:
             sources.create_scalar_index(_PARTLY_READ, index_type="BITMAP")
 
 
+def _lacks_owner_exact(db: LanceDBConnection) -> bool:
+    """Whether the memory table lacks the exact owner column."""
+    memories = open_committed(db, MEMORIES_TABLE)
+    return memories is not None and not has_owner_exact(memories)
+
+
+def _add_owner_exact_column(db: LanceDBConnection) -> None:
+    """Give an existing memory table the exact owner column, NULL on each row. Lock held."""
+    if _lacks_owner_exact(db):
+        memories = db.open_table(MEMORIES_TABLE)
+        memories.add_columns({OWNER_EXACT_COLUMN: "CAST(NULL AS BOOLEAN)"})
+
+
 def _required_columns(sources: LanceTable) -> list[str]:
     """The columns of *sources* that refuse a NULL; a new ``_sources`` has none."""
     return [field.name for field in sources.schema if not field.nullable]
@@ -1283,6 +1301,17 @@ def _admit_older_version(db: LanceDBConnection) -> None:
     if _stores_retry_kind(sources):
         stored = {_HELD_OUT: HeldOut.FAILED.value, _HELD_INPUTS: _RETRY_INPUTS}
         sources.update(where=_RETRY_KIND, values=stored)
+
+
+def _needs_repair(db: LanceDBConnection) -> bool:
+    """Whether *db* needs a repair that a read can go without."""
+    return _refuses_older_version(db) or _lacks_owner_exact(db)
+
+
+def _repair_tables(db: LanceDBConnection) -> None:
+    """Run each repair that *db* still needs. Lock held."""
+    _admit_older_version(db)
+    _add_owner_exact_column(db)
 
 
 def _index_names(table: LanceTable) -> dict[str, list[str]]:
@@ -1580,7 +1609,7 @@ class Store:
         # Tables whose failed key index refresh was already warned about.
         self._key_index_warned: set[str] = set()
         self._db: LanceDBConnection | None = None
-        # True while 0.6.90 cannot write to the open library: the next write repairs it first.
+        # True while the open library waits for a repair: the next write runs it first.
         self._repair_owed: bool = False
         # Cache of {filename: ingested_at} rebuilt only when sources
         # mutate; callers (temporal filter) hit it per-query.
@@ -2427,15 +2456,15 @@ class Store:
         )
         if self._upgrade_needed(db):
             self._upgrade_library(db)
-        self._repair_owed = _refuses_older_version(db) and not self._repaired_at_open(db)
+        self._repair_owed = _needs_repair(db) and not self._repaired_at_open(db)
         self._db = db
         return db
 
     def _repaired_at_open(self, db: LanceDBConnection) -> bool:
-        """Let 0.6.90 write to *db*; False when the library cannot be written now."""
+        """Repair the tables of *db*; False when the library cannot be written now."""
         try:
             with write_lock(self._config.lancedb_dir, _READ_LOCK_TIMEOUT):
-                _admit_older_version(db)
+                _repair_tables(db)
         except _CANNOT_WRITE as exc:
             log.warning(
                 "The library is open for reading, and the next write updates it first. %s", exc
@@ -2446,7 +2475,7 @@ class Store:
     def _repair_unlocked(self, db: LanceDBConnection) -> None:
         """Run the repair the open could not write. Caller holds the write lock."""
         try:
-            _admit_older_version(db)
+            _repair_tables(db)
         except _CANNOT_WRITE as exc:
             raise library_not_writable(self._config.lancedb_dir, exc) from exc
         self._repair_owed = False
@@ -2500,7 +2529,7 @@ class Store:
         if _upgrade_pending(db):
             self._migrate_unlocked(db)
             self._record_upgrade_running()
-        _admit_older_version(db)
+        _repair_tables(db)
         if held:
             self._import_held_unlocked(db)
         if legacy_crawl_files(self._config.data_dir):
@@ -5137,17 +5166,23 @@ class Store:
                 pa.field("vector", pa.list_(pa.float32(), self._config.embedding_dim)),
                 pa.field("created_at", pa.utf8()),
                 pa.field("updated_at", pa.utf8()),
+                pa.field(OWNER_EXACT_COLUMN, pa.bool_()),
             ]
         )
 
     def _duplicate_memory_id_unlocked(self, table: LanceTable, record: MemoryRow) -> str | None:
-        """Return the id of a near-duplicate same-owner, same-kind memory, if any."""
+        """Return the id of a near-duplicate same-owner, same-kind memory, if any.
+
+        For an agent, a row without an exact owner is none: another agent can read it.
+        """
         if table.count_rows() == 0:
             return None
         predicate = (
             f"owner = '{escape_sql_string(record.owner)}' "
             f"AND kind = '{escape_sql_string(record.kind)}'"
         )
+        if is_agent_owner(record.owner):
+            predicate += f" AND {OWNER_EXACT_COLUMN} = true"
         rows = (
             table.search(record.vector)
             .distance_type(_VECTOR_METRIC)
@@ -5159,10 +5194,15 @@ class Store:
             return str(rows[0]["id"])
         return None
 
-    def _evict_overflow_unlocked(self, table: LanceTable, owner: str) -> None:
-        """Delete oldest memories for *owner* so an incoming insert stays within the cap."""
+    def _evict_overflow_unlocked(self, table: LanceTable, added: MemoryRow) -> None:
+        """Delete the oldest other memories of the owner of *added* above the cap.
+
+        Call it after *added* is stored, so an insert that fails deletes nothing.
+        """
         cap = self._config.memory_max_per_owner
-        predicate = f"owner = '{escape_sql_string(owner)}'"
+        predicate = (
+            f"owner = '{escape_sql_string(added.owner)}' AND id != '{escape_sql_string(added.id)}'"
+        )
         rows = table.search().where(predicate).limit(None).to_list()
         if len(rows) < cap:
             return
@@ -5185,21 +5225,19 @@ class Store:
                 )
             )
         self._ensure_embedding_servable()
+        record.owner_exact = True
         with self._write_lock_then_baseline(verified=True):
             embedding_model = self._config.embedding_model
             embedding_dim = self._config.embedding_dim
             self._ensure_embedding_compat()
             db = self.get_db()
+            self._repair_unlocked(db)
             table = ensure_table(db, MEMORIES_TABLE, self._memories_schema())
-            duplicate_id = self._duplicate_memory_id_unlocked(table, record)
-            if duplicate_id is not None and _safe_delete_unlocked(
-                table, f"id = '{escape_sql_string(duplicate_id)}'"
-            ):
-                # Only reuse the id once the old row is actually gone; a swallowed
-                # delete failure would otherwise leave two rows with the same id.
-                record.id = duplicate_id
-            self._evict_overflow_unlocked(table, record.owner)
-            table.add([record.model_dump(mode="json")])
+            record.id = self._duplicate_memory_id_unlocked(table, record) or record.id
+            row = pa.Table.from_pylist([record.model_dump(mode="json")], schema=table.schema)
+            merge = table.merge_insert("id").when_matched_update_all()
+            merge.when_not_matched_insert_all().execute(row)
+            self._evict_overflow_unlocked(table, record)
             if self.get_meta() is None:
                 self._write_meta_unlocked(
                     embedding_model=embedding_model, embedding_dim=embedding_dim
@@ -5216,7 +5254,7 @@ class Store:
         table = self.open_table(MEMORIES_TABLE)
         if table is None:
             return []
-        clauses = [f"({owner_predicate})"]
+        clauses = [f"({readable_predicate(table, owner_predicate)})"]
         if kind is not None:
             clauses.append(f"kind = '{escape_sql_string(kind)}'")
         rows = table.search().where(" AND ".join(clauses)).limit(None).to_list()
@@ -5237,7 +5275,8 @@ class Store:
         if table is None or top_k <= 0:
             return []
         self._ensure_embedding_servable()
-        predicate = f"({owner_predicate}) AND kind = '{MemoryKind.FACT}'"
+        owned = readable_predicate(table, owner_predicate)
+        predicate = f"({owned}) AND kind = '{MemoryKind.FACT}'"
         rows = (
             table.search(query_vector)
             .distance_type(_VECTOR_METRIC)
@@ -5254,22 +5293,13 @@ class Store:
         agent cannot flip another owner's (or the human's) memory.
         """
         with self._write_lock():
+            self._repair_unlocked(self.get_db())
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return False
             predicate = self._owned_memory_predicate(memory_id, owner)
-            rows = table.search().where(predicate).limit(1).to_list()
-            if not rows:
-                return False
-            record = MemoryRow(**rows[0])
-            record.shared = shared
-            record.updated_at = datetime.now(UTC).isoformat()
-            # If the delete fails, do not add the modified copy: that would leave
-            # two rows for one id. Report not-updated instead.
-            if not _safe_delete_unlocked(table, predicate):
-                return False
-            table.add([record.model_dump(mode="json")])
-            return True
+            values = {"shared": shared, "updated_at": datetime.now(UTC).isoformat()}
+            return table.update(where=predicate, values=values).rows_updated > 0
 
     def delete_memory(self, memory_id: str, *, owner: str) -> bool:
         """Delete *owner*'s memory by id. Returns True when a matching row was deleted.
@@ -5278,6 +5308,7 @@ class Store:
         agent cannot destroy another owner's (or the human's) memory.
         """
         with self._write_lock():
+            self._repair_unlocked(self.get_db())
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return False
@@ -5291,7 +5322,7 @@ class Store:
     @staticmethod
     def _owned_memory_predicate(memory_id: str, owner: str) -> str:
         """SQL predicate matching a single memory id within *owner*'s namespace."""
-        return f"id = '{escape_sql_string(memory_id)}' AND owner = '{escape_sql_string(owner)}'"
+        return f"id = '{escape_sql_string(memory_id)}' AND ({owned_predicate(owner)})"
 
     def rebuild_memory_embeddings(self, embed: Callable[[list[str]], list[Vector]]) -> int:
         """Re-embed every memory under the current model and swap in the new table.
