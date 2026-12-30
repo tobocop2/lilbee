@@ -276,24 +276,20 @@ def test_a_shorter_client_timeout_is_kept(monkeypatch: pytest.MonkeyPatch) -> No
     of 0.5 s can read as less.
     """
     monkeypatch.setattr(fleet_client, "_STREAM_IDLE_TIMEOUT_S", 4.0, raising=False)
-    kept: list[float | None] = []
+    bounded: list[httpx.Request] = []
     bound_body_reads = fleet_client._bound_body_reads
 
     def record(resp: httpx.Response) -> httpx.Request:
-        request = bound_body_reads(resp)
-        kept.append(request.extensions["timeout"]["read"])
-        return request
+        bounded.append(bound_body_reads(resp))
+        return bounded[-1]
 
     monkeypatch.setattr(fleet_client, "_bound_body_reads", record)
     with _serve(_Script(), timeout=0.5) as (_server, client):
         stream = client.chat_stream_items(_MESSAGES)
         assert next(stream) == "w0"
-        start = time.monotonic()
         with pytest.raises(StreamInterruptedError):
             list(stream)
-        waited = time.monotonic() - start
-    assert kept == [0.5]
-    assert waited < 2.5
+    assert [request.extensions["timeout"]["read"] for request in bounded] == [0.5]
 
 
 def test_a_read_timeout_of_none_is_bounded_too() -> None:

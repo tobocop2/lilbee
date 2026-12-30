@@ -327,21 +327,23 @@ async def test_panel_stays_responsive_while_the_intel_hint_probe_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A blocking Intel hint probe must not freeze the UI thread; the hint shows once it returns."""
-    import asyncio
     import threading
-    import time
 
     import lilbee.cli.tui.widgets.gpu_fleet_panel as panel_mod
     from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
     from lilbee.providers.fleet.gpu_backends import IntelHintKind, IntelUtilHint
 
     release = threading.Event()
+    returned = threading.Event()
+    callers: list[int] = []
     stat = _make_stat(0, utilization_pct=None)
     monkeypatch.setattr(panel_mod, "probe_gpu_stats", lambda devices: {0: stat})
 
     def _blocking_hint(devices: object, stats: object) -> IntelUtilHint:
+        callers.append(threading.get_ident())
         # Bounded so a regression fails the test instead of hanging it.
-        release.wait(timeout=3)
+        release.wait(timeout=10)
+        returned.set()
         return IntelUtilHint(IntelHintKind.INSTALL, None)
 
     monkeypatch.setattr(panel_mod, "intel_util_hint", _blocking_hint)
@@ -352,14 +354,9 @@ async def test_panel_stays_responsive_while_the_intel_hint_probe_blocks(
         panel = app.query_one(GpuFleetPanel)
         panel.set_devices([_make_device(0, backend="SYCL")], labels={0: "SYCL0"})
         panel._request_stats()
-        worst_gap = 0.0
-        last = time.monotonic()
-        for _ in range(6):
-            await asyncio.sleep(0.05)
-            now = time.monotonic()
-            worst_gap = max(worst_gap, now - last)
-            last = now
-        assert worst_gap < 1.0
+        await wait_until(pilot, lambda: bool(callers))
+        assert callers[0] != threading.get_ident()
+        assert not returned.is_set()  # the app's loop ran on while the probe was held
         assert "igt-gpu-tools" not in str(panel.render())
         release.set()
         await app.workers.wait_for_complete()

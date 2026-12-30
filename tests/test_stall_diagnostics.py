@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
-import time
 
 import pytest
 
@@ -15,7 +14,6 @@ _DENIED_TEXT = "Permission Denied: Try running again with elevated permissions"
 _STACK_TEXT = "test_sleep (test_sleeper.py:5)"
 _PY_SPY_PATH = os.path.abspath("/opt/tools/py-spy")
 _PID = 4242
-_EXIT_BOUND_S = 2.0
 
 
 class _Runner:
@@ -107,17 +105,18 @@ def test_a_run_that_ends_in_time_does_not_wait_for_a_snapshot_in_progress(
 ) -> None:
     started = threading.Event()
     release = threading.Event()
+    reported = threading.Event()
 
     def slow_report() -> str:
         started.set()
         release.wait(30)
+        reported.set()
         return "late"
 
     monkeypatch.setattr(diagnostics, "process_tree_report", slow_report)
     try:
-        begin = time.monotonic()
         with diagnostics.StallWatch(0.0):
             assert started.wait(5)
-        assert time.monotonic() - begin < _EXIT_BOUND_S
+        assert not reported.is_set()  # the exit did not wait for the snapshot
     finally:
         release.set()

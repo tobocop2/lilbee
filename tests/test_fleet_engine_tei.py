@@ -1754,12 +1754,25 @@ def test_the_warning_names_the_chunk_size_setting_and_a_larger_limit_model(caplo
     assert "Lower chunk_size, or use an embedding model with a larger input limit." in message
 
 
-_HANG_S = 3.0
-_CHECK_BOUND_S = 1.5
+_HANG_S = 10.0
 
 
 @pytest.fixture
-def hung_side_route(monkeypatch: pytest.MonkeyPatch):
+def answered_routes() -> list[str]:
+    """The hung paths whose hold ran out, so that the router answered them."""
+    return []
+
+
+@pytest.fixture
+def hung_limits() -> list[float]:
+    """The read limit of each request to a hung path."""
+    return []
+
+
+@pytest.fixture
+def hung_side_route(
+    monkeypatch: pytest.MonkeyPatch, answered_routes: list[str], hung_limits: list[float]
+):
     """A real threaded router whose /info or /tokenize answer waits ``_HANG_S``."""
     monkeypatch.setattr(fleet_client, "_TRUNCATION_CHECK_TIMEOUT_S", 0.2)
     release = threading.Event()
@@ -1768,12 +1781,18 @@ def hung_side_route(monkeypatch: pytest.MonkeyPatch):
     paths: list[str] = []
 
     def serve(
-        hung: str, hang_s: float = _HANG_S, token_cap: int | None = None
+        hung: str,
+        hang_s: float = _HANG_S,
+        token_cap: int | None = None,
+        hold: Callable[[], None] | None = None,
     ) -> LlamaServerClient:
         def answer(request: Request) -> Response:
             paths.append(request.path)
             if request.path.endswith(hung):
-                release.wait(hang_s)
+                if hold is not None:
+                    hold()
+                elif not release.wait(hang_s):
+                    answered_routes.append(request.path)
             if request.path.endswith("/info"):
                 return Response(json.dumps({"max_input_length": _ROUTER_LIMIT}))
             inputs = json.loads(request.data)
@@ -1788,7 +1807,16 @@ def hung_side_route(monkeypatch: pytest.MonkeyPatch):
         server.expect_request(re.compile(".*")).respond_with_handler(answer)
         profile = TEI.request_profile(WorkerRole.EMBED)
         base = f"http://127.0.0.1:{server.port}"
-        return LlamaServerClient(base, "m", timeout=_HANG_S, profile=profile, token_cap=token_cap)
+        # The client outwaits the hold, so an embed that waits on the route sees its answer.
+        timeout = 2 * _HANG_S
+        client = LlamaServerClient(base, "m", timeout=timeout, profile=profile, token_cap=token_cap)
+
+        def record(request: httpx.Request) -> None:
+            if request.url.path.endswith(hung):
+                hung_limits.append(request.extensions["timeout"]["read"])
+
+        client._http.event_hooks["request"].append(record)
+        return client
 
     yield serve, paths
     release.set()
@@ -1796,20 +1824,20 @@ def hung_side_route(monkeypatch: pytest.MonkeyPatch):
     server.stop()
 
 
-def _timed_embed(client: LlamaServerClient) -> float:
-    start = time.monotonic()
-    vectors = client.embed([_words(30), _words(3)])
-    assert len(vectors) == 2
-    return time.monotonic() - start
+def _embed_two(client: LlamaServerClient) -> None:
+    assert len(client.embed([_words(30), _words(3)])) == 2
 
 
 @pytest.mark.parametrize("hung", ["/info", "/tokenize"])
-def test_a_hung_side_route_never_holds_an_embed_back(hung, hung_side_route) -> None:
+def test_a_hung_side_route_never_holds_an_embed_back(
+    hung, hung_side_route, answered_routes, hung_limits
+) -> None:
     serve, paths = hung_side_route
     client = serve(hung)
-    first, second = _timed_embed(client), _timed_embed(client)
-    assert first < _CHECK_BOUND_S, f"first embed took {first:.2f} s with {hung} hung"
-    assert second < _CHECK_BOUND_S, f"second embed took {second:.2f} s with {hung} hung"
+    _embed_two(client)
+    _embed_two(client)
+    assert hung_limits == [0.2]
+    assert answered_routes == [], f"an embed waited for the hung {hung}"
     assert sum(path.endswith(hung) for path in paths) == 1
     assert sum(path.endswith("/embeddings") for path in paths) == 2
 
@@ -1832,27 +1860,31 @@ def _run_together(calls: list[Callable[[], Any]]) -> list[Any]:
 
 
 @pytest.mark.parametrize("hung", ["/info", "/tokenize"])
-def test_four_first_embeds_make_one_request_to_a_hung_route(hung, hung_side_route) -> None:
+def test_four_first_embeds_make_one_request_to_a_hung_route(
+    hung, hung_side_route, answered_routes, hung_limits
+) -> None:
     serve, paths = hung_side_route
     client = serve(hung)
-    seconds = _run_together([lambda: _timed_embed(client)] * 4)
-    assert max(seconds) < _CHECK_BOUND_S, f"slowest embed took {max(seconds):.2f} s"
+    _run_together([lambda: _embed_two(client)] * 4)
+    assert hung_limits == [0.2]
+    assert answered_routes == [], f"an embed waited for the hung {hung}"
     assert sum(path.endswith(hung) for path in paths) == 1
     assert sum(path.endswith("/embeddings") for path in paths) == 4
 
 
 def test_four_first_embeds_of_different_texts_make_one_request_to_a_hung_count_route(
     hung_side_route,
+    answered_routes,
+    hung_limits,
 ) -> None:
     serve, paths = hung_side_route
     client = serve("/tokenize")
     calls = [lambda i=i: client.embed([_words(30 + i)]) for i in range(4)]
-    started = time.monotonic()
     _run_together(calls)
-    total = time.monotonic() - started
     assert sum(path.endswith("/tokenize") for path in paths) == 1
     assert sum(path.endswith("/embeddings") for path in paths) == 4
-    assert total < _CHECK_BOUND_S, f"four embeds took {total:.2f} s in all with /tokenize hung"
+    assert hung_limits == [0.2]
+    assert answered_routes == [], "an embed waited for the hung /tokenize"
 
 
 def test_a_thread_that_asks_as_a_failed_probe_ends_sends_no_second_request(
@@ -1899,14 +1931,20 @@ def test_once_the_count_route_has_answered_threads_count_without_waiting_on_each
 ) -> None:
     serve, paths = hung_side_route
     monkeypatch.setattr(fleet_client, "_TRUNCATION_CHECK_TIMEOUT_S", 5.0)
-    client = serve("/tokenize", hang_s=0.4)
+    primed = threading.Event()
+    both = threading.Barrier(2)
+
+    def meet() -> None:
+        if primed.is_set():
+            both.wait(timeout=4.0)  # only two counts in flight at once pass
+
+    client = serve("/tokenize", hold=meet)
     client.embed([_words(30)])
+    primed.set()
     paths.clear()
-    started = time.monotonic()
     _run_together([lambda i=i: client.embed([_words(30 + i)]) for i in range(1, 3)])
-    total = time.monotonic() - started
     assert sum(path.endswith("/tokenize") for path in paths) == 2
-    assert total < 0.7, f"two embeds took {total:.2f} s in all; each count waits 0.4 s"
+    assert not both.broken, "one count waited for the other"
 
 
 @pytest.mark.parametrize("slow", ["/info", "/tokenize"])
@@ -1919,7 +1957,7 @@ def test_embeds_that_wait_on_a_slow_route_use_its_one_answer(
     monkeypatch.setattr(fleet_client, "note_truncated", lambda cut, *_rest: noted.append(cut))
     client = serve(slow, hang_s=0.4)
     with caplog.at_level("DEBUG"):
-        _run_together([lambda: _timed_embed(client)] * 4)
+        _run_together([lambda: _embed_two(client)] * 4)
     assert sum(path.endswith(slow) for path in paths) == 1
     assert not [r for r in caplog.records if "check skipped" in r.getMessage()]
     assert noted == [1, 1, 1, 1]

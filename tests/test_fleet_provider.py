@@ -56,11 +56,13 @@ from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.retrieval.query.compaction import compaction_due
+from lilbee.runtime.daemon_call import DaemonCall
 from tests._async_wait import poll_until
 from tests._engine_users import as_other_process
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
 from tests._prior_run import request_keep_warm_in_prior_run
+from tests._recorded_waits import recording_limits
 from tests._router_release import ROUTER, router_reports
 from tests.conformance.fake_adapter import FAKE
 
@@ -2258,6 +2260,7 @@ class _HeldHeadersServer:
         import socket
 
         self.release = threading.Event()
+        self.received = threading.Event()
         self.disconnected = threading.Event()
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
@@ -2268,6 +2271,7 @@ class _HeldHeadersServer:
         conn, _addr = self._listener.accept()
         with conn:
             conn.recv(1 << 20)  # the request; its body is not needed
+            self.received.set()
             held_until = time.monotonic() + 5.0
             while not self.release.wait(0.05):
                 if time.monotonic() >= held_until:
@@ -2296,7 +2300,7 @@ def test_vision_ocr_cancel_aborts_a_page_whose_headers_have_not_arrived(
     monkeypatch, timeout: float
 ) -> None:
     # A page sent to a server that is still holding its response headers (queued
-    # behind other pages, or encoding the image) stops within a second of the cancel,
+    # behind other pages, or encoding the image) stops while the server holds them,
     # and its connection closes so the server can drop the request.
     from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -2308,12 +2312,15 @@ def test_vision_ocr_cancel_aborts_a_page_whose_headers_have_not_arrived(
         )
         p = _provider_with_clients({WorkerRole.VISION: [client]})
         cancel = threading.Event()
-        threading.Timer(0.3, cancel.set).start()
-        started = time.monotonic()
+
+        def cancel_once_sent() -> None:
+            server.received.wait(10.0)
+            cancel.set()
+
+        threading.Thread(target=cancel_once_sent, daemon=True).start()
         with pytest.raises(TaskCancelledError):
             p.vision_ocr(b"png", "org/repo/v.gguf", timeout=timeout, cancel=cancel)
-        after_cancel = time.monotonic() - started - 0.3
-        assert after_cancel < 1.0, f"the cancel took {after_cancel:.1f}s to stop the page"
+        # Set only when the client closes before the server sends its headers.
         assert server.disconnected.wait(2.0)
         assert client.in_flight == 0
     finally:
@@ -8069,11 +8076,12 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     builder.daemon = True
     builder.start()
     assert entered.wait(5)
+    limits: list[float] = []
+    monkeypatch.setattr(DaemonCall, "wait", recording_limits(DaemonCall.wait, limits))
 
-    begin = time.monotonic()
     p.shutdown()
-    elapsed = time.monotonic() - begin
-    assert elapsed < work_wait_s + 1.0, f"shutdown took {elapsed:.2f} s with a start pending"
+    assert limits == [work_wait_s]
+    assert builder.is_alive() and not outcome, "shutdown waited for the stuck start"
     # The hold stays with the start until it returns.
     assert machine in p._engine_holds
     assert live_users(machine) == {EngineUser.LEAVING_INSTANCE}

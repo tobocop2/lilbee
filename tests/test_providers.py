@@ -15,9 +15,11 @@ import httpx
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.runtime.daemon_call import DaemonCall
 from tests import _fake_sdk as fakes
 from tests._exit_probe import assert_probe_exits
 from tests._gguf_fixture import needs_gguf_parser as _needs_gguf_parser
+from tests._recorded_waits import recording_limits
 from tests._sys_modules import inject_modules
 from tests.conftest import without_lilbee_env
 
@@ -3604,30 +3606,35 @@ class TestSdkLLMProviderVisionOcr:
         assert exc_info.value is error
         assert str(exc_info.value) == "backend refused the image"
 
-    def test_timeout_frees_caller_without_waiting_for_hung_call(self) -> None:
+    def test_timeout_frees_caller_without_waiting_for_hung_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # On timeout the caller must be freed at the deadline, not blocked until
         # the hung call returns.
         import threading
-        import time
 
         from lilbee.providers.base import ProviderError
 
         provider = self._make_provider()
         release = threading.Event()
+        returned = threading.Event()
 
         def hung_chat(*_args, **_kwargs):
             release.wait(timeout=10)
+            returned.set()
             return "too late"
 
-        start = time.monotonic()
+        limits: list[float] = []
+        monkeypatch.setattr(DaemonCall, "wait", recording_limits(DaemonCall.wait, limits))
         with (
             mock.patch.object(provider, "chat", side_effect=hung_chat),
             pytest.raises(ProviderError, match=r"timed out after 0\.1s"),
         ):
             provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p", timeout=0.1)
-        elapsed = time.monotonic() - start
+        freed_first = not returned.is_set()
         release.set()  # let the orphaned worker finish
-        assert elapsed < 2.0  # freed at the deadline, not blocked on the 10s call
+        assert limits == [0.1]
+        assert freed_first  # freed at the deadline, not blocked on the hung call
 
     def test_process_exits_while_a_timed_out_ocr_call_never_answers(self, tmp_path) -> None:
         # Interpreter exit must not join the thread of an OCR call that timed out.

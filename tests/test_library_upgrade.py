@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import textwrap
 import threading
 import time
 from contextlib import contextmanager, nullcontext
+from types import SimpleNamespace
 from unittest import mock
 
 import lancedb
@@ -21,6 +23,7 @@ from litestar.testing import AsyncTestClient
 import lilbee.data.store.core as core_mod
 from lilbee.app import services as services_mod
 from lilbee.cli.upgrade_line import UpgradeLine
+from lilbee.core.client_text import for_client
 from lilbee.core.config import META_TABLE, cfg
 from lilbee.core.health_warnings import WarningCode
 from lilbee.data.store import Store
@@ -533,14 +536,14 @@ class TestOthersWaitForTheUpgrade:
             opener = threading.Thread(target=store.get_db)
             opener.start()
             time.sleep(0.2)
-            started = time.monotonic()
-            store.open_in_background()
-            returned_after = time.monotonic() - started
+            with mock.patch.object(store, "_open_lock", wraps=store._open_lock) as asked:
+                store.open_in_background()
+            assert asked.acquire.call_args_list == [mock.call(blocking=False)]
+            assert store.is_open is False  # it returned while the upgrade was still held
             release.set()
             assert store.wait_for_open(30) is True
             opener.join(10)
 
-        assert returned_after < _SHORT_LOCK_S
         assert store.is_open is True
 
     def test_a_background_open_that_fails_frees_its_waiters(self, library, monkeypatch):
@@ -1213,6 +1216,28 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {auth_mod.session_manager.token}"}
 
 
+async def _get_during_a_slow_open(library, monkeypatch, path):
+    """GET *path* from a server while the first open of *library* is still held."""
+    from lilbee.server import app as app_mod
+    from lilbee.server.app import create_app
+    from tests.conftest import make_mock_services
+
+    monkeypatch.setattr(app_mod, "_UPGRADE_WAIT_SECONDS", 0.2)
+    store = Store(library)
+    services_mod.set_services(make_mock_services(store=store))
+    release = threading.Event()
+    with _upgrade_held(release):
+        async with AsyncTestClient(create_app(), raise_server_exceptions=False) as client:
+            for _ in range(200):
+                if (await client.get("/api/health", headers=_headers())).json()["warnings"]:
+                    break
+                await asyncio.sleep(0.05)
+            response = await client.get(path, headers=_headers())
+            release.set()
+            store.wait_for_open(30)
+    return response
+
+
 class TestServerShowsTheUpgrade:
     async def test_health_says_upgrading_and_a_request_runs_once_the_library_is_open(
         self, library, monkeypatch
@@ -1524,7 +1549,6 @@ class TestServerShowsTheUpgrade:
             "/api/agent-config/claude",
             "/api/placement",
             "/api/gpus",
-            "/api/gpus/stream",
             "/setup/crawler/status",
             "/api/analyze/state",
             "/api/sessions",
@@ -1541,25 +1565,38 @@ class TestServerShowsTheUpgrade:
         self, library, monkeypatch, path
     ):
         from lilbee.server import app as app_mod
-        from lilbee.server.app import create_app
-        from tests.conftest import make_mock_services
 
-        monkeypatch.setattr(app_mod, "_UPGRADE_WAIT_SECONDS", 0.2)
-        store = Store(library)
-        services_mod.set_services(make_mock_services(store=store))
-        release = threading.Event()
-        with _upgrade_held(release):
-            async with AsyncTestClient(create_app(), raise_server_exceptions=False) as client:
-                for _ in range(200):
-                    if (await client.get("/api/health", headers=_headers())).json()["warnings"]:
-                        break
-                    await asyncio.sleep(0.05)
-                response = await client.get(path, headers=_headers())
-                release.set()
-                store.wait_for_open(30)
+        response = await _get_during_a_slow_open(library, monkeypatch, path)
 
         assert app_mod._OPENING_MESSAGE not in response.text
         assert app_mod._UPGRADING_MESSAGE not in response.text
+
+    @pytest.mark.parametrize(
+        ("engine_found", "status", "marker"),
+        [(False, 503, "no engine here"), (True, 200, '"gpus"')],
+        ids=["placement-read-fails", "placement-read-succeeds"],
+    )
+    async def test_the_gpu_stream_is_not_held_by_a_slow_open(
+        self, library, monkeypatch, engine_found, status, marker
+    ):
+        from lilbee.app import placement
+        from lilbee.providers.base import ProviderError
+        from lilbee.server import handlers
+
+        def read_placement():
+            if not engine_found:
+                raise for_client(ProviderError("no engine here"))
+            return SimpleNamespace(gpus=())
+
+        monkeypatch.setattr(placement, "get_planned_placement", read_placement)
+        # The real stream has no end, and the test client reads a response whole.
+        one_event = functools.partial(handlers.gpu_stats_stream, max_ticks=1)
+        monkeypatch.setattr(handlers, "gpu_stats_stream", one_event)
+
+        response = await _get_during_a_slow_open(library, monkeypatch, "/api/gpus/stream")
+
+        assert response.status_code == status
+        assert marker in response.text
 
     @pytest.mark.parametrize(
         "path",

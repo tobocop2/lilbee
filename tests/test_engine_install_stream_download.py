@@ -71,12 +71,16 @@ def slow_pack(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ):
-    """The pack of the engine on a server that sends one piece per tick; the whole takes seconds."""
+    """The pack of the engine on a server that sends one piece per tick; the whole takes seconds.
+
+    A test that keeps the pace never gets the last piece, so only a cancel ends its download.
+    """
     monkeypatch.setattr(hub_constants, "DOWNLOAD_CHUNK_SIZE", PIECE)
     pack = tmp_path / "slow.tar.gz"
     sha = _padded_pack(pack, PACK_BYTES)
     release.files[f"/{RELEASE}"] = pack.read_bytes()
     release.pace = PIECE_SECONDS
+    release.hold_tail = True
     cells = _cell(f"{release.url}/{RELEASE}", sha, size=pack.stat().st_size)
     monkeypatch.setitem(choice.ADAPTERS, ENGINE, StandIn(sha, cells=cells))  # type: ignore[arg-type]
     return release
@@ -145,17 +149,15 @@ class TestACancelWhileBytesFlow:
         self, slow_pack: ReleaseServer, worker_ended: threading.Event
     ) -> None:
         frames: list[str] = []
-        asked: float | None = None
+        asked = False
         async for frame in engine_install_stream(ENGINE.value):
             frames.append(frame)
-            if asked is None and frame.startswith("event: progress"):
+            if not asked and frame.startswith("event: progress"):
                 assert cancel_engine_install(ENGINE.value) is True
-                asked = time.monotonic()
-        assert asked is not None
-        seconds = time.monotonic() - asked
+                asked = True
+        assert asked
 
         assert _events(frames)[-1] == ("done", {"cancelled": True})
-        assert seconds < PACK_BYTES / PIECE * PIECE_SECONDS / 2
         assert await asyncio.to_thread(worker_ended.wait, WAIT)
         assert _nothing_is_left_in_the_store()
         assert await _freed()
@@ -165,11 +167,9 @@ class TestACancelWhileBytesFlow:
     ) -> None:
         stream = engine_install_stream(ENGINE.value)
         assert (await anext(stream)).startswith("event: progress")
-        left = time.monotonic()
         await stream.aclose()
 
         assert await asyncio.to_thread(worker_ended.wait, WAIT)
-        assert time.monotonic() - left < PACK_BYTES / PIECE * PIECE_SECONDS / 2
         assert _nothing_is_left_in_the_store()
         assert await _freed()
 

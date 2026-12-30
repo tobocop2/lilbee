@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import time
 import traceback
 from types import SimpleNamespace
 from unittest import mock
@@ -270,14 +269,12 @@ async def test_the_engine_serving_clears_the_state_and_a_prompt_runs(make_rig):
         screen = await _open(app, pilot)
         inp = screen._chat_input
         assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
-        t0 = time.monotonic()
         rig.gate.set("ready")
         back = await _placeholder_returns(pilot, inp)
-        seconds = time.monotonic() - t0
         disabled = inp.disabled
         await _send(pilot, inp, "what is up")
         assert await wait_until(pilot, lambda: len(_history(screen)) == 2, timeout=5.0)
-    assert back and seconds <= 2.0 and disabled is False
+    assert back and disabled is False
     assert _history(screen) == [("user", "what is up"), ("assistant", "the answer")]
 
 
@@ -328,15 +325,13 @@ async def test_a_failed_load_shows_the_failure_and_leaves_the_box_usable(make_ri
         screen = await _open(app, pilot)
         inp = screen._chat_input
         assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_LOADING)
-        t0 = time.monotonic()
         rig.gate.set("error")
         assert await _placeholder_is(pilot, inp, msg.CHAT_INPUT_ENGINE_FAILED, timeout=FAIL_SETTLE)
-        seconds = time.monotonic() - t0
         failed_text, disabled, width = inp.placeholder, inp.disabled, inp.size.width
         await _send(pilot, inp, "/version")
         command_ran = await _toasted(pilot, msg.CHAT_VERSION.format(version=get_version()))
     assert _plain(failed_text) and failed_text not in {DEFAULT, msg.CHAT_INPUT_ENGINE_LOADING}
-    assert seconds <= FAIL_SETTLE and len(failed_text) <= min(width, 60)
+    assert len(failed_text) <= min(width, 60)
     assert disabled is False and command_ran
 
 

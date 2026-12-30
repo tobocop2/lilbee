@@ -67,6 +67,7 @@ from tests._self_signed import self_signed_context  # noqa: E402
 from tests._windows_loop import windows_proactor_loop  # noqa: E402
 from tests.integration._crawl_site import (  # noqa: E402
     REAL_BROWSERS_PATH,
+    SLOW_PAGE_COUNT,
     full_crawl_only,
     require_chromium,
 )
@@ -89,7 +90,6 @@ IPV6_FORMS_OF_PRIVATE_IPV4 = {
 IPV6_FORM_OF_PUBLIC_IPV4 = "[2002:808:808::]"
 SLOW_PAGES = 40
 SLOW_DELAY_S = 0.3
-CANCEL_BOUND_S = 2.0
 # The most requests crawlberg holds open at once in a streamed crawl. A request the site records
 # after the stream stops was either open when it stopped, or started after it.
 STREAM_CONCURRENCY = 3
@@ -764,14 +764,13 @@ class TestCancel:
         cancel = threading.Event()
         received: list[FetchedPage] = []
         fetcher = CrawlbergFetcher(render_mode=CrawlRenderMode.HTTP)
-        cancelled_at = 0.0
         async for fetched in _stream(fetcher, site.url("/slow/"), cancel=cancel):
             received.append(fetched)
             if len(received) == 3:
                 cancel.set()
-                cancelled_at = time.monotonic()
         stopped_at = time.monotonic()
-        assert stopped_at - cancelled_at < CANCEL_BOUND_S
+        # The stream ended while the site still had pages that nothing asked for.
+        assert len(site.paths_since(0, "/slow/p")) < SLOW_PAGE_COUNT
         await asyncio.sleep(SETTLE_S)
         assert len(site.paths_since(stopped_at, "/slow/p")) <= STREAM_CONCURRENCY
         assert site.paths_since(0, "/slow/p")

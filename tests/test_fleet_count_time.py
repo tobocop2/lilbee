@@ -20,6 +20,8 @@ from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.compaction import compaction_due, prompt_history
 from lilbee.runtime.cancellation import TaskCancelledError
+from lilbee.runtime.daemon_call import DaemonCall
+from tests._recorded_waits import recording_limits
 from tests.test_fleet_chat_length import (
     _GOOD,
     _TOOL,
@@ -190,12 +192,15 @@ def test_an_engine_that_loads_again_after_a_hang_gets_the_exact_prompt(clock: _C
     assert engine.chats == loaded.chats
 
 
-def _slow_probe(engine: _Engine, seconds: float) -> Callable[[httpx.Request], httpx.Response]:
+def _slow_probe(
+    engine: _Engine, seconds: float, answered: threading.Event
+) -> Callable[[httpx.Request], httpx.Response]:
     released = threading.Event()
 
     def handler(request: httpx.Request) -> httpx.Response:
         if b"probe-1" in request.content:
             released.wait(seconds)
+            answered.set()
         return engine(request)
 
     return handler
@@ -203,15 +208,18 @@ def _slow_probe(engine: _Engine, seconds: float) -> Callable[[httpx.Request], ht
 
 def test_a_slow_template_probe_is_part_of_the_time_of_a_count(monkeypatch: Any) -> None:
     monkeypatch.setattr(count_gate_mod, "_CHAT_COUNT_LIMIT_S", 0.2)
-    provider = _fleet(_slow_probe(_Engine(), 1.0))
+    answered = threading.Event()
+    provider = _fleet(_slow_probe(_Engine(), 10.0, answered))
     client = next(iter(provider._clients.values()))[0]
     client._needs_alternation = None
+    limits: list[float] = []
+    monkeypatch.setattr(DaemonCall, "wait", recording_limits(DaemonCall.wait, limits))
 
-    started = time.monotonic()
     with pytest.raises(ProviderError, match="gave no token count"):
         client.count_chat_prompt_tokens(_LONG)
 
-    assert time.monotonic() - started < 0.8
+    assert limits and max(limits) <= 0.2
+    assert not answered.is_set()  # the count gave up with the probe still held
 
 
 def test_a_spent_allowance_sends_no_template_probe(clock: _Clock) -> None:

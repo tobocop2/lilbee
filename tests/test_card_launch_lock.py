@@ -64,7 +64,7 @@ ap.add_argument("--margin", type=int, required=True)
 ap.add_argument("--fit-delay", type=float, required=True)
 ap.add_argument("--load-delay", type=float, required=True)
 ap.add_argument("--crash", action="store_true")
-ap.add_argument("--peer")  # the card file of a load that must be under way before this one ends
+ap.add_argument("--peer")  # a card file that another load must read before this one allocates
 ap.add_argument("--peer-wait", type=float)
 a = ap.parse_args()
 
@@ -95,6 +95,21 @@ def read_free(s):
 
 
 free = txn(read_free)
+
+
+def peer_has_read():
+    return txn(
+        lambda s: any(e["what"] == "fit" and e["name"] != a.name for e in s["events"]), a.peer
+    )
+
+
+if a.peer:
+    give_up = time.monotonic() + a.peer_wait
+    while not peer_has_read():
+        if time.monotonic() > give_up:
+            print("fake engine: the other load never read its card", flush=True)
+            sys.exit(4)
+        time.sleep(0.02)
 take = min(a.need, free - a.margin)
 if take < a.floor:
     print("fit: does not fit even at the floor", flush=True)
@@ -130,19 +145,6 @@ class Handler(BaseHTTPRequestHandler):
 class SharedPortServer(HTTPServer):
     allow_reuse_port = True
 
-
-def peer_is_loading():
-    return txn(lambda s: any(e["what"] == "fit" for e in s["events"]), a.peer)
-
-
-if a.peer:
-    give_up = time.monotonic() + a.peer_wait
-    while not peer_is_loading():
-        if time.monotonic() > give_up:
-            print("fake engine: the load on the other card never started", flush=True)
-            sys.exit(4)
-        time.sleep(0.02)
-
 server = SharedPortServer(("127.0.0.1", a.port), Handler)
 txn(lambda s: event(s, "ready"))
 
@@ -171,7 +173,7 @@ class _Spec:
     devices: str | None
     crash: bool = False
     card: str | None = None  # the fake card this launch allocates on, when it pins none
-    peer: str | None = None  # the card whose load must start before this one is healthy
+    peer: str | None = None  # behind the gate, the card whose load must read before this allocates
 
 
 @pytest.fixture(autouse=True)
@@ -194,7 +196,7 @@ def procs() -> Iterator[list[subprocess.Popen[str]]]:
             proc.wait()
 
 
-def _launch(spec: _Spec, card: Path, engine: Path, peer: Path) -> InstanceLaunch:
+def _launch(spec: _Spec, card: Path, engine: Path, peer: Path | None) -> InstanceLaunch:
     argv = [
         sys.executable,
         str(engine),
@@ -215,7 +217,7 @@ def _launch(spec: _Spec, card: Path, engine: Path, peer: Path) -> InstanceLaunch
     ]
     if spec.crash:
         argv.append("--crash")
-    if spec.peer is not None:
+    if peer is not None:
         argv += ["--peer", str(peer), "--peer-wait", str(PEER_WAIT_S)]
     env = {} if spec.devices is None else {"CUDA_VISIBLE_DEVICES": spec.devices}
     return InstanceLaunch(
@@ -289,7 +291,9 @@ def _start_together(
                     json.dumps({"capacity": CAPACITY, "held": {}, "events": []}), encoding="utf-8"
                 )
             port = ports.enter_context(reserved_port())
-            peer = tmp_path / f"card-{spec.peer}.json"
+            # With no gate every load reads before any allocates, however late it starts.
+            peer_key = spec.peer if gated else key
+            peer = None if peer_key is None else tmp_path / f"card-{peer_key}.json"
             jobs.append((_launch(spec, cards[key], engine, peer), port))
         loads: list[_Load | None] = [None] * len(jobs)
         barrier = threading.Barrier(len(jobs))

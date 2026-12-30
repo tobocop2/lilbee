@@ -7,11 +7,14 @@ These exercise the public entry points (``_cmd_add``, ``_start_crawl``,
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,13 +22,16 @@ import pytest
 from lilbee.catalog import CatalogModel
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.task_queue import CancelOrigin, TaskQueue, TaskStatus, TaskType
+from lilbee.cli.tui.widgets import task_bar_controller
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter, TaskBarController
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.data.store import Store
+from lilbee.runtime import asyncio_loop
 from tests._async_wait import poll_until, wait_until
 from tests._closing_run import closing_run
 from tests._lilbee_app_test_host import await_chat, pump_until, ready_services
+from tests._recorded_waits import recording_limits
 
 # The longest a test waits for work a task worker thread does.
 _SETTLE_SECONDS = 10.0
@@ -2100,11 +2106,42 @@ async def test_a_cancelled_sync_row_shows_the_resume_hint() -> None:
         assert task.status is TaskStatus.CANCELLED
 
 
+def _record_stop_limits(
+    monkeypatch: pytest.MonkeyPatch, controller: TaskBarController
+) -> list[float]:
+    """Each time limit and sleep of the exit stop: the loop drain, then the joins."""
+    limits: list[float] = []
+    monkeypatch.setattr(asyncio_loop, "shutdown", recording_limits(asyncio_loop.shutdown, limits))
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=recording_limits(time.sleep, limits))
+    monkeypatch.setattr(task_bar_controller, "time", clock)
+    for worker in controller._workers.values():
+        monkeypatch.setattr(worker, "join", recording_limits(worker.join, limits))
+    return limits
+
+
+class _CountedClock:
+    """A clock that only the waits of the code under test move."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    async def sleep_async(self, seconds: float) -> None:
+        self.now += seconds
+        await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
-async def test_stop_all_cancels_queued_and_running_tasks_within_its_budget() -> None:
+async def test_stop_all_cancels_queued_and_running_tasks_within_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A wedged worker costs at most the budget; queued rows are cancelled too."""
     import threading
-    import time
 
     from lilbee.cli.tui.task_queue import TaskStatus
 
@@ -2112,15 +2149,19 @@ async def test_stop_all_cancels_queued_and_running_tasks_within_its_budget() -> 
     async with app.run_test():
         controller = TaskBarController(app)
         release = threading.Event()
-        running = controller.start_task(
-            "wedged", TaskType.SYNC, lambda _reporter: release.wait(10.0)
-        )
+        returned = threading.Event()
+
+        def _wedged(_reporter: ProgressReporter) -> None:
+            release.wait(10.0)
+            returned.set()
+
+        running = controller.start_task("wedged", TaskType.SYNC, _wedged)
         queued = controller.start_task("next", TaskType.SYNC, lambda _reporter: None)
-        started = time.monotonic()
+        limits = _record_stop_limits(monkeypatch, controller)
         controller.stop_all(budget_s=0.2)
-        elapsed = time.monotonic() - started
+        assert not returned.is_set()  # the stop did not wait for the worker to end
         release.set()
-        assert elapsed < 2.0
+        assert limits and max(limits) < 0.25  # no wait gets more than the budget
         statuses = {
             task_id: controller.queue.get_task(task_id).status for task_id in (running, queued)
         }
@@ -2128,13 +2169,11 @@ async def test_stop_all_cancels_queued_and_running_tasks_within_its_budget() -> 
 
 
 @pytest.mark.asyncio
-async def test_stop_all_spends_one_budget_on_the_drain_and_the_joins() -> None:
+async def test_stop_all_spends_one_budget_on_the_drain_and_the_joins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A coroutine that outlasts the budget costs the exit the budget once, not once per wait."""
-    import asyncio
     import threading
-    import time
-
-    from lilbee.runtime import asyncio_loop
 
     app = LilbeeApp()
     async with app.run_test():
@@ -2156,11 +2195,14 @@ async def test_stop_all_spends_one_budget_on_the_drain_and_the_joins() -> None:
 
         controller.start_task("Sync", TaskType.SYNC, _target)
         assert waiting.wait(5.0)
+        limits = _record_stop_limits(monkeypatch, controller)
         started = time.monotonic()
         controller.stop_all(budget_s=2.0)
         elapsed = time.monotonic() - started
         release.set()
-        assert 1.5 < elapsed < 3.5  # two waits of the budget take 4 seconds
+        assert elapsed > 1.5
+        # The drain spends the budget, so the join gets what is left and not a second budget.
+        assert len(limits) == 2 and sum(limits) < 2.5
 
 
 async def test_a_quit_spends_one_budget_on_the_unmount_wait_and_stop_all(
@@ -2168,11 +2210,18 @@ async def test_a_quit_spends_one_budget_on_the_unmount_wait_and_stop_all(
 ) -> None:
     """A worker that ignores its cancel costs the quit the budget once, not once per wait."""
     import threading
-    import time
-
-    from lilbee.cli.tui.widgets import task_bar_controller
 
     monkeypatch.setattr(task_bar_controller, "_EXIT_STOP_BUDGET_S", 1.0)
+    clock = _CountedClock()
+    monkeypatch.setattr(
+        task_bar_controller,
+        "asyncio",
+        SimpleNamespace(
+            sleep=clock.sleep_async,
+            to_thread=asyncio.to_thread,
+            CancelledError=asyncio.CancelledError,
+        ),
+    )
     entered = threading.Event()
     release = threading.Event()
 
@@ -2184,11 +2233,21 @@ async def test_a_quit_spends_one_budget_on_the_unmount_wait_and_stop_all(
     async with app.run_test():
         app.task_bar.start_task("Sync", TaskType.SYNC, _ignores_cancel)
         assert entered.wait(5.0)
-        left_at = time.monotonic()
+        limits = _record_stop_limits(monkeypatch, app.task_bar)
+        monkeypatch.setattr(
+            task_bar_controller,
+            "time",
+            SimpleNamespace(monotonic=clock.monotonic, sleep=clock.sleep),
+        )
+    unmount_waited = clock.now
+    limits.clear()
     app.task_bar.stop_all(budget_s=1.0)
-    total = time.monotonic() - left_at
     release.set()
-    assert 0.9 < total < 1.6  # the unmount wait and the stop_all join, at 1 s each, take 2 s
+    poll = task_bar_controller._EXIT_POLL_S
+    assert 1.0 - poll < unmount_waited < 1.0 + 2 * poll  # the unmount wait ends at its budget
+    assert clock.now == unmount_waited
+    # The unmount wait spends the budget, so the drain and the join get no second one.
+    assert len(limits) == 2 and max(limits) < 0.5
 
 
 async def test_the_unmount_drains_the_loop_so_a_worker_waiting_on_a_coroutine_returns() -> None:

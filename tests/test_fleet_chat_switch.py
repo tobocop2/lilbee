@@ -305,16 +305,19 @@ def test_the_wait_for_the_lock_and_the_running_requests_share_one_limit(monkeypa
         drain(clients, until, cancel)
 
     monkeypatch.setattr(fleet.p, "_drain_clients", _recorded_drain)
-    started = time.monotonic()
-    fleet.p._chat_switch.acquire()
-    asked = threading.Thread(target=lambda: fleet.p.chat(MESSAGES, model=B))
+    watched = _WatchedLock()
+    monkeypatch.setattr(fleet.p, "_chat_switch", watched)
+    watched.acquire()
+    asked = threading.Thread(target=lambda: fleet.p.chat(MESSAGES, model=B), name="ask-b")
     asked.start()
-    time.sleep(1.0)
-    fleet.p._chat_switch.release()
+    assert poll_until(lambda: "ask-b" in watched.asked, timeout=_JOIN_S)
+    time.sleep(0.1)
+    released_at = time.monotonic()
+    watched.release()
     asked.join(_JOIN_S)
     assert fleet.served() == B
-    # The idle wait ends where the lock wait would have, not a second limit later.
-    assert untils[0] - started < 5.5
+    # The idle wait ends where the lock wait would have, not a whole limit after the lock.
+    assert untils[0] < released_at + 5.0
 
 
 def test_a_request_gives_up_on_a_switch_that_does_not_end(monkeypatch) -> None:

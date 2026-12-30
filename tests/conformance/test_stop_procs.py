@@ -10,7 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._recorded_waits import recording_limits
 from tests.conformance import record_cpu_compare, record_hw
+from tests.conformance import stop_procs as stop_procs_mod
 from tests.conformance.stop_procs import stop_all
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is a POSIX signal")
@@ -48,13 +50,17 @@ def test_a_server_that_honours_sigterm_is_not_killed() -> None:
     assert proc.poll() is not None
 
 
-def test_the_grace_is_shared_by_all_servers() -> None:
+def test_the_grace_is_shared_by_all_servers(monkeypatch: pytest.MonkeyPatch) -> None:
     procs = [_spawn(_TRAPS_SIGTERM) for _ in range(3)]
-    begin = time.monotonic()
+    limits: list[float] = []
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=recording_limits(time.sleep, limits))
+    monkeypatch.setattr(stop_procs_mod, "time", clock)
+    for proc in procs:
+        monkeypatch.setattr(proc, "wait", recording_limits(proc.wait, limits))
     killed = stop_all(procs, _GRACE_S)
-    elapsed = time.monotonic() - begin
     assert sorted(killed) == sorted(proc.pid for proc in procs)
-    assert elapsed < 2 * _GRACE_S
+    assert len(limits) == len(procs)
+    assert sum(limits) < 2 * _GRACE_S  # one grace each would add up to three
 
 
 def test_the_cpu_compare_recorder_leaves_no_server_that_ignores_sigterm(

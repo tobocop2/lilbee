@@ -23,6 +23,7 @@ from lilbee.retrieval.query.searcher import (
     SearchReport,
 )
 from lilbee.runtime.cancellation import TaskCancelledError
+from tests._recorded_waits import recording_limits
 
 REPO = Path(mcp_mod.__file__).resolve().parents[2]
 OPENCODE_TIMEOUT_S = 120.0
@@ -224,20 +225,27 @@ def test_row_deadline_is_below_the_launcher_timeout():
 def test_row_deadline_returns_an_error_and_frees_the_slot(svc, monkeypatch):
     monkeypatch.setattr(mcp_mod, "ASK_DEADLINE_S", 0.2)
 
+    release = threading.Event()
+    answered = threading.Event()
+
     def _slow(*a, **k):
-        time.sleep(1.0)
+        release.wait(10.0)
+        answered.set()
         return AskResult(answer="late", sources=[])
 
     svc.searcher.ask_raw.side_effect = _slow
+    limits: list[float] = []
+    monkeypatch.setattr(asyncio, "timeout", recording_limits(asyncio.timeout, limits))
 
-    async def _timed_call():
-        started = time.monotonic()
-        result = await mcp_mod.ask(question="q")
-        return result, time.monotonic() - started
+    async def _held_call():
+        try:
+            return await mcp_mod.ask(question="q"), answered.is_set()
+        finally:
+            release.set()  # the loop joins its worker threads as it closes
 
-    result, elapsed = asyncio.run(_timed_call())
-    reply = result
-    assert elapsed < 0.9
+    reply, waited_for_the_answer = asyncio.run(_held_call())
+    assert limits == [0.2]
+    assert not waited_for_the_answer
     assert "retry" in reply["error"].lower()
 
 

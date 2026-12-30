@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from multiprocessing.connection import Connection, Pipe
+from types import SimpleNamespace
 
 import pytest
 import rich.progress
@@ -863,14 +864,36 @@ class TestRunWorkers:
         """Two workers that ignore the terminate are killed after one grace, not after two."""
         grace = 0.5
         monkeypatch.setattr(fanout, "_WORKER_EXIT_GRACE_S", grace)
-        run = asyncio.ensure_future(self._deaf_workers(fake_context, monkeypatch))
-        await _until(lambda: len(fake_context.processes) == 2)
-        await _until(lambda: all(worker.terminated for worker in fake_context.processes))
-        terminated_at = time.monotonic()
+        poll = grace / 50
+        monkeypatch.setattr(fanout, "_EXIT_POLL_S", poll)
+        clock = [0.0]  # only the sleeps of the fanout move it, so the load does not
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        async def async_sleep(seconds: float) -> None:
+            clock[0] += seconds
+            await asyncio.sleep(0)
+
+        stops = []
+        real_stop = fanout._stop_workers
+
+        async def timed_stop(workers, stop) -> None:
+            start = clock[0]
+            await real_stop(workers, stop)
+            stops.append(clock[0] - start)
+
+        monkeypatch.setattr(fanout, "_stop_workers", timed_stop)
+        monkeypatch.setattr(
+            fanout, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+        )
+        monkeypatch.setattr(
+            fanout, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": async_sleep})
+        )
+        run = self._deaf_workers(fake_context, monkeypatch)
         await asyncio.wait_for(run, timeout=_CANCEL_BOUND_S)
-        waited = time.monotonic() - terminated_at
         assert [worker.killed.is_set() for worker in fake_context.processes] == [True, True]
-        assert grace * 0.5 < waited < grace * 1.8
+        assert stops == [pytest.approx(grace, abs=2 * poll)]
 
     async def test_the_wait_for_the_workers_leaves_the_event_loop_free(
         self, fake_context, monkeypatch

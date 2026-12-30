@@ -20,6 +20,7 @@ import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +29,7 @@ from lilbee.app import services as services_mod
 from lilbee.runtime import asyncio_loop
 from lilbee.runtime.cancellation import SignalFlag, TaskCancelledError, sigint_cancel
 from lilbee.runtime.lock import ResetRefusedError, _no_sync_running, sync_running
+from tests._recorded_waits import recording_limits
 from tests._signals import press_ctrl_c_in_a_run, saved_wakeup
 from tests._windows_loop import windows_proactor_loop
 from tests.conftest import read_takes_hooked, reset_held_on_a_thread
@@ -1411,14 +1413,28 @@ def _no_runtime_warning() -> Iterator[None]:
     assert [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)] == []
 
 
-def test_shutdown_with_a_stuck_loop_thread_stays_within_its_budget() -> None:
+def test_shutdown_with_a_stuck_loop_thread_stays_within_its_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limits: list[float] = []
+    submit = asyncio.run_coroutine_threadsafe
+
+    def submit_recorded(coro: Any, loop: asyncio.AbstractEventLoop) -> Any:
+        future = submit(coro, loop)
+        monkeypatch.setattr(future, "result", recording_limits(future.result, limits))
+        return future
+
     with _no_runtime_warning():
         loop, thread, release = _block_the_loop_thread()
+        monkeypatch.setattr(thread, "join", recording_limits(thread.join, limits))
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_recorded)
+        sleep = recording_limits(time.sleep, limits)
+        clock = SimpleNamespace(monotonic=time.monotonic, sleep=sleep)
+        monkeypatch.setattr(asyncio_loop, "time", clock)
         try:
-            started = time.monotonic()
             asyncio_loop.shutdown(drain_budget_s=0.5)
-            elapsed = time.monotonic() - started
-            assert elapsed < 1.5, "the drain and the join each took a budget"
+            assert len(limits) == 2  # the drain, then the join of the loop thread
+            assert sum(limits) < 0.75, "the drain and the join each took a budget"
             assert thread.is_alive()
             assert thread.daemon
             assert not loop.is_closed()

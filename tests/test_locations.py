@@ -785,7 +785,6 @@ class TestAResolverInALongRunningProcess:
         import subprocess
         import sys
         import threading
-        import time
 
         from lilbee.data.ingest.discovery import resolve_source_path
 
@@ -805,24 +804,34 @@ class TestAResolverInALongRunningProcess:
             text=True,
             encoding="utf-8",
         )
+        reading = threading.Event()
+        read = settings._read_roots
+
+        def enter_the_read(config, accept):
+            reading.set()
+            read(config, accept)
+
         try:
             assert holder.stdout is not None
             assert holder.stdout.readline().strip() == "held"
             first = threading.Thread(
                 target=_in_scope(server, resolve_source_path), args=("notes/a.md",)
             )
-            first.start()
-            time.sleep(0.2)  # the first caller is in the file-lock wait
+            with mock.patch.object(settings, "_read_roots", side_effect=enter_the_read):
+                first.start()
+                assert reading.wait(10.0)  # the first caller has the read; the lock holds it
 
-            started = time.monotonic()
-            second = resolve_source_path("notes/a.md")
-            waited = time.monotonic() - started
+                watch = settings._registry_watches.of(server)
+                with mock.patch.object(watch, "reading", wraps=watch.reading) as asked:
+                    second = resolve_source_path("notes/a.md")
+                first_still_waits = first.is_alive()
         finally:
             holder.terminate()
             holder.wait(5)
         first.join(15)
 
-        assert waited < 0.5
+        assert asked.acquire.call_args_list == [mock.call(blocking=False)]
+        assert first_still_waits
         assert second == tmp_path / "read" / "a.md"
         assert resolve_source_path("notes/a.md") == tmp_path / "next" / "a.md"
 
