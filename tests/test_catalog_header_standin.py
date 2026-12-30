@@ -10,6 +10,7 @@ import sys
 import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -355,3 +356,12 @@ def test_windows_reads_the_allocated_size_from_two_words(
 ) -> None:
     _fake_windows(monkeypatch, (1, 2))
     assert header_standin._allocated_bytes(tmp_path) == (1 << 32) + 2
+
+
+def test_other_systems_read_the_allocated_size_from_the_block_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    path = Mock(spec=Path)
+    path.stat.return_value = types.SimpleNamespace(st_blocks=3)
+    assert header_standin._allocated_bytes(path) == 3 * 512
