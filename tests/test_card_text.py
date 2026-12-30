@@ -170,24 +170,37 @@ def test_a_cleaned_card_holds_nothing_live_and_cleans_to_itself(card: str) -> No
 
 @settings(max_examples=1000, deadline=None)
 @given(_CARDS)
-def test_a_cleaned_line_and_a_bounded_card_hold_nothing_live(card: str) -> None:
-    for shown in (clean_line(card), bound_blocks(clean_card(card))[0]):
-        assert _live(shown) == []
-        assert _unseen(shown) == []
+def test_a_cleaned_line_holds_nothing_live(card: str) -> None:
+    line = clean_line(card)
+    assert _live(line) == []
+    assert _unseen(line) == []
+
+
+@settings(max_examples=1000, deadline=None)
+@given(_CARDS)
+def test_a_bounded_card_holds_nothing_live(card: str) -> None:
+    bounded = bound_blocks(clean_card(card))[0]
+    assert _live(bounded) == []
+    assert _unseen(bounded) == []
 
 
 # Built once: each new parser compiles its link tables.
-_READER = MarkdownIt("gfm-like")
+_READERS = (
+    MarkdownIt("gfm-like"),
+    MarkdownIt("gfm-like", {"linkify": False}).disable("linkify"),
+    MarkdownIt("commonmark"),
+)
 
 
 def _tokens(card: str) -> Iterator[Token]:
-    for token in _READER.parse(card):
-        yield token
-        yield from token.children or []
+    for reader in _READERS:
+        for token in reader.parse(card):
+            yield token
+            yield from token.children or []
 
 
 def _live(card: str) -> list[str]:
-    """The images and HTML that a reader of *card* parses out of it."""
+    """The images and HTML that any reader of *card* parses out of it."""
     return [t.type for t in _tokens(card) if t.type in ("image", "html_inline", "html_block")]
 
 
@@ -333,6 +346,35 @@ def test_a_card_the_drawing_parser_reads_otherwise_keeps_its_words_as_code() -> 
     assert clean_card("Weights: <tp:%1B]0;x>") == "```\nWeights: tp:]0;x\n```"
     assert clean_card("see http://`<img src=x>` now") == "```\nsee http://`` now\n```"
     assert clean_line("see http://`<img src=x>` now") == "``` see http://`` now ```"
+
+
+# A bare link takes a backtick that starts a code span for a reader without bare links.
+_LINK_TAKES_A_BACKTICK = "http://a.co/`b ` <b> `"
+
+
+@pytest.mark.parametrize("clean", [clean_card, clean_line, clean_value])
+def test_cleaned_text_reads_the_same_for_a_reader_without_bare_links(
+    clean: Callable[[str], str],
+) -> None:
+    shown = clean(_LINK_TAKES_A_BACKTICK)
+    assert "http://a.co/" in shown
+    assert _live(shown) == []
+
+
+def test_a_line_at_the_work_limit_reads_the_same_without_bare_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The text costs 31 to parse, and the card that comes out of it costs more.
+    monkeypatch.setattr(card_text, "_WORK_LIMIT", 32)
+    line = clean_line("http://`:`\n!<b>[x]()`")
+    assert line == "`` http://`: ![x](<>) ``"
+    assert _live(line) == []
+
+
+def test_a_name_reads_the_same_for_a_reader_with_bare_links() -> None:
+    name = clean_value("see http://`<img src=x>` now")
+    assert name == "``` see http://`` now ```"
+    assert _live(name) == []
 
 
 def test_a_line_of_backticks_is_fenced_with_more() -> None:

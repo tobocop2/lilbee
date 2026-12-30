@@ -2,7 +2,7 @@
 
 The text is parsed and written again from the parsed tokens. The result is then read
 with the parser that draws it, and a text that still shows something to leave out is
-written as code.
+written as code. A name and a single line are also read as plain CommonMark.
 """
 
 from __future__ import annotations
@@ -114,17 +114,17 @@ def clean_line(text: str) -> str:
     line = " ".join(clean_card(text).split())
     plain = _ESCAPE.sub(r"\1", line)
     line = plain if _reads_as(plain) else line
-    tokens = drawing_parser().parse(line)
-    if not _holds_removed(tokens):
+    if not _shows_removed(line):
         return line
-    return code_span(" ".join(_as_code(tokens).content.split()))
+    words = _as_code(drawing_parser().parse(line)).content
+    return code_span(" ".join(words.split()))
 
 
 def clean_value(text: str) -> str:
     """A stranger's name or label as one line with nothing live or unseen."""
     line = " ".join(_seen(text[:_VALUE_CHARS]).split())
     # A name is not Markdown: only one that holds a removed item is rewritten.
-    return clean_line(line) if _holds_removed(drawing_parser().parse(line)) else line
+    return clean_line(line) if _shows_removed(line) else line
 
 
 def shown_name(name: str) -> str:
@@ -155,6 +155,12 @@ def _drawable(text: str) -> str:
     """*text* if the parser that draws it finds nothing to remove, else its words as code."""
     tokens = drawing_parser().parse(text)
     return _render([_as_code(tokens)]) if _holds_removed(tokens) else text
+
+
+def _shows_removed(text: str) -> bool:
+    """True when a reader with or without bare links parses something to remove out of *text*."""
+    readers = (drawing_parser(), MarkdownIt("commonmark"))
+    return any(_holds_removed(reader.parse(text)) for reader in readers)
 
 
 def _holds_removed(tokens: list[Token]) -> bool:
