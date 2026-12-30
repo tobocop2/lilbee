@@ -982,6 +982,10 @@ Before you write a pattern, check what sync already excludes on its own:
 `LILBEE_IGNORE_DIRS` adds more directory names, comma-separated. It only
 adds names. There is no way to take a built-in name off the list.
 
+If a folder you add holds your library, lilbee also leaves files of its own out of
+the index. Those that an earlier version indexed stay in the index until you run
+`lilbee rebuild`, or `lilbee remove` with their names.
+
 ```bash
 LILBEE_IGNORE_DIRS=generated,fixtures lilbee sync
 ```
