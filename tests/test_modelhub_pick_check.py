@@ -221,27 +221,50 @@ def test_an_opening_downloads_no_more_header_than_its_limit(
     assert sum(downloaded) <= 60_000_000
 
 
-def test_a_pull_of_a_refused_pick_ends_in_plain_words() -> None:
-    _offered()
+def _require(
+    model: CatalogModel, judge: _Judge, on_notice: Callable[[str], None] | None = None
+) -> None:
+    pick_check.require_loadable(model, judge, on_notice, hf_client=get_services().hf_client)
+
+
+@pytest.mark.parametrize("place", [0, 9], ids=["offered", "spare"])
+def test_a_pull_of_a_refused_pick_ends_in_plain_words(place: int) -> None:
+    """The picks are not read before the pull, as in a new process."""
     notices: list[str] = []
 
     with pytest.raises(pick_check.ModelNotLoadableError) as refusal:
-        pick_check.require_loadable(_MODELS[0], _Judge(m0=_REFUSED), notices.append)
+        _require(_MODELS[place], _Judge(**{f"m{place}": _REFUSED}), notices.append)
 
-    assert _NAMES[0] in str(refusal.value) and "did not download" in str(refusal.value)
-    assert "tensor" not in str(refusal.value)
+    assert str(refusal.value) == (
+        f"The engine cannot load {_NAMES[place]}. The file is incomplete or made for another "
+        "engine, so lilbee did not download it. Pick another model."
+    )
     assert notices == ["Checking that the engine can load this model."]
-    assert _NAMES[0] not in _offered()
+    assert _NAMES[place] not in _offered()
+
+
+def test_a_second_pull_of_a_refused_pick_is_refused_too() -> None:
+    for _ in range(2):
+        with pytest.raises(pick_check.ModelNotLoadableError):
+            _require(_MODELS[0], _Judge(m0=_REFUSED))
+
+
+def test_only_a_refusal_reads_the_picks(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[object] = []
+    monkeypatch.setattr(get_services().hf_client, "fetch_models", lambda **kw: reads.append(kw))
+
+    _require(_MODELS[0], _Judge(m0=_TOO_BIG))
+
+    assert reads == []
 
 
 def test_a_pull_of_a_refused_model_that_is_no_pick_only_warns() -> None:
-    _offered()
     other = _model("z/other-GGUF")
     judge = _Judge()
     judge.answers[other.hf_repo] = _REFUSED
     notices: list[str] = []
 
-    pick_check.require_loadable(other, judge, notices.append)
+    _require(other, judge, notices.append)
 
     assert notices[1:] == ["z/other-GGUF does not run on this computer. It is broken."]
 
@@ -250,7 +273,7 @@ def test_a_pull_of_a_model_that_is_too_large_goes_on_with_a_notice() -> None:
     _offered()
     notices: list[str] = []
 
-    pick_check.require_loadable(_MODELS[0], _Judge(m0=_TOO_BIG), notices.append)
+    _require(_MODELS[0], _Judge(m0=_TOO_BIG), notices.append)
 
     assert notices[1:] == [f"{_NAMES[0]} does not run on this computer. No room."]
     assert _NAMES[0] in _offered()
@@ -262,8 +285,8 @@ def test_a_pull_that_nothing_speaks_against_says_only_that_it_checks(
 ) -> None:
     notices: list[str] = []
 
-    pick_check.require_loadable(_MODELS[0], _Judge(m0=answer), notices.append)
-    pick_check.require_loadable(_MODELS[0], _Judge(m0=answer))
+    _require(_MODELS[0], _Judge(m0=answer), notices.append)
+    _require(_MODELS[0], _Judge(m0=answer))
 
     assert notices == ["Checking that the engine can load this model."]
 
@@ -271,6 +294,6 @@ def test_a_pull_that_nothing_speaks_against_says_only_that_it_checks(
 def test_a_pull_of_another_format_is_not_judged() -> None:
     judge = _Judge()
 
-    pick_check.require_loadable(replace(_MODELS[0], format=ModelFormat.SAFETENSORS), judge)
+    _require(replace(_MODELS[0], format=ModelFormat.SAFETENSORS), judge)
 
     assert judge.asked == []

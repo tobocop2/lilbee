@@ -7,8 +7,9 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from lilbee.catalog.header_standin import ByteBudget
+from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.models import CatalogModel
-from lilbee.catalog.picks import peek_pick, record_load_answer
+from lilbee.catalog.picks import find_candidate, peek_pick, record_load_answer
 from lilbee.catalog.types import LoadAnswer, ModelFormat
 from lilbee.modelhub.fit_judge import FileAnswer, FitJudge
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -22,6 +23,7 @@ _REFUSAL = (
     "so lilbee did not download it. Pick another model."
 )
 _DOES_NOT_FIT = "{repo} does not run on this computer. {reason}"
+_CHECKING = "Checking that the engine can load this model."
 
 
 class ModelNotLoadableError(RuntimeError):
@@ -71,13 +73,27 @@ def runs(chip: FitChip | None) -> bool:
     return chip is not None and chip.level is not FitLevel.WONT_RUN
 
 
-def require_loadable(
-    entry: CatalogModel, judge: FitJudge, on_notice: Callable[[str], None] | None = None
-) -> None:
-    """Judge *entry* before its download; a refusal of its size is a notice, not an error.
+def is_refused_pick(model: CatalogModel, answer: FileAnswer, *, hf_client: HfClient) -> bool:
+    """True for a pick that the engine refuses: such a model is never downloaded.
 
-    Raises ``ModelNotLoadableError`` when *entry* is a pick that the engine refuses. A pull that
-    starts before the background check reaches the model waits for it here.
+    Reads the picks through *hf_client* when this process has not read them.
+    """
+    if answer.load.answer is not LoadAnswer.REFUSED:
+        return False
+    return find_candidate(model.hf_repo, hf_client=hf_client) is not None
+
+
+def require_loadable(
+    entry: CatalogModel,
+    judge: FitJudge,
+    on_notice: Callable[[str], None] | None = None,
+    *,
+    hf_client: HfClient,
+) -> None:
+    """Judge *entry* before its download; one that does not run here gives a notice.
+
+    Raises ``ModelNotLoadableError`` for a refused pick. A pull that starts before the
+    background check reaches the model waits for it here.
     """
 
     def _say(text: str) -> None:
@@ -86,12 +102,10 @@ def require_loadable(
 
     if entry.format is not ModelFormat.GGUF:
         return
-    answer = judge.check(
-        entry, on_fetch=lambda: _say("Checking that the engine can load this model.")
-    )
+    answer = judge.check(entry, on_fetch=lambda: _say(_CHECKING))
     if answer is None or answer.fit is None or runs(answer.fit):
         return
-    if answer.load.answer is LoadAnswer.REFUSED and peek_pick(entry.hf_repo) is not None:
+    if is_refused_pick(entry, answer, hf_client=hf_client):
         _record(entry, answer)
         raise ModelNotLoadableError(_REFUSAL.format(repo=entry.hf_repo))
     _say(_DOES_NOT_FIT.format(repo=entry.hf_repo, reason=answer.fit.reason).strip())

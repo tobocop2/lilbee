@@ -611,12 +611,37 @@ async def test_a_download_of_a_model_that_does_not_run_is_asked_first(
         assert pilot.app.screen is screen
 
 
-@pytest.mark.parametrize("answer", [_FITS, NO_ANSWER, _BROKEN])
-async def test_a_download_is_not_asked_about_otherwise(
-    judge: _Judge, families: list[ModelFamily], downloads: list[str], answer: FileAnswer
+async def test_a_refused_model_that_is_no_pick_is_asked_about_with_the_reason(
+    judge: _Judge, families: list[ModelFamily], downloads: list[str]
 ) -> None:
-    """A file that the engine refuses is refused by the download itself."""
+    judge.answers = {"org/b": _BROKEN}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        screen._install_variant(families[1].variants[0], families[1])
+        assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, ConfirmDialog))
+
+        shown = " ".join(str(part.render()) for part in pilot.app.screen.query(Static))
+        assert "B does not run on this computer. Broken." in shown
+        assert downloads == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "is_pick"), [(_FITS, False), (NO_ANSWER, False), (_BROKEN, True)]
+)
+async def test_a_download_is_not_asked_about_otherwise(
+    judge: _Judge,
+    families: list[ModelFamily],
+    downloads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    answer: FileAnswer,
+    is_pick: bool,
+) -> None:
+    """A pick that the engine refuses is refused by the download itself."""
     judge.answers = {"org/b": answer}
+    if is_pick:
+        pick = make_test_catalog_model(hf_repo="org/b")
+        monkeypatch.setattr(picks_mod, "_resolve_picks", lambda **_: (pick,))
+        picks_mod.reset_picks()
     async with _catalog() as (pilot, screen):
         await _judged(pilot, screen)
         screen._install_variant(families[1].variants[0], families[1])

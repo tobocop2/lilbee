@@ -138,7 +138,7 @@ from lilbee.cli.tui.widgets.top_bars import TopBars
 from lilbee.core.config import cfg
 from lilbee.modelhub.fit_judge import FileAnswer, KeptFits
 from lilbee.modelhub.model_manager import RemoteModel, classify_all_remote_models
-from lilbee.modelhub.pick_check import judge_models, runs
+from lilbee.modelhub.pick_check import is_refused_pick, judge_models, runs
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
@@ -221,14 +221,15 @@ def _pull_refusal(model: CatalogModel) -> tuple[str, SeverityLevel] | _PullState
 def _unfit_reason(model: CatalogModel) -> str | None:
     """Why *model* does not run here; None when it runs or nobody can tell.
 
-    A file that the engine refuses is left to the download, which says so itself.
+    A refused pick is left to the download, which says so itself.
     """
     if model.compat is ModelCompat.UNSUPPORTED:
         return None
     answer = fit_judge().check(model)
     if answer is None or answer.fit is None or runs(answer.fit):
         return None
-    return None if answer.load.answer is LoadAnswer.REFUSED else answer.fit.reason
+    left_out = is_refused_pick(model, answer, hf_client=get_services().hf_client)
+    return None if left_out else answer.fit.reason
 
 
 def _use_installed(app: LilbeeApp, model: CatalogModel) -> None:

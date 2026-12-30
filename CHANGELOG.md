@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-In the model catalog, `fits` and `tight` now mean that lilbee loads the model on your computer. Before, lilbee worked this out from an estimated size, and a model that said `fits` could then fail to load. A model that does not run here goes behind the others, and its details give the reason in place of a number of GB. A model that lilbee did not check yet says `not checked`, and lilbee checks it when you move to it. lilbee asks before it downloads a model that does not run here.
+In the model catalog, `fits` and `tight` now mean that lilbee loads the model on your computer. Before, lilbee worked this out from an estimated size, and a model that said `fits` could then fail to load. A model that does not run here goes behind the others, and its details give the reason in place of a number of GB. A model that lilbee did not check yet says `not checked`, and lilbee checks it when you move to it. The terminal app asks before it downloads a model that does not run here. The command line, HTTP and MCP download it and give a warning.
 
-Over HTTP and MCP, the catalog gives the answers that lilbee already has. A `fit` of `null` means that the model was not checked yet, and `max_fit` keeps such a model.
+Over HTTP and MCP, each row of the catalog has a `fit` with the answer that lilbee already has: `fits`, `tight` or `wont_run`. A `fit` of `null` means that the model was not checked yet, and `max_fit` keeps such a model.
 
-lilbee now asks the engine whether it can load each model that the catalog offers first. It reads only the start of the file for this. A model that the engine refuses, for example because a part of the file is missing, is no longer offered and does not download. The next model takes its place.
+lilbee now asks the engine whether it can load each model that the catalog offers first. It reads only the start of the file for this. When the engine refuses one, for example because a part of the file is missing, the terminal app shows the next model in its place. A pull of the refused model stops before the download and says why, from the terminal app, the command line, HTTP and MCP.
 
 A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
 

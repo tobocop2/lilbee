@@ -485,14 +485,15 @@ class ModelManager:
         log.info("Downloaded %s to %s", model, path)
         return path
 
-    @staticmethod
-    def _require_loadable(entry: CatalogModel, on_notice: Callable[[str], None] | None) -> None:
-        """Refuse an offered model that the engine cannot load, before its weights download."""
+    def _require_loadable(
+        self, entry: CatalogModel, on_notice: Callable[[str], None] | None
+    ) -> None:
+        """Refuse a pick that the engine cannot load, before its weights download."""
         # heavy: lilbee.catalog (>50ms; huggingface_hub fanout)
         from lilbee.app.fit import fit_judge
         from lilbee.modelhub.pick_check import require_loadable
 
-        require_loadable(entry, fit_judge(), on_notice)
+        require_loadable(entry, fit_judge(), on_notice, hf_client=self._hf_client)
 
     @staticmethod
     def _log_memory_need(entry: CatalogModel, engine: "EngineAdapter | None") -> str | None:

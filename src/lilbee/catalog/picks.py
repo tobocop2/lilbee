@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from lilbee.catalog import runnable
@@ -209,6 +210,12 @@ def _offered(
     return tuple(offered)
 
 
+def _named(ref: str, models: Iterable[CatalogModel]) -> CatalogModel | None:
+    """The one of *models* whose repo *ref* names, in any case."""
+    wanted = hf_repo_from_ref(ref).lower()
+    return next((m for m in models if m.hf_repo.lower() == wanted), None)
+
+
 class ModelPicks:
     """Process-lifetime memo of the resolved picks.
 
@@ -276,9 +283,12 @@ class ModelPicks:
 
     def peek(self, ref: str) -> CatalogModel | None:
         """The candidate that *ref* names among the picks already read; never reads them."""
-        wanted = hf_repo_from_ref(ref).lower()
         with self._lock:
-            return next((m for m in self._picks or () if m.hf_repo.lower() == wanted), None)
+            return _named(ref, self._picks or ())
+
+    def candidate(self, ref: str, *, hf_client: HfClient) -> CatalogModel | None:
+        """The candidate that *ref* names, refused ones and spares included."""
+        return _named(ref, self._resolved(hf_client=hf_client))
 
     def reset(self) -> None:
         """Drop the memo so the next read resolves again."""
@@ -305,10 +315,12 @@ def picks_for(task: ModelTask, *, hf_client: HfClient) -> tuple[CatalogModel, ..
 
 def find_pick(ref: str, *, hf_client: HfClient) -> CatalogModel | None:
     """The pick matching *ref* by repo id, or None. Case-insensitive."""
-    if not ref:
-        return None
-    wanted = hf_repo_from_ref(ref).lower()
-    return next((m for m in get_picks(hf_client=hf_client) if m.hf_repo.lower() == wanted), None)
+    return _named(ref, get_picks(hf_client=hf_client)) if ref else None
+
+
+def find_candidate(ref: str, *, hf_client: HfClient) -> CatalogModel | None:
+    """The pick that *ref* names, or the spare or refused model behind the picks, or None."""
+    return _PICKS.candidate(ref, hf_client=hf_client)
 
 
 def record_load_answer(hf_repo: str, answer: LoadAnswer, reason: str = "") -> None:

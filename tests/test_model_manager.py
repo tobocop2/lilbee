@@ -872,7 +872,9 @@ class TestModelManagerPull:
     def test_a_model_the_engine_refuses_is_judged_before_the_download(self, tmp_path: Path) -> None:
         steps: list[object] = []
 
-        def refuse(entry: CatalogModel, _judge: object, _on_notice: object) -> None:
+        def refuse(
+            entry: CatalogModel, _judge: object, _on_notice: object, *, hf_client: object
+        ) -> None:
             steps.append(("judged", entry.hf_repo))
             raise RuntimeError("the engine refuses it")
 
