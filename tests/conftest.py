@@ -14,7 +14,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Generator, Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -504,6 +504,20 @@ def _test_leaves_the_signal_wakeup_fd_as_it_found_it():
     yield
     left = signal.set_wakeup_fd(found)
     assert left == found, f"the test left signal wakeup fd {left}, it found {found}"
+
+
+@pytest.fixture(autouse=True)
+def _open_writes_and_unwatched_runs():
+    """Give each test write locks that no forced exit closed, and loops that no watch takes.
+
+    A forced exit closes the locks for the rest of the process, and a test that stubs the
+    exit goes on. The CLI gives the loops their watch once, on the first command.
+    """
+    from lilbee.runtime import asyncio_loop, lock
+
+    lock._write_mutex = lock._WriteMutex()
+    lock._crawl_pages_mutex = lock._WriteMutex()
+    asyncio_loop.watch_main_runs(nullcontext)
 
 
 @pytest.fixture(autouse=True)

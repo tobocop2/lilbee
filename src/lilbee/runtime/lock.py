@@ -121,6 +121,8 @@ _PROBE_LEFT = "Could not delete the lock probe %s (%s); it is safe to delete by 
 _MUTEX_MIN_WAIT = 0.1
 # The timeout threading reads as "wait until the lock is free".
 _NO_DEADLINE = -1
+# Seconds between two looks at the thread that writes, while the exit waits for it.
+_WRITER_CHECK_S = 0.05
 
 
 class LockTimeoutError(TimeoutError):
@@ -155,10 +157,54 @@ class SyncMarkWaitCancelledError(Exception):
 _AGAIN = {ResetRefusedError: "reset again", LibraryUnlockableError: "try again"}
 
 
+class _WriteMutex:
+    """A mutex that knows the thread that holds it, so the exit can wait for a live writer."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._writer: threading.Thread | None = None
+        self._closed = False
+        # Set once a close found that no live writer frees the mutex.
+        self._leaked = False
+
+    def acquire(self, timeout: float = _NO_DEADLINE) -> bool:
+        """Take the mutex within *timeout* seconds; once closed, it stays busy."""
+        if not self._lock.acquire(timeout=timeout):
+            return False
+        self._writer = threading.current_thread()
+        # Read after the writer is set: a close reads the two in the other order.
+        if not self._closed:
+            return True
+        self.release()
+        threading.Event().wait(None if timeout == _NO_DEADLINE else timeout)
+        return False
+
+    def release(self) -> None:
+        """Free the mutex."""
+        self._writer = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        """True while the mutex is held."""
+        return self._lock.locked()
+
+    def close(self) -> None:
+        """Let no other write begin, then wait for the one that another live thread has in work.
+
+        A signal that raised in a writer can leave the mutex held with no live writer.
+        """
+        self._closed = True
+        while not self._leaked and not self._lock.acquire(timeout=_WRITER_CHECK_S):
+            writer = self._writer
+            if writer is None:
+                return
+            self._leaked = writer is threading.current_thread() or not writer.is_alive()
+
+
 # In-process write mutex: serializes writers within the same process
-_write_mutex = threading.Lock()
+_write_mutex = _WriteMutex()
 # In-process mutex of the crawl page table: serializes page saves within the process.
-_crawl_pages_mutex = threading.Lock()
+_crawl_pages_mutex = _WriteMutex()
 _CRAWL_PAGES_LOCK_NAME = "crawl_pages.lock"
 
 
@@ -690,9 +736,19 @@ def crawl_pages_lock(
         yield
 
 
+def finish_writes_for_exit() -> None:
+    """Wait for each library write that a live thread has in work, and let no other begin.
+
+    It is for a process that ends next: the locks stay closed. The crawl lock closes
+    first, because its holder can still take the write lock.
+    """
+    _crawl_pages_mutex.close()
+    _write_mutex.close()
+
+
 @contextmanager
 def _held(
-    lock_path: Path, mutex: threading.Lock, timeout: float | None, name: str
+    lock_path: Path, mutex: _WriteMutex, timeout: float | None, name: str
 ) -> Generator[None, None, None]:
     """Hold the file lock at *lock_path*, then *mutex*, within one *timeout* for both.
 

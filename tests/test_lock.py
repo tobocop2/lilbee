@@ -24,6 +24,7 @@ from filelock import Timeout as FileLockTimeout
 
 from lilbee.core.client_text import client_words
 from lilbee.core.config import cfg
+from lilbee.runtime import lock as lockmod
 from lilbee.runtime.lock import (
     _SYNC_TAKE_SLICE_S,
     LibraryUnlockableError,
@@ -44,6 +45,7 @@ from lilbee.runtime.lock import (
     sync_running,
     write_lock,
 )
+from tests._async_wait import poll_until
 from tests.conftest import (
     cancel_set_when_the_sync_lock_is_granted,
     read_takes_hooked,
@@ -140,7 +142,7 @@ class TestWriteLock:
             _write_mutex.release()
 
     def test_crawl_lock_mutex_timeout_names_the_crawl_lock(self, tmp_path):
-        from lilbee.runtime.lock import _crawl_pages_mutex, crawl_pages_lock
+        from lilbee.runtime.lock import _crawl_pages_mutex
 
         _crawl_pages_mutex.acquire()
         try:
@@ -151,6 +153,73 @@ class TestWriteLock:
                 pass
         finally:
             _crawl_pages_mutex.release()
+
+    @pytest.mark.parametrize("take", [write_lock, crawl_pages_lock])
+    def test_an_exit_waits_for_the_write_in_work_and_lets_no_other_begin(self, take, tmp_path):
+        """A writer that waits for its turn while the exit waits does not begin either."""
+        writing, release = threading.Event(), threading.Event()
+        order: list[str] = []
+
+        def write() -> None:
+            with take(tmp_path, timeout=10):
+                writing.set()
+                release.wait(10)
+                order.append("written")
+
+        def leave() -> None:
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        assert writing.wait(10)
+        leaver = threading.Thread(target=leave)
+        leaver.start()
+        mutexes = (lockmod._crawl_pages_mutex, lockmod._write_mutex)
+        assert poll_until(lambda: any(m._closed and m.locked() for m in mutexes))
+        assert order == []
+        release.set()
+        writer.join(timeout=10)
+        leaver.join(timeout=10)
+
+        assert order == ["written", "exit"]
+        with pytest.raises(LockTimeoutError), take(tmp_path, timeout=0.05):
+            order.append("late write")
+        assert order == ["written", "exit"]
+
+    def test_a_writer_that_gets_the_lock_from_the_last_write_does_not_begin(self):
+        """The exit closes the lock first, so the next writer in the queue gives it back."""
+        mutex = lockmod._WriteMutex()
+        assert mutex.acquire()
+        taken: list[bool] = []
+        waiter = threading.Thread(target=lambda: taken.append(mutex.acquire(timeout=0.5)))
+        waiter.start()
+        mutex._closed = True
+        mutex.release()
+        waiter.join(timeout=10)
+        assert taken == [False]
+        assert not mutex.locked()
+
+    @pytest.mark.parametrize("holder", ["this thread", "an ended thread"])
+    def test_an_exit_does_not_wait_for_a_lock_that_no_live_writer_holds(self, holder):
+        """A signal that raised in a writer can leave the lock held."""
+        if holder == "this thread":
+            lockmod._write_mutex.acquire()
+        else:
+            thread = threading.Thread(target=lockmod._write_mutex.acquire)
+            thread.start()
+            thread.join(timeout=10)
+        lockmod.finish_writes_for_exit()
+        assert lockmod._write_mutex.locked()
+
+    def test_the_exit_limit_does_not_wait_for_a_lock_that_the_exit_gave_up(self):
+        """The main thread holds the lock and hangs later in its exit; the limit still ends."""
+        lockmod._write_mutex.acquire()
+        lockmod.finish_writes_for_exit()
+        limit = threading.Thread(target=lockmod.finish_writes_for_exit, daemon=True)
+        limit.start()
+        limit.join(timeout=10)
+        assert not limit.is_alive()
 
     def test_lock_file_created(self):
         """Lock file is created at the expected path."""

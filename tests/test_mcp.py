@@ -80,6 +80,7 @@ from lilbee.mcp_server import (
 )
 from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.retrieval.query.searcher import SearchReport
+from lilbee.runtime import asyncio_loop
 from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import (
     CrawlPageFailedEvent,
@@ -1573,6 +1574,7 @@ class TestMain:
             # The loop takes only the signals the process routed, as mcp_cmd does before main.
             routed = svc_mod._lifecycle._on_hard_exit
             signal.signal(signal.SIGTERM, routed)
+            asyncio_loop.watch_main_runs(svc_mod.loop_takes_signals)
             mock_build.return_value.run_stdio_async = serve
             main()
             after = signal.getsignal(signal.SIGTERM)
@@ -1599,6 +1601,7 @@ class TestMain:
             # The loop takes only the signals the process routed, as mcp_cmd does before main.
             for sig in saved:
                 signal.signal(sig, svc_mod._lifecycle._on_hard_exit)
+            asyncio_loop.watch_main_runs(svc_mod.loop_takes_signals)
             mock_build.return_value.run_stdio_async = serve
             main()
         finally:

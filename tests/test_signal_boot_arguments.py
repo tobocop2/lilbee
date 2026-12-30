@@ -84,7 +84,8 @@ def boot(monkeypatch, tmp_path):
         rec.run_server.append(args)
         return "the-run"
 
-    def run_main(coro):
+    def run_main(coro, *, watched):
+        assert watched is False
         rec.run_main.append(coro)
         if rec.run_error is not None:
             raise rec.run_error

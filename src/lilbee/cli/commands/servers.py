@@ -273,7 +273,8 @@ def serve(
         # Keeps asyncio from installing its own handler, which only cancels the main task
         # through a loop callback. An inherited ignore of SIGINT stays ignored.
         stop_on_interrupt()
-        status = run_main(_run_server(server, config, cfg.server_host))
+        # The server takes the signals itself, and its own deadline is longer than the watch's.
+        status = run_main(_run_server(server, config, cfg.server_host), watched=False)
     except Exception:
         # The exit in the finally can end the process before the traceback prints.
         logging.getLogger(__name__).error("The server run failed.", exc_info=True)

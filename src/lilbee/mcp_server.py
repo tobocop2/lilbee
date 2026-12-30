@@ -72,7 +72,6 @@ from lilbee.app.services import (
     follow_config_long_running,
     get_services,
     logged_services_build,
-    loop_takes_signals,
     reset_store,
     set_server_exit_hook,
 )
@@ -2803,19 +2802,16 @@ async def _serve_stdio(server: LilbeeMCP) -> None:
         wait = _STOP_REPLY_S if server.calls_in_work else 0.0
         loop.call_soon_threadsafe(loop.call_later, wait, leave)
 
-    # The loop takes the signals, so the exit is raised by a loop callback and never
-    # inside a task step.
-    with loop_takes_signals(loop):
-        set_server_exit_hook(take_stop)
-        try:
-            await server.run_stdio_async()
-        except Exception:
-            if not owed:
-                raise
-            # A client that has gone fails the reply; the signal still sets the status.
-            log.debug("The stdio run failed after the stop signal.", exc_info=True)
-        finally:
-            set_server_exit_hook(None)
+    set_server_exit_hook(take_stop)
+    try:
+        await server.run_stdio_async()
+    except Exception:
+        if not owed:
+            raise
+        # A client that has gone fails the reply; the signal still sets the status.
+        log.debug("The stdio run failed after the stop signal.", exc_info=True)
+    finally:
+        set_server_exit_hook(None)
     # The run ended inside the reply time: the process still ends with the signal's status.
     if owed:
         raise SystemExit(owed[0])

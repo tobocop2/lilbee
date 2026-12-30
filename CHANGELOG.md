@@ -26,6 +26,8 @@ A request that waits for a model to load now ends when you stop lilbee or close 
 
 A setting that changes while a Settings tab is still opening no longer closes lilbee. Before, if a setting changed in that moment, lilbee could stop with an error, or a row could keep the old value.
 
+A stop signal, such as `kill` or a closed terminal, now always ends a lilbee command. Before, a signal that arrived at a bad moment could leave the command running for ever, or end it with the wrong exit status. If lilbee is writing to your library when the signal arrives, the write ends first. A second signal still ends lilbee at once.
+
 A chat request that you cancel while lilbee connects to the engine now always stops. Before, the cancel could get lost in that moment, and the request went on until the engine answered.
 
 The context chip under the chat no longer keeps an old number when a slower, earlier count finishes after a newer one.

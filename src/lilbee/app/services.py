@@ -40,9 +40,10 @@ from typing import TYPE_CHECKING, Any, NoReturn, TypeVar
 
 from lilbee.core.client_text import ClientFacing
 from lilbee.runtime.add_registry import AddRegistry
-from lilbee.runtime.asyncio_loop import hold_exit
+from lilbee.runtime.asyncio_loop import hold_exit, watch_main_runs
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 from lilbee.runtime.exit_removals import exit_removals
+from lilbee.runtime.lock import finish_writes_for_exit
 from lilbee.runtime.stop_watch import StopActions, StopWatch
 
 if TYPE_CHECKING:
@@ -975,6 +976,7 @@ class _EngineLifecycle:
 
     def _end_at_the_limit(self) -> None:
         """End the process with the status of the event that began the stop."""
+        finish_writes_for_exit()
         # The flush can wait for a log lock that the blocked thread holds.
         _end_within_bound(self._limit_status, partial(_exit_now, self._limit_status, _LIMIT_NOTE))
 
@@ -1003,8 +1005,8 @@ class _EngineLifecycle:
     def raise_due_exit(self) -> None:
         """Raise the exit of a recorded signal once; no-op with none due.
 
-        During ``start_thread``, and after the main task of a ``run_main``
-        finished, the exit waits (``hold_exit``).
+        During a thread start, in the build and the teardown of a ``run_main``, and
+        after its main task finished, the exit waits (``hold_exit``).
         """
         stop, self._due_exit = self._due_exit, None
         if stop is not None and not hold_exit(stop):
@@ -1074,7 +1076,7 @@ _STRAGGLER_BUDGET_S = 5.0
 """Seconds every leftover thread that the exit joins gets, together, before the exit."""
 
 _EXIT_LIMIT_S = 30.0
-"""Seconds from a signal that a loop took to the end of the process, whatever it waits for."""
+"""Seconds from a signal that a loop took to the end of the process; a library write ends first."""
 
 _EXIT_FLUSH_S = 2.0
 """Seconds that the note and the log flush of an end may take; the limit keeps them back."""
@@ -1276,7 +1278,13 @@ def _exit_if_stragglers(status: int, deadline: float) -> None:
         for thread in straggler_threads():
             thread.join(max(0.0, deadline - time.monotonic()))
         if straggler_threads():
-            _exit_now(exit_status_after_stop(status), _STRAGGLER_NOTE)
+            _exit_past_stragglers(status)
+
+
+def _exit_past_stragglers(status: int) -> None:
+    """End the process with *status*, or a signal's, once no library write is in work."""
+    finish_writes_for_exit()
+    _exit_now(exit_status_after_stop(status), _STRAGGLER_NOTE)
 
 
 def exit_if_opens_remain(status: int) -> None:
@@ -1311,7 +1319,7 @@ def exit_after_signal(status: int) -> None:
     with _interrupt_force_quits():
         if _lifecycle.stop_for_exit() and not _lifecycle.wait_stopped(_STRAGGLER_BUDGET_S):
             log.warning("The exit cut the engine stop while %s", _lifecycle.stop_step)
-            _exit_now(exit_status_after_stop(status), _STRAGGLER_NOTE)
+            _exit_past_stragglers(status)
     _exit_if_stragglers(status, deadline)
 
 
@@ -1370,6 +1378,7 @@ _lifecycle = _EngineLifecycle()
 def install_engine_lifecycle_hooks() -> None:
     """Make a terminal close or ``kill`` stop the engine fleet instead of orphaning it."""
     _lifecycle.install()
+    watch_main_runs(loop_takes_signals)
 
 
 @contextmanager

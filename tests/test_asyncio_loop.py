@@ -460,6 +460,195 @@ def test_run_main_closes_its_loop_when_the_wakeup_cannot_start(monkeypatch) -> N
     assert loops[0].is_closed()
 
 
+def test_a_stop_in_the_build_of_a_run_leaves_a_closed_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The exit leaves once the loop is whole, so no half of one stays behind."""
+    built: list[asyncio.AbstractEventLoop] = []
+
+    def new_loop() -> asyncio.AbstractEventLoop:
+        built.append(asyncio.SelectorEventLoop())
+        _hold_or_raise()
+        return built[-1]
+
+    async def never_runs() -> None:
+        raise AssertionError("the main task must not start")
+
+    monkeypatch.setattr(asyncio.events, "new_event_loop", new_loop)
+    main = never_runs()
+    with pytest.raises(SystemExit) as raised:
+        asyncio_loop.run_main(main)
+    open_loops = [loop for loop in built if not loop.is_closed()]
+    for loop in open_loops:
+        loop.close()
+    main_state = inspect.getcoroutinestate(main)
+    main.close()
+
+    assert raised.value.code == 143
+    assert len(built) == 1
+    assert open_loops == []
+    assert main_state == inspect.CORO_CLOSED
+
+
+def test_a_stop_in_the_teardown_of_a_run_leaves_once_the_watch_has_ended() -> None:
+    """The end of the watch gives handlers back, so an exit must not cut it in the middle."""
+    ended: list[bool] = []
+
+    @contextmanager
+    def watch(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
+        yield
+        _hold_or_raise()
+        ended.append(loop.is_closed())
+
+    async def finishes() -> None:
+        return None
+
+    asyncio_loop.watch_main_runs(watch)
+    with pytest.raises(SystemExit) as raised:
+        asyncio_loop.run_main(finishes())
+
+    assert raised.value.code == 143
+    assert ended == [True]
+
+
+def test_a_thread_start_in_the_build_of_a_run_does_not_let_a_held_exit_out() -> None:
+    """The watch starts a thread as it opens, so only the end of the whole build raises."""
+    events: list[str] = []
+    other = threading.Thread(target=lambda: None)
+
+    @contextmanager
+    def watch(_loop: asyncio.AbstractEventLoop) -> Iterator[None]:
+        _hold_or_raise()
+        asyncio_loop.start_thread(other)
+        events.append("opened")
+        yield
+        events.append("ended")
+
+    async def never_runs() -> None:
+        raise AssertionError("the main task must not start")
+
+    asyncio_loop.watch_main_runs(watch)
+    with pytest.raises(SystemExit) as raised:
+        asyncio_loop.run_main(never_runs())
+    other.join(timeout=10)
+
+    assert raised.value.code == 143
+    assert events == ["opened", "ended"]
+
+
+def test_a_stopped_run_leaves_no_current_loop() -> None:
+    """A closed loop left current poisons a later get_event_loop on this thread."""
+
+    async def stopped() -> None:
+        raise SystemExit(143)
+
+    with pytest.raises(SystemExit):
+        asyncio_loop.run_main(stopped())
+    with pytest.raises(RuntimeError, match="no current event loop"):
+        asyncio.get_event_loop_policy().get_event_loop()
+
+
+def test_a_stopped_run_joins_no_worker_thread() -> None:
+    """The exit of the command gives a worker its time, so the run does not wait for it."""
+    release = threading.Event()
+    ended: list[bool] = []
+
+    def work() -> None:
+        release.wait(20)
+        ended.append(True)
+
+    async def stopped() -> None:
+        asyncio.get_running_loop().run_in_executor(None, work)
+        raise SystemExit(143)
+
+    try:
+        with pytest.raises(SystemExit) as raised:
+            asyncio_loop.run_main(stopped())
+        ended_first = bool(ended)
+    finally:
+        release.set()
+    assert raised.value.code == 143
+    assert not ended_first
+
+
+def test_a_stopped_run_names_the_task_that_ignores_its_cancel(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(asyncio_loop, "_STOPPED_TASKS_S", 0.05, raising=False)
+    cleaned: list[str] = []
+
+    async def deaf() -> None:
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.Event().wait()
+        await asyncio.sleep(5)
+
+    async def tidy() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaned.append("tidy")
+
+    async def stopped() -> None:
+        loop = asyncio.get_running_loop()
+        tasks = [loop.create_task(deaf(), name="deaf"), loop.create_task(tidy(), name="tidy")]
+        await asyncio.sleep(0)
+        assert not any(task.done() for task in tasks)
+        raise SystemExit(143)
+
+    with pytest.raises(SystemExit):
+        asyncio_loop.run_main(stopped())
+    named = [record.getMessage() for record in caplog.records if "did not end" in record.message]
+    assert len(named) == 1
+    assert "name='deaf'" in named[0]
+    assert cleaned == ["tidy"]
+
+
+def test_a_stopped_run_closes_its_async_generators() -> None:
+    closed: list[bool] = []
+
+    async def numbers():
+        try:
+            yield 1
+        finally:
+            closed.append(True)
+
+    async def stopped() -> None:
+        source = numbers()
+        kept.append(source)
+        await anext(source)
+        raise SystemExit(143)
+
+    kept: list[object] = []
+    with pytest.raises(SystemExit):
+        asyncio_loop.run_main(stopped())
+    assert closed == [True]
+
+
+def test_run_main_runs_inside_the_watch_of_its_loop_unless_told_not_to() -> None:
+    events: list[str] = []
+
+    @contextmanager
+    def watch(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
+        events.append(f"watch closed={loop.is_closed()}")
+        yield
+        events.append(f"end closed={loop.is_closed()}")
+
+    async def main(name: str) -> None:
+        events.append(name)
+
+    asyncio_loop.watch_main_runs(watch)
+    asyncio_loop.run_main(main("watched"))
+    asyncio_loop.run_main(main("unwatched"), watched=False)
+    worker = threading.Thread(target=lambda: asyncio_loop.run_main(main("off main")))
+    worker.start()
+    worker.join(timeout=10)
+    assert events == [
+        "watch closed=False",
+        "watched",
+        "end closed=True",
+        "unwatched",
+        "off main",
+    ]
+
+
 def test_run_main_off_the_main_thread_holds_no_exit() -> None:
     """A signal runs on the main thread only, so a run on another thread is a plain asyncio.run."""
     kept: list[bool] = []

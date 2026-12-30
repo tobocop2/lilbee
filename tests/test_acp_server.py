@@ -771,12 +771,11 @@ class TestStdio:
 
 
 class TestBoot:
-    async def test_serving_runs_the_agent_on_the_claimed_streams_with_signals_routed(
+    async def test_serving_runs_the_agent_on_the_claimed_streams(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         reader, writer = object(), object()
         seen: dict[str, Any] = {}
-        events: list[str] = []
 
         async def claim() -> tuple[object, object]:
             return reader, writer
@@ -784,20 +783,13 @@ class TestBoot:
         async def run(agent: Any, output: Any, input_: Any) -> None:
             seen.update(agent=agent, output=output, input=input_)
 
-        @contextlib.contextmanager
-        def signals(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
-            events.append("routed" if loop is asyncio.get_running_loop() else "wrong loop")
-            yield
-
         follower = _Follower()
         monkeypatch.setattr(acp_server, "_claim_stdio", claim)
         monkeypatch.setattr(acp_server.acp, "run_agent", run)
-        monkeypatch.setattr(acp_server, "loop_takes_signals", signals)
         await acp_server._serve(follower)  # type: ignore[arg-type]
         assert isinstance(seen["agent"], LilbeeAgent)
         assert seen["agent"]._follower is follower
         assert (seen["output"], seen["input"]) == (writer, reader)
-        assert events == ["routed"]
 
     def test_main_builds_the_services_before_it_serves(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
