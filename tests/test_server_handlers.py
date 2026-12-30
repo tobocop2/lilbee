@@ -3221,10 +3221,18 @@ class TestSetChatModel:
 
     async def test_accepts_ollama_prefixed_ref(self, tmp_path, mock_svc):
         """``ollama/<name>:tag`` is accepted verbatim when the backend reports it."""
-        mock_svc.provider.list_models.return_value = ["ollama/qwen3:0.6b"]
+        mock_svc.provider.list_models.return_value = ["qwen3:0.6b"]
         result = await handlers.set_chat_model("ollama/qwen3:0.6b")
         assert result.model == "ollama/qwen3:0.6b"
         assert cfg.chat_model == "ollama/qwen3:0.6b"
+
+    async def test_accepts_an_ollama_model_whose_namespace_is_ollama(self, tmp_path, mock_svc):
+        mock_svc.provider.list_models.return_value = ["ollama/dup:v1"]
+        result = await handlers.set_chat_model("ollama/ollama/dup:v1")
+        assert result.model == "ollama/ollama/dup:v1"
+        assert cfg.chat_model == "ollama/ollama/dup:v1"
+        with pytest.raises(ValueError, match="not available"):
+            await handlers.set_chat_model("ollama/dup:v1")
 
     async def test_resolves_bare_repo_to_installed_quant(self, tmp_path, mock_svc):
         """Bare ``hf_repo`` resolves to whichever quant of that repo is installed."""

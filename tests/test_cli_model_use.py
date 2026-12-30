@@ -229,7 +229,7 @@ class TestModelUseNamesTheMissingEngine:
     @patch(_SERVICES)
     def test_a_remote_model_needs_no_local_engine(self, mock_svc, no_engine, tmp_path):
         remote = "ollama/llama3"
-        mock_svc.return_value.provider.list_models.return_value = [remote]
+        mock_svc.return_value.provider.list_models.return_value = ["llama3"]
         with patch(_VALIDATE, return_value=remote):
             result = _use("chat", remote, "--json", "--data-dir", str(tmp_path))
         assert result.exit_code == 0, result.output

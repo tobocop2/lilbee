@@ -70,7 +70,6 @@ from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.key_check import provider_key_status
 from lilbee.providers.local_servers import (
     LocalServerSpec,
-    canonical_local_ref,
     local_server_for_key,
     local_server_for_label,
 )
@@ -268,7 +267,8 @@ def _local_server_of(model: str) -> LocalServerSpec | None:
 def _resolve_on_server(model: str, server: LocalServerSpec) -> str | None:
     """The ref of *model* as *server* spells it, or None when it lists no such name."""
     names = get_services().provider.list_models(server=server)
-    refs = {canonical_local_ref(server.normalize_name(name), server.key) for name in names}
+    # A listed name can itself start with the prefix, so each one gets it.
+    refs = {server.qualify(server.normalize_name(name)) for name in names}
     return matching_listed_ref(model, refs)
 
 
