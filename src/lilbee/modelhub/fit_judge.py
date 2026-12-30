@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from importlib.metadata import version
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_url
@@ -49,7 +50,7 @@ _LISTING_TIMEOUT_S = 10.0
 _INSTALLED = "installed"
 _BYTES_PER_GB = 1024**3
 _PROJECTOR_ROLES = frozenset({WorkerRole.CHAT, WorkerRole.VISION})
-# The settings that change what the planner charges a model, or what runs beside it.
+# The settings that change the engine, what the planner charges, or what runs beside a model.
 _PLANNER_SETTINGS = (
     "chat_model",
     "embedding_model",
@@ -74,6 +75,8 @@ _PLANNER_SETTINGS = (
     "placement",
     "reranker_type",
     "vision_ocr_concurrency",
+    "preferred_engine",
+    "engine_choices",
 )
 _ENGINE_REFUSES = "The engine cannot load this model."
 _TOO_LARGE = "The model is larger than all the memory of this computer."
@@ -365,13 +368,14 @@ def _largest_file() -> int | None:
 
 
 def _facts(role: WorkerRole) -> str:
-    """The memory, the engine build and the settings that an answer for *role* depends on.
+    """The memory, the two builds and the settings that an answer for *role* depends on.
 
     The model that *role* has now is not one of them: the judged model takes its place.
     """
     config = active_config()
     budget = fit_budget()
-    facts = [None if budget is None else asdict(budget), engine_build_identity()]
+    memory = None if budget is None else asdict(budget)
+    facts = [memory, engine_build_identity(), version("lilbee")]
     own = ROLE_REGISTRY[role].config_field
     facts += [str(getattr(config, name)) for name in _PLANNER_SETTINGS if name != own]
     return json.dumps(facts)

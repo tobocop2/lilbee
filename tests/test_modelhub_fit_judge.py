@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -68,7 +69,8 @@ class _World:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+def world(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> _World:
+    caplog.set_level(logging.DEBUG, logger="lilbee.catalog.header_standin")
     world = _World({_FILE: 2 * _GIB})
 
     def _fetch(url: str, size: int, **kwargs: object) -> bytes | None:
@@ -179,7 +181,7 @@ def test_a_kept_answer_fetches_no_header_again(world: _World, tmp_path: Path) ->
     assert world.fetched == [_FILE]
 
 
-@pytest.mark.parametrize("change", ["revision", "memory", "setting", "engine"])
+@pytest.mark.parametrize("change", ["revision", "memory", "setting", "engine", "choice", "lilbee"])
 def test_a_changed_input_judges_again(
     world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -190,6 +192,10 @@ def test_a_changed_input_judges_again(
         monkeypatch.setattr(fit_judge, "fit_budget", lambda: FitBudget(8 * _GIB, 8 * _GIB))
     elif change == "engine":
         monkeypatch.setattr(fit_judge, "engine_build_identity", lambda: "build-2")
+    elif change == "choice":
+        monkeypatch.setattr(cfg, "engine_choices", '{"org/other": "ik_llama"}')
+    elif change == "lilbee":
+        monkeypatch.setattr(fit_judge, "version", lambda _name: "99.0")
     else:
         monkeypatch.setattr(cfg, "embedding_model", "org/other/other.gguf")
 
