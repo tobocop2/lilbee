@@ -1,0 +1,42 @@
+name: Fit label tests on Windows and macOS
+on:
+  push:
+    branches: [tmp/fit-label-tests]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "latest"
+          enable-cache: true
+      - run: uv python install 3.12
+      - name: Install make (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash scripts/ci_retry.sh 3 choco install make -y
+      - run: make setup
+        env:
+          UV_PYTHON: "3.12"
+      - name: Run the eight test files
+        shell: bash
+        env:
+          UV_PYTHON: "3.12"
+          LILBEE_DATA: ${{ runner.temp }}/lilbee
+        run: >-
+          uv run pytest -n 3 -v -rs --no-cov -p no:cacheprovider
+          tests/test_catalog_header_standin.py tests/test_fleet_load_check.py
+          tests/test_fleet_judgement.py tests/test_modelhub_fit_judge.py
+          tests/test_modelhub_pick_check.py tests/test_catalog_pick_check_screen.py
+          tests/test_catalog_fit_board.py tests/app/test_fit.py
+          tests/test_catalog_header_probe.py tests/test_no_large_test_files.py
+          tests/test_refused_model_pull.py tests/test_mcp.py tests/test_model_manager.py
+          tests/test_fleet_loadability.py tests/test_catalog_search_fills_viewport.py
