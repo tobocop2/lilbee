@@ -321,8 +321,27 @@ def _tensor_bytes(dims: list[int], tensor_type: int) -> int:
     return math.prod(dims) * type_size // block
 
 
+def complete_header(blob: bytes, size: int) -> bytes | None:
+    """The header at the start of *blob*, or None while it is not a whole, sound GGUF header.
+
+    Sound means that the tensors it declares end inside a file of *size* bytes.
+    """
+    if len(blob) < _GGUF_HEADER_FIXED or blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
+        return None
+    try:
+        end, extent = _header_end_and_extent(blob)
+    except (_TruncatedHeaderError, _UnsupportedLayoutError):
+        return None
+    return blob[:end] if extent <= size else None
+
+
 def _declared_extent(blob: _FileView) -> int:
-    """The file size a GGUF header declares: tensor data ends at the last tensor's end.
+    """The file size a GGUF header declares; see ``_header_end_and_extent`` for the errors."""
+    return _header_end_and_extent(blob)[1]
+
+
+def _header_end_and_extent(blob: bytes | _FileView) -> tuple[int, int]:
+    """Where a GGUF header ends, and the file size it declares.
 
     Raises ``_TruncatedHeaderError`` when the bytes end inside the header, and
     ``_UnsupportedLayoutError`` when the header holds something this reader cannot size.
@@ -347,11 +366,12 @@ def _declared_extent(blob: _FileView) -> int:
         tensor_type = cur.u32()
         offset = cur.u64()
         data_end = max(data_end, offset + _tensor_bytes(dims, tensor_type))
+    end = cur.position
     if tensor_count == 0:
-        return cur.position
+        return end, end
     if alignment <= 0:
         raise _UnsupportedLayoutError
-    return -(-cur.position // alignment) * alignment + data_end
+    return end, -(-end // alignment) * alignment + data_end
 
 
 def gguf_is_cut_off(path: Path) -> bool:

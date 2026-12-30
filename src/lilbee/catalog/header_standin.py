@@ -1,0 +1,153 @@
+"""A sparse local stand-in for a remote GGUF: its real header at its real size.
+
+The planner judges the stand-in as it judges a downloaded file, without the weights.
+The name ends in ``.standin``, so no model scan reads it, and it lives only for one judgement.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import tempfile
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from http import HTTPStatus
+from pathlib import Path
+
+import httpx
+
+from lilbee.catalog.header_probe import complete_header
+
+log = logging.getLogger(__name__)
+
+# The largest header measured in the picks is 16 MB.
+_MAX_HEADER_BYTES = 64 * 1024**2
+_MAX_FILE_BYTES = 2 * 1024**4
+_FETCH_TIME_LIMIT_S = 60.0
+_REQUEST_TIMEOUT_S = 10.0
+_FIRST_PARSE_BYTES = 4 * 1024**2
+_PARSE_STEP_BYTES = 2 * 1024**2
+_STANDIN_SUFFIX = ".standin"
+_SPARSE_PROBE_BYTES = 16 * 1024**2
+# Disk blocks a sparse file may hold beyond its written bytes.
+_ALLOCATION_SLACK_BYTES = 1024**2
+
+
+def fetch_header(
+    blob_url: str, size: int, *, headers: Mapping[str, str] | None = None
+) -> bytes | None:
+    """The header bytes of the GGUF of *size* bytes at *blob_url*, or None.
+
+    Stops at the end of the header, the byte limit or the time limit. None also for a
+    header that is broken or declares more bytes than *size*.
+    """
+    if not 0 < size <= _MAX_FILE_BYTES:
+        return None
+    wanted = {**(headers or {}), "Range": f"bytes=0-{_MAX_HEADER_BYTES - 1}"}
+    try:
+        with httpx.stream(
+            "GET", blob_url, headers=wanted, timeout=_REQUEST_TIMEOUT_S, follow_redirects=True
+        ) as response:
+            if response.status_code >= HTTPStatus.BAD_REQUEST:
+                return None
+            return _read_header(response.iter_bytes(), size)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        log.debug("Header fetch failed for %s: %s", blob_url, type(exc).__name__)
+        return None
+
+
+def _read_header(chunks: Iterator[bytes], size: int) -> bytes | None:
+    """The complete header at the front of *chunks*, or None within the limits."""
+    deadline = time.monotonic() + _FETCH_TIME_LIMIT_S
+    blob = bytearray()
+    next_parse = _FIRST_PARSE_BYTES
+    for chunk in chunks:
+        blob += chunk
+        if time.monotonic() > deadline or len(blob) > _MAX_HEADER_BYTES:
+            return None
+        if len(blob) >= next_parse:
+            found = complete_header(bytes(blob), size)
+            if found is not None:
+                return found
+            next_parse = len(blob) + _PARSE_STEP_BYTES
+    return complete_header(bytes(blob), size)
+
+
+@contextmanager
+def sparse_standin(header: bytes, size: int, folder: Path) -> Iterator[Path | None]:
+    """A sparse file in *folder* with *header* at its start and *size* bytes, then removed.
+
+    Yields None, and writes nothing large, where the file system makes no sparse file.
+    """
+    path = _new_file(folder)
+    if path is None:
+        yield None
+        return
+    try:
+        yield path if _fill(path, header, size) else None
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _new_file(folder: Path) -> Path | None:
+    """An empty file of its own in *folder*, or None when the folder takes no file."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(suffix=_STANDIN_SUFFIX, dir=folder)
+    except OSError:
+        return None
+    os.close(handle)
+    return Path(name)
+
+
+def _fill(path: Path, header: bytes, size: int) -> bool:
+    """Write the stand-in into *path*; a small trial proves first that the file stays sparse."""
+    try:
+        if not _extends_sparsely(path, b"", _SPARSE_PROBE_BYTES):
+            return False
+        return _extends_sparsely(path, header, size)
+    except OSError:
+        return False
+
+
+def _extends_sparsely(path: Path, head: bytes, size: int) -> bool:
+    """Write *head*, extend *path* to *size*, and report whether only *head* takes disk."""
+    with path.open("wb") as handle:
+        _mark_sparse(handle.fileno())
+        handle.write(head)
+        handle.truncate(size)
+    return _allocated_bytes(path) <= len(head) + _ALLOCATION_SLACK_BYTES
+
+
+def _mark_sparse(descriptor: int) -> None:
+    """Set the NTFS sparse attribute; other file systems extend sparsely without it."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import msvcrt
+
+    fsctl_set_sparse = 0x900C4
+    returned = ctypes.c_ulong(0)
+    ctypes.windll.kernel32.DeviceIoControl(
+        ctypes.c_void_p(msvcrt.get_osfhandle(descriptor)),
+        fsctl_set_sparse,
+        None,
+        0,
+        None,
+        0,
+        ctypes.byref(returned),
+        None,
+    )
+
+
+def _allocated_bytes(path: Path) -> int:
+    """The bytes *path* takes on disk."""
+    if sys.platform != "win32":
+        return path.stat().st_blocks * 512
+    import ctypes
+
+    high = ctypes.c_ulong(0)
+    low = ctypes.windll.kernel32.GetCompressedFileSizeW(str(path), ctypes.byref(high))
+    return (high.value << 32) + (low & 0xFFFFFFFF)
