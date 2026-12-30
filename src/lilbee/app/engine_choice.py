@@ -107,11 +107,11 @@ def _listing_engines(
     role: WorkerRole | None,
     declared: DeclaredArch | None = None,
 ) -> frozenset[EngineName] | None:
-    """The engines that run here and list the architecture of *ref*; ``None`` if none does.
+    """The engines that run here and list the architecture of *ref*; ``None`` if not known.
 
     *declared* is what a catalog row states. An install-dependent format also counts an
-    engine with no install, so it takes no default that does not list the model. Another
-    format counts installed engines only.
+    engine with no install, and the result is empty when none of them lists the model.
+    Another format counts installed engines only, and is not known when none lists it.
     """
     fmt = model_format(ref)
     every = fmt in INSTALL_DEPENDENT_FORMATS
@@ -124,12 +124,10 @@ def _listing_engines(
         return None
     host = runnable.session_host()
     adapters = [adapter for name, adapter in ADAPTERS.items() if every or name in installed]
-    names = frozenset(
-        EngineName(adapter.name)
-        for adapter in candidates(adapters, declared.format, role)
-        if adapter.host_gate(host).ok and lists(adapter, declared, role, host)
-    )
-    return names or None
+    able = [a for a in candidates(adapters, declared.format, role) if a.host_gate(host).ok]
+    names = frozenset(EngineName(a.name) for a in able if lists(a, declared, role, host))
+    # With no able engine the cause is the role or the host, not the architecture.
+    return names if names or (every and able) else None
 
 
 def listing_names(
@@ -139,9 +137,10 @@ def listing_names(
     role: WorkerRole | None,
     declared: DeclaredArch | None = None,
 ) -> list[_Name]:
-    """The engines of *names* that list the architecture of *ref*; every name when none does.
+    """The engines of *names* that list the architecture of *ref*; every name if not known.
 
-    *declared* is what a catalog row states, for a model that is not on disk.
+    *declared* is what a catalog row states, for a model that is not on disk. When none
+    lists it, an install-dependent format gives no name and another format gives every name.
     """
     if declared is None or not declared.stated:
         declared = _installed_arch(config, ref)
@@ -149,7 +148,7 @@ def listing_names(
         return names
     host = runnable.session_host()
     listed = [name for name in names if lists(ADAPTERS[EngineName(name)], declared, role, host)]
-    return listed or names
+    return listed if listed or model_format(ref) in INSTALL_DEPENDENT_FORMATS else names
 
 
 def _choice_for(
@@ -201,9 +200,7 @@ def default_engine(
     declared: DeclaredArch | None = None,
 ) -> EngineName | None:
     """The engine ``auto`` gives the model *ref*, whatever choice is stored for it."""
-    unchosen = config.model_copy(
-        update={"engine_choices": choices_with(config.engine_choices, ref, AUTO)}
-    )
+    unchosen = config.model_copy(update={"engine_choices": None})
     role = role or _installed_role(config, ref)
     return _choice_for(unchosen, ref, installed, role, declared).name
 
@@ -223,9 +220,10 @@ def engine_a_pick_saves(
     # Only config.toml says whether a choice is stored, so the loaded entry does not count.
     default = default_engine(config, ref, role, installed, declared)
     fmt = model_format(ref)
+    if fmt in INSTALL_DEPENDENT_FORMATS:
+        return None if str(default) == str(config.preferred_engine) else default
     if default is not None:
-        kept = str(default) != str(config.preferred_engine)
-        return default if kept and fmt in INSTALL_DEPENDENT_FORMATS else None
+        return None
     serving = [
         name for name in serving_engines(fmt, role) if host_answer(name, runnable.session_host).ok
     ]

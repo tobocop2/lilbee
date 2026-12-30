@@ -355,6 +355,35 @@ def _servers_to_install(
     return [] if any(name in installed for name in servers) else servers
 
 
+def _unlisted_notice(
+    listed: frozenset[EngineName] | None,
+    eligible: InstalledEngines,
+    request: tuple[str, NoticeKind] | None,
+    of_model: str,
+    host: HostSource,
+    role: WorkerRole | None,
+) -> str:
+    """Why no installed engine lists the architecture; empty when one does or nothing is known.
+
+    A requested engine that lists the architecture comes first.
+    """
+    if listed is None or eligible:
+        return ""
+    if not listed:
+        # Another role can have an engine that lists it.
+        for_role = f" for {role.value}" if role else ""
+        return (
+            "No engine that can run on this computer supports the "
+            f"architecture{of_model}{for_role}."
+        )
+    asked = request[0] if request else AUTO
+    missing = sorted((n for n in EngineName if n in listed), key=lambda name: name != asked)
+    return joined(
+        f"No installed engine loads the architecture{of_model}. {' or '.join(missing)} loads it. ",
+        server_advice(missing, host()),
+    )
+
+
 def _by_default(
     fmt: ModelFormat,
     host: HostSource,
@@ -363,9 +392,12 @@ def _by_default(
     model: str | None,
     of_model: str,
     outdated: Collection[EngineName],
-    missing_listers: Sequence[EngineName] = (),
+    unlisted: str = "",
 ) -> EngineChoice:
-    """The host default with no notice, or no engine and the notice that says why."""
+    """The host default with no notice, or no engine and the notice that says why.
+
+    *unlisted* is the notice for an architecture that no installed engine lists, else empty.
+    """
     default = _default(fmt, host, installed, role)
     if default is not None:
         return EngineChoice(default, None)
@@ -373,12 +405,8 @@ def _by_default(
     if candidates:
         text = f"No engine is chosen by default for the {fmt} format{of_model}. "
         text += _choose_hint(candidates, role, model)
-    elif missing_listers:
-        text = (
-            f"No installed engine loads the architecture{of_model}. "
-            f"{' or '.join(missing_listers)} loads it. "
-            f"{install_advice(ADAPTERS[missing_listers[0]], host())}"
-        )
+    elif unlisted:
+        text = unlisted
     elif role is not None and (missing := _servers_to_install(fmt, installed, role)):
         text = joined(
             f"No installed engine serves the {fmt} format{of_model} for {role.value}. "
@@ -425,19 +453,18 @@ def choose_engine(
     gives no engine. A notice names *model* when given. It names *role* only when the
     cause is specific to that role. *listed* holds the engines that list the model's
     architecture; only the installed ones are defaults, and a preference for another is
-    skipped when there is one. ``None`` means no engine is known to list it, so every
-    installed one stays eligible.
+    skipped when there is one. Empty means that no engine for this computer lists it, so
+    there is no default. ``None`` means that nothing is known, so every installed one stays
+    eligible.
     *outdated* holds the engines with a build that is not the pin; a notice names the
     install command for them.
     """
     request = _request(preferred, override)
     of_model = f" of {model}" if model else ""
     eligible = _eligible(installed, listed)
+    unlisted = _unlisted_notice(listed, eligible, request, of_model, host, role)
     if request is None or _skips_preference(request, installed, eligible):
-        missing = [n for n in EngineName if listed and n in listed and n not in installed]
-        by_default = _by_default(
-            fmt, host, eligible, role, model, of_model, outdated, [] if eligible else missing
-        )
+        by_default = _by_default(fmt, host, eligible, role, model, of_model, outdated, unlisted)
         return _telling_the_skip(request, by_default, of_model)
     name, kind = request
     loads = name in engines_loading(fmt, installed)
@@ -479,7 +506,7 @@ def choose_engine(
             else f"No installed engine {left}."
         )
         advice = hint if name in outdated else ""
-        return EngineChoice(None, joined(reason, f" {tail}", advice))
+        return EngineChoice(None, joined(reason, " ", unlisted or joined(tail, advice)))
     if loads and not serves and kind is NoticeKind.PREFERRED_UNUSABLE:
         # A preference that skips a role leaves it on the next engine without a notice.
         return EngineChoice(default, None)

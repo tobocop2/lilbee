@@ -32,7 +32,8 @@ can move when you install another engine.
 
 lilbee also reads the architecture that the model states. It skips an engine that does not
 list that architecture. If only an engine that is not installed lists it, the model has no
-default.
+default. If no engine that can run on this computer lists it, the model has no default
+either. If lilbee cannot read the architecture, it skips no engine for this reason.
 
 For `gguf` and `mlx` models, lilbee chooses the default from two engines only:
 
@@ -66,7 +67,7 @@ For `gguf` models, `auto` never chooses an opt-in engine: `ik_llama.cpp`, `mistr
 | `xdna` | `lemonade`, if it is installed |
 
 If no installed engine can run a model, the role has no engine. lilbee
-shows one of five notices. `lilbee engine roles` starts each notice with
+shows one of six notices. `lilbee engine roles` starts each notice with
 `For <role>: `, for example `For chat: `.
 
 - If an installed engine loads a `gguf` or `mlx` model, serves the role and can run on this
@@ -76,6 +77,11 @@ shows one of five notices. `lilbee engine roles` starts each notice with
 - If no installed engine lists the architecture of the model, and an engine that is not
   installed does, the notice is, for example,
   `No installed engine loads the architecture of org/repo. tei loads it. Run lilbee engine install tei.`
+  If several engines list it, the command installs the first one that installs on this
+  computer.
+- If no engine that can run on this computer lists the architecture of the model, the
+  notice is, for example,
+  `No engine that can run on this computer supports the architecture of org/repo for chat.`
 - If an installed engine loads the format but no installed engine serves the role, the
   notice is, for example,
   `No installed engine serves the safetensors format of org/repo for rerank. tei serves it. Run lilbee engine install tei.`
@@ -117,6 +123,9 @@ the notice.
 
 - If the choice names an engine that is not installed, the notice is, for example,
   `Engine ik_llama.cpp is not installed. Using llama.cpp. Run lilbee engine list to see the installed engines.`
+- If the choice names an engine that is not installed and no installed engine lists the
+  architecture of the model, the role has no engine. The notice is, for example,
+  `Engine tei is not installed. No installed engine loads the architecture of org/repo. tei loads it. Run lilbee engine install tei.`
 - If the choice names an engine that this computer cannot run, the notice says why
   and names the engine in use.
 - If the choice for a model names an installed engine that cannot load its format,

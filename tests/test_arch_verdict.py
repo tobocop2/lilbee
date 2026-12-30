@@ -746,7 +746,7 @@ def test_an_installed_model_is_listed_only_by_engines_of_its_role(
     assert engine_choice._listing_engines(cfg, "org/repo/m.gguf", installed, role) == expected
 
 
-@pytest.mark.parametrize(("host", "expected"), [(CUDA, {EngineName.TEI}), (LINUX, None)])
+@pytest.mark.parametrize(("host", "expected"), [(CUDA, {EngineName.TEI}), (LINUX, frozenset())])
 def test_an_installed_model_is_listed_by_the_set_of_this_host(
     monkeypatch, tmp_path, host, expected
 ) -> None:
