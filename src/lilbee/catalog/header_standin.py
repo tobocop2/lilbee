@@ -18,7 +18,7 @@ from pathlib import Path
 
 import httpx
 
-from lilbee.catalog.header_probe import complete_header
+from lilbee.catalog.header_probe import UnsoundHeaderError, complete_header
 
 log = logging.getLogger(__name__)
 
@@ -40,8 +40,8 @@ def fetch_header(
 ) -> bytes | None:
     """The header bytes of the GGUF of *size* bytes at *blob_url*, or None.
 
-    Stops at the end of the header, the byte limit or the time limit. None also for a
-    header that is broken or declares more bytes than *size*.
+    Stops at the end of the header or the time limit. Raises ``UnsoundHeaderError`` at once
+    for a header that cannot be sized, lies about *size* or passes the byte limit.
     """
     if not 0 < size <= _MAX_FILE_BYTES:
         return None
@@ -53,6 +53,8 @@ def fetch_header(
             if response.status_code >= HTTPStatus.BAD_REQUEST:
                 return None
             return _read_header(response.iter_bytes(), size)
+    except UnsoundHeaderError:
+        raise
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.debug("Header fetch failed for %s: %s", blob_url, type(exc).__name__)
         return None
@@ -65,8 +67,10 @@ def _read_header(chunks: Iterator[bytes], size: int) -> bytes | None:
     next_parse = _FIRST_PARSE_BYTES
     for chunk in chunks:
         blob += chunk
-        if time.monotonic() > deadline or len(blob) > _MAX_HEADER_BYTES:
+        if time.monotonic() > deadline:
             return None
+        if len(blob) > _MAX_HEADER_BYTES:
+            raise UnsoundHeaderError("the header passes the byte limit")
         if len(blob) >= next_parse:
             found = complete_header(bytes(blob), size)
             if found is not None:

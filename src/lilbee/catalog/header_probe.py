@@ -321,18 +321,29 @@ def _tensor_bytes(dims: list[int], tensor_type: int) -> int:
     return math.prod(dims) * type_size // block
 
 
-def complete_header(blob: bytes, size: int) -> bytes | None:
-    """The header at the start of *blob*, or None while it is not a whole, sound GGUF header.
+class UnsoundHeaderError(ValueError):
+    """The bytes are not a GGUF header that this reader can size, however many follow."""
 
-    Sound means that the tensors it declares end inside a file of *size* bytes.
+
+def complete_header(blob: bytes, size: int) -> bytes | None:
+    """The header at the start of *blob*, or None while more bytes are needed.
+
+    Raises ``UnsoundHeaderError`` for a file that is not a GGUF, a layout this reader cannot
+    size, or tensors that end past a file of *size* bytes.
     """
-    if len(blob) < _GGUF_HEADER_FIXED or blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
+    if len(blob) < _GGUF_HEADER_FIXED:
         return None
+    if blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
+        raise UnsoundHeaderError("not a GGUF file")
     try:
         end, extent = _header_end_and_extent(blob)
-    except (_TruncatedHeaderError, _UnsupportedLayoutError):
+    except _UnsupportedLayoutError as exc:
+        raise UnsoundHeaderError("a layout that cannot be sized") from exc
+    except _TruncatedHeaderError:
         return None
-    return blob[:end] if extent <= size else None
+    if extent > size:
+        raise UnsoundHeaderError("tensors past the end of the file")
+    return blob[:end]
 
 
 def _declared_extent(blob: _FileView) -> int:

@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from lilbee.catalog import header_standin
+from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.catalog.header_standin import fetch_header, sparse_standin
 
 _SIZE = 3 * 1024**3
@@ -23,11 +24,11 @@ def _text(value: bytes) -> bytes:
     return struct.pack("<Q", len(value)) + value
 
 
-def _gguf(dim: int = 4, padding: int = 0) -> bytes:
-    """A header with one F32 tensor of *dim* values and a string of *padding* bytes."""
+def _gguf(dim: int = 4, padding: int = 0, tensor_type: int = 0) -> bytes:
+    """A header with one tensor of *dim* values and a string of *padding* bytes."""
     head = b"GGUF" + struct.pack("<IQQ", 3, 1, 1)
     head += _text(b"general.name") + struct.pack("<I", 8) + _text(b"x" * padding)
-    tensor = _text(b"t") + struct.pack("<IQIQ", 1, dim, 0, 0)
+    tensor = _text(b"t") + struct.pack("<IQIQ", 1, dim, tensor_type, 0)
     return head + tensor
 
 
@@ -65,20 +66,32 @@ def test_fetch_reads_a_header_longer_than_one_step(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.parametrize(
     "body",
-    [
-        b"not a model file, only text that is long enough",
-        _gguf()[:40],
-        _gguf(dim=2**62),
-        b"GGUF" + struct.pack("<IQQ", 3, 2**63, 2**63),
-        b"GGUF" + struct.pack("<IQQ", 9, 0, 0),
-    ],
-    ids=["not-gguf", "cut", "claims-more-than-the-file", "huge-counts", "unknown-version"],
+    [_gguf()[:40], b"GGUF" + struct.pack("<IQQ", 3, 2**63, 2**63), b"GG"],
+    ids=["cut", "huge-counts", "tiny"],
 )
-def test_fetch_refuses_a_broken_or_lying_header(
+def test_fetch_gives_none_for_a_header_that_stops_short(
     monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> None:
     _serve(monkeypatch, body)
     assert fetch_header(_URL, _SIZE) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not a model file, only text that is long enough",
+        _gguf(dim=2**62),
+        b"GGUF" + struct.pack("<IQQ", 9, 0, 0),
+        _gguf(tensor_type=9999),
+    ],
+    ids=["not-gguf", "claims-more-than-the-file", "unknown-version", "unknown-tensor-type"],
+)
+def test_fetch_stops_at_once_on_an_unsound_header(
+    monkeypatch: pytest.MonkeyPatch, body: bytes
+) -> None:
+    _serve(monkeypatch, body)
+    with pytest.raises(UnsoundHeaderError):
+        fetch_header(_URL, _SIZE)
 
 
 @pytest.mark.parametrize("size", [0, -1, 2**50])
@@ -93,7 +106,8 @@ def test_fetch_refuses_an_impossible_size_without_a_request(
 def test_fetch_stops_at_the_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(header_standin, "_MAX_HEADER_BYTES", 64)
     _serve(monkeypatch, _gguf(padding=4096))
-    assert fetch_header(_URL, _SIZE) is None
+    with pytest.raises(UnsoundHeaderError):
+        fetch_header(_URL, _SIZE)
 
 
 def test_fetch_stops_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
