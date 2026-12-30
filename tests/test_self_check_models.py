@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
-from lilbee.catalog.types import ModelFormat, ModelTask
+from lilbee.catalog.types import DeclaredArch, ModelFormat, ModelTask
 from lilbee.cli.app import app
 from lilbee.cli.commands import setup
 from lilbee.core.config import cfg
@@ -28,6 +28,7 @@ from lilbee.providers.fleet.device_use import DeviceReport
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.host_gate import HostGate
+from lilbee.providers.fleet.host_caps import collect
 from lilbee.providers.fleet.readback import DeviceEvidence, DeviceUse
 from lilbee.providers.roles import WorkerRole
 from tests.conftest import install_fake_model
@@ -218,6 +219,10 @@ def _installed_engines(
 _GGUF = frozenset({ModelFormat.GGUF})
 _LLAMA_ONLY = {EngineName.LLAMA: _GGUF}
 _WITH_TEI = {**_LLAMA_ONLY, EngineName.TEI: frozenset({ModelFormat.SAFETENSORS})}
+_WITH_MISTRAL = {
+    **_LLAMA_ONLY,
+    EngineName.MISTRAL: frozenset({ModelFormat.GGUF, ModelFormat.SAFETENSORS}),
+}
 _TWO_GGUF_ENGINES = {EngineName.LLAMA: _GGUF, EngineName.IK_LLAMA: _GGUF}
 _WITH_OPENVINO = {EngineName.LLAMA: _GGUF, EngineName.OPENVINO: _GGUF}
 
@@ -344,6 +349,42 @@ def test_a_role_that_no_engine_runs_fails_and_names_the_repair(
     assert _COMMAND.findall(reason) == commands, reason
     other = WorkerRole.CHAT if role is WorkerRole.EMBED else WorkerRole.EMBED
     assert [launch.role for launch in launched] == [other]
+
+
+@pytest.mark.parametrize(
+    ("system", "model_type", "commands"),
+    [
+        ("Linux", "bert", ["lilbee engine install tei"]),
+        ("Windows", "bert", []),
+        ("Linux", "nosuch", []),
+    ],
+    ids=["a-missing-engine-lists-it", "no-engine-here-lists-it", "no-engine-lists-it"],
+)
+def test_the_repair_never_selects_an_engine_that_does_not_list_the_model(
+    launched: list[_Launched],
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    model_type: str,
+    commands: list[str],
+) -> None:
+    host = collect(system=system, machine="x86_64", cpu_info={"flags": ["avx2"]}, nvidia=None)
+    monkeypatch.setattr("lilbee.catalog.runnable.session_host", lambda: host)
+    classes = (f"{model_type.capitalize()}Model",)
+    stated = DeclaredArch(ModelFormat.SAFETENSORS, model_type=model_type, classes=classes)
+    monkeypatch.setattr("lilbee.app.engine_choice._installed_arch", lambda *_a: stated)
+
+    reason = _skip_reason(
+        monkeypatch,
+        repo,
+        WorkerRole.EMBED,
+        _SAFETENSORS_REF,
+        ModelFormat.SAFETENSORS,
+        _WITH_MISTRAL,
+        {},
+    )
+
+    assert _COMMAND.findall(reason) == commands, reason
 
 
 @pytest.mark.parametrize("choices", [{}, {_OPENVINO_REF: "ovms"}], ids=["none", "stored"])

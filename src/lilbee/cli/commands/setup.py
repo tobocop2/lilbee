@@ -192,7 +192,7 @@ def _chosen_model(want: ModelTask, configured: str, explicit: Path | None) -> _L
 
 def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
     """*reason*, with each command still needed for an engine to run *ref* for *role*."""
-    from lilbee.app.engine_choice import engine_once_installed, stored_choices
+    from lilbee.app.engine_choice import engine_once_installed, listing_names, stored_choices
     from lilbee.catalog.refs import model_format
     from lilbee.catalog.runnable import session_host
     from lilbee.providers.fleet.engines.choice import (
@@ -204,7 +204,9 @@ def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
         serving_engines,
     )
 
-    servers = serving_engines(model_format(ref), role)
+    servers = listing_names(cfg, ref, serving_engines(model_format(ref), role), role)
+    if not servers:
+        return reason
     chosen = stored_choices(cfg.engine_choices).get(ref)
     installed = installed_engines()
     asked = chosen or str(cfg.preferred_engine)
