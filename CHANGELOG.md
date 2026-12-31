@@ -26,6 +26,8 @@ When a model waits for its engine to download, a newer model that you picked for
 
 The screen answers keys much sooner while a long chat answer or wiki page is drawn. A very long answer or a very large table can still stall it for a few seconds.
 
+A long answer that arrives piece by piece now finishes drawing much sooner after the model ends.
+
 A chat answer, a wiki page or a model description with very many bare addresses in one paragraph no longer slows the screen. In such a paragraph, addresses written without link syntax show as plain text and are not clickable. Links written as `[label](address)` and addresses in other paragraphs stay links.
 
 In the model catalog, `fits` and `tight` now mean that lilbee loads the model on your computer. Before, lilbee worked this out from an estimated size, and a model that said `fits` could then fail to load. A model that does not run here goes behind the others, and its details give the reason in place of a number of GB. A model that lilbee did not check yet says `not checked`, and lilbee checks it when you move to it. The terminal app asks before it downloads a model that does not run here. The command line, HTTP and MCP download it and give a warning.

@@ -126,6 +126,9 @@ class AssistantMessage(Vertical):
         self._reasoning_static: Static | None = None
         self._thinking_header: ThinkingHeader | None = None
         self._last_md_update: float = 0.0
+        # One Markdown draw runs at a time; text that arrives during it marks the next one.
+        self._draw_wanted: bool = False
+        self._drawing: Markdown | None = None
         self._last_reasoning_update: float = 0.0
         self._use_markdown: bool = cfg.markdown_rendering
 
@@ -194,10 +197,31 @@ class AssistantMessage(Vertical):
         text as literal Content. Otherwise a ``[..]`` in the answer (quoted code, an
         option like ``[/path]``) raises MarkupError and crashes the whole TUI.
         """
-        if isinstance(widget, Markdown):
-            widget.update(self._shown(markdown=True))
-        else:
+        if not isinstance(widget, Markdown):
             widget.update(Content(self._shown(markdown=False)))
+            return
+        if self._finished:
+            # The last text goes to the widget at once; Textual runs it after a live draw.
+            self._draw_wanted = False
+            widget.update(self._shown(markdown=True))
+            return
+        self._draw_wanted = True
+        if self._drawing is not widget:
+            self._drawing = widget
+            # The widget owns the worker, so removing the widget cancels its draw.
+            widget.run_worker(self._draw_markdown(widget))
+
+    async def _draw_markdown(self, widget: Markdown) -> None:
+        """Draw the streamed text into *widget* until no newer text waits.
+
+        Each draw rebuilds every block, so draws that queue behind a running one
+        stall the screen for far longer than a single draw.
+        """
+        while self._draw_wanted and widget is self._content_widget:
+            self._draw_wanted = False
+            await widget.update(self._shown(markdown=True))
+        if self._drawing is widget:
+            self._drawing = None
 
     def show_sources(
         self, sources: Sequence[SourceRef], urls: Mapping[str, str | None] | None = None
