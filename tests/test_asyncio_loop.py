@@ -145,6 +145,53 @@ def test_a_shutdown_ends_a_request_that_holds_the_background_loop() -> None:
     assert [loop.is_closed() for loop in loops] == [True, True]
 
 
+def test_a_close_returns_while_its_loop_is_busy() -> None:
+    busy, release, closed = threading.Event(), threading.Event(), threading.Event()
+    loop = asyncio_loop.request_loop.get()
+
+    async def close() -> None:
+        closed.set()
+
+    def hold() -> None:
+        busy.set()
+        release.wait(10)
+
+    loop.call_soon_threadsafe(hold)
+    assert busy.wait(10)
+    try:
+        asyncio_loop.close_soon(loop, close)
+        assert not closed.is_set()
+    finally:
+        release.set()
+    assert closed.wait(10)
+
+
+def test_a_failed_close_is_logged_and_its_loop_goes_on(caplog) -> None:
+    async def close() -> None:
+        raise OSError("the engine is gone")
+
+    async def work() -> int:
+        return 3
+
+    with caplog.at_level("DEBUG", logger=asyncio_loop.__name__):
+        asyncio_loop.close_soon(asyncio_loop.request_loop.get(), close)
+        # The loop runs in order, so this ends after the close.
+        assert asyncio_loop.request_loop.run(work()) == 3
+    assert [str(record.exc_info[1]) for record in caplog.records] == ["the engine is gone"]
+
+
+def test_a_closed_loop_drops_a_close() -> None:
+    begun: list[None] = []
+
+    async def close() -> None:
+        begun.append(None)
+
+    loop = asyncio.new_event_loop()
+    loop.close()
+    asyncio_loop.close_soon(loop, close)
+    assert begun == []
+
+
 def test_a_run_on_the_loops_own_thread_is_refused() -> None:
     async def work() -> None:
         """Never awaited: the run is refused before it starts."""

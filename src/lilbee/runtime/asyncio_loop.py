@@ -174,6 +174,27 @@ get_loop = _work_loop.get
 run = _work_loop.run
 
 
+async def close_logged(close: Callable[[], Awaitable[object]]) -> None:
+    """Await *close*; a failure is logged and dropped."""
+    try:
+        await close()
+    except Exception:
+        log.debug("Closing a request failed", exc_info=True)
+
+
+def close_soon(loop: asyncio.AbstractEventLoop, close: Callable[[], Awaitable[object]]) -> None:
+    """Queue *close* on *loop* and return at once; the loop logs a failure.
+
+    A garbage collection can close an abandoned stream on a thread that holds a lock the
+    loop needs, so this never waits and takes no shared lock. A closed loop drops *close*.
+    """
+    closing = close_logged(close)
+    try:
+        asyncio.run_coroutine_threadsafe(closing, loop)
+    except RuntimeError:
+        closing.close()
+
+
 @contextlib.contextmanager
 def _signals_wake(loop: asyncio.AbstractEventLoop) -> Iterator[None]:
     """Make each signal wake *loop*, which sleeps until a descriptor is ready.

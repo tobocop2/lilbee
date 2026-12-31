@@ -7,6 +7,7 @@ from typing import Any
 from lilbee.providers.backends.liter_llm.client import _require_sdk
 from lilbee.providers.base import TokenUsage
 from lilbee.providers.sdk_backend import SdkToolCall, SdkToolCallDelta
+from lilbee.runtime.asyncio_loop import close_logged
 
 
 def _tool_call(call: Any) -> SdkToolCall:
@@ -82,8 +83,9 @@ def _usage(usage: Any) -> TokenUsage:
 
 
 async def _next_chunk(stream: Any) -> Any:
-    """Return the next chunk of an async chunk stream, or ``None`` when it ends."""
+    """Return the next chunk of an async chunk stream, or close it at its end for ``None``."""
     try:
         return await stream.__anext__()
     except StopAsyncIteration:
+        await close_logged(stream.aclose)
         return None

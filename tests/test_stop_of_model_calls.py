@@ -255,7 +255,7 @@ def test_a_stop_ends_a_request_to_a_remote_provider(stream: bool, first_word: bo
 
 def test_a_stop_before_the_first_word_closes_the_remote_stream(monkeypatch) -> None:
     sdk, closed = _SilentSdk(), []
-    monkeypatch.setattr(sdk_backend, "_close_chunk_stream", closed.append)
+    monkeypatch.setattr(sdk_backend, "close_soon", lambda _loop, close: closed.append(close))
 
     def ask(stop: threading.Event) -> object:
         provider = SdkLLMProvider(LiterLlmBackend())
@@ -263,7 +263,7 @@ def test_a_stop_before_the_first_word_closes_the_remote_stream(monkeypatch) -> N
 
     with fakes.installed(sdk):
         assert _outcome_after_stop(ask, sdk.silent) == "TaskCancelledError"
-    assert [hasattr(stream, "aclose") for stream in closed] == [True]
+    assert closed == [sdk.streams[0].aclose]
 
 
 def test_an_engine_stream_that_opens_after_its_stop_is_closed() -> None:
