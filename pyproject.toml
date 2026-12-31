@@ -72,6 +72,8 @@ dependencies = [
     "pydantic-settings>=2.14.2",
     # 2.5 drops the 3.11 floor and ships 3.12-only stubs mypy rejects at the 3.11 target.
     "numpy>=2.4.6,<2.5",
+    # 26.0.1 is the first release that GHSA-9v8h-qqgm-4m35 does not list.
+    "pyarrow>=26.0.1",
     # Entity schema patterns are LLM-authored, so their matches need a wall-clock
     # bound; regex takes a per-match timeout where the stdlib re module cannot.
     # Its Unicode property classes also define the word-token class.
