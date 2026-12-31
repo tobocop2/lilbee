@@ -4463,7 +4463,8 @@ class TestTaskBarAdditional:
 
         name = "Wiki: C:\\notes\\[/x] [red]draft"
         app = _TaskBarApp()
-        async with app.run_test() as pilot:
+        # Wide enough that the bar shows the whole name.
+        async with app.run_test(size=(120, 24)) as pilot:
             await pilot.pause()
             bar = app.query_one(TaskBar)
             bar.add_task(name, "wiki")

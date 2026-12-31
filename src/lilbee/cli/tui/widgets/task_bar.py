@@ -29,9 +29,14 @@ log = logging.getLogger(__name__)
 _CSS_FILE = Path(__file__).parent / "task_bar.tcss"
 
 _DONE_FLASH_SECONDS = 2.0
-# Columns the bar keeps for its dot and padding around an upgrade line.
-_UPGRADE_LINE_MARGIN = 4
+# Columns the bar keeps for its dot and the space around it, before a line's text.
+_LINE_MARGIN = 4
+_HINT_GAP = "    "
 _ELLIPSIS = "…"
+# The narrowest a task name is cut to so that the hint stays.
+_HINT_NAME_CELLS = 12
+# The narrowest a task name is cut to at all.
+_CUT_NAME_CELLS = 3
 _POLL_INTERVAL_ACTIVE_S = 0.1
 _POLL_INTERVAL_IDLE_S = 1.0
 
@@ -101,6 +106,11 @@ def _warm_detail(progress: WarmProgress | None, tick: int = 0) -> str | None:
     return None
 
 
+def _clip(text: str, cells: int) -> str:
+    """*text* in at most *cells* columns, one at least, ending in an ellipsis when cut."""
+    return Content(text).truncate(max(cells, 1), ellipsis=True).plain
+
+
 class TaskBar(Static):
     """Slim 1-line status indicator for background tasks.
 
@@ -160,6 +170,10 @@ class TaskBar(Static):
         # instance. Arm the idle cadence before the first refresh, so a
         # refresh that finds work in flight replaces this one timer.
         self._interval = self.set_interval(_POLL_INTERVAL_IDLE_S, self._tick)
+        self._refresh_display()
+
+    def on_resize(self) -> None:
+        # A hidden bar has no width, so its first line is composed again once it has one.
         self._refresh_display()
 
     def on_unmount(self) -> None:
@@ -328,18 +342,23 @@ class TaskBar(Static):
             tuple(spawning_roles),
             warm_line,
             upgrade_line,
+            self.size.width,
         )
         if fingerprint == self._last_render_fingerprint:
             return
         self._last_render_fingerprint = fingerprint
 
+        tail = Content.assemble(_HINT_GAP, Content.from_markup(f"[i dim]{hint_text}[/]"))
+        room = self._line_room()
+        # The hint shows whole or not at all, and the line takes the columns it needs first.
+        if room is not None and summary.cell_length + tail.cell_length > room:
+            summary, tail = summary.truncate(room, ellipsis=True), Content("")
         label_text = Content.assemble(
             " ",
             Content.from_markup(f"[{dot_color}]{_DOT_GLYPH}[/]"),
             "  ",
             summary,
-            "    ",
-            Content.from_markup(f"[i dim]{hint_text}[/]"),
+            tail,
         )
         with contextlib.suppress(Exception):
             label = self.query_one("#task-status-label", Label)
@@ -384,13 +403,16 @@ class TaskBar(Static):
         self._engine_ready = ready
         self._engine_probing = False
 
+    def _line_room(self) -> int | None:
+        """The columns for a line and its hint; None before the bar has a width."""
+        width = self.size.width
+        return width - _LINE_MARGIN if width else None
+
     def _upgrade_line(self) -> str | None:
         """The running library upgrade's line, clipped to the bar; None when none runs."""
         line = self._controller.library_upgrade_line()
-        if line is None or self.size.width == 0:
-            return line
-        room = self.size.width - _UPGRADE_LINE_MARGIN
-        if len(line) <= room:
+        room = self._line_room()
+        if line is None or room is None or len(line) <= room:
             return line
         head, separator, seconds = line.rpartition(" · ")
         keep = room - len(separator) - len(seconds) - len(_ELLIPSIS)
@@ -418,6 +440,11 @@ class TaskBar(Static):
             if progress is not None and progress.model_ref
             else msg.TASKBAR_WARM_FALLBACK_NAME
         )
+        room = self._line_room()
+        if room is not None:
+            # The name gives way, so that the phase stays readable.
+            rest = Content(msg.TASKBAR_WARM_LINE.format(name="", detail=detail))
+            name = _clip(name, room - rest.cell_length)
         return msg.TASKBAR_WARM_LINE.format(name=name, detail=detail)
 
     def _spawning_workers_template(self, roles: list[str]) -> str:
@@ -474,26 +501,50 @@ class TaskBar(Static):
             key = msg.TASKBAR_FAILED if count == 1 else msg.TASKBAR_FAILED_PLURAL
             return "$error", Content.from_markup(key.format(count=count))
 
+        dot_color = ("$primary" if on_beat else "$primary-lighten-2") if active else "$text-muted"
+        return dot_color, self._fitted_task_summary(active, queued, cancelling or [])
+
+    def _fitted_task_summary(self, active: list, queued: list, cancelling: list[Task]) -> Content:
+        """The task summary, the first name cut when that saves the hint or the rest of the line."""
+        name = active[0].name if active else ""
+        summary = self._task_summary(active, queued, cancelling, name)
+        room = self._line_room()
+        if room is None or not active:
+            return summary
+        width = Content(name).cell_length
+        over = summary.cell_length + len(_HINT_GAP + self._hint_copy()) - room
+        if over <= 0:
+            return summary
+        if width - over < min(width, _HINT_NAME_CELLS):
+            # The hint goes, so the line counts without it. Cancelled tasks are cut first.
+            lead = self._task_summary(active, queued, [], name)
+            over = lead.cell_length + bool(cancelling) - room
+            if over <= 0 or width - over < _CUT_NAME_CELLS:
+                return summary
+        return self._task_summary(active, queued, cancelling, _clip(name, width - over))
+
+    def _task_summary(
+        self, active: list, queued: list, cancelling: list[Task], name: str
+    ) -> Content:
+        """The text of the running, queued and cancelling tasks, the first called *name*."""
         parts: list[Content] = []
         if active:
             count = len(active)
             task = active[0]
             if count == 1 and not queued:
                 pct = "" if task.indeterminate else f"  [b]{task.progress:.1f}%[/b]"
-                parts.append(Content.from_markup(f"[b]$name[/b]{pct}", name=task.name))
+                parts.append(Content.from_markup(f"[b]$name[/b]{pct}", name=name))
             else:
                 key = msg.TASKBAR_ONE if count == 1 else msg.TASKBAR_MULTIPLE
                 parts.append(Content.from_markup(key.format(count=count)))
-                parts.append(Content.from_markup("[b]$name[/b]", name=task.name))
+                parts.append(Content.from_markup("[b]$name[/b]", name=name))
         if queued:
             queued_text = msg.TASKBAR_QUEUED_COUNT.format(count=len(queued))
             parts.append(Content.from_markup(f"[dim]{queued_text}[/dim]"))
-        for task in cancelling or []:
+        for task in cancelling:
             parts.append(
                 Content.from_markup(
                     "$label [b]$name[/b]", label=msg.TASKBAR_CANCELLING, name=task.name
                 )
             )
-
-        dot_color = ("$primary" if on_beat else "$primary-lighten-2") if active else "$text-muted"
-        return dot_color, Content("  ·  ").join(parts)
+        return Content("  ·  ").join(parts)
