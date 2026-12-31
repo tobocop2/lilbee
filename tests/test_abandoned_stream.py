@@ -21,10 +21,13 @@ from lilbee.providers.fleet import client as fleet_client
 from lilbee.providers.fleet import provider as fleet_provider
 from lilbee.providers.fleet import request_transport
 from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.provider import _ReservedStream
 from lilbee.providers.fleet.request_transport import CANCEL_EXTENSION, RequestTransport
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from lilbee.runtime.asyncio_loop import BackgroundLoop, request_loop
+from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.sleep_hold import NullBackend, SleepHold
 from tests import _fake_sdk as fakes
 from tests._chat_turn_rig import chat_client, engine, stream_frame
@@ -357,3 +360,40 @@ def test_an_abandoned_answer_is_closed_on_the_request_loop(
     closing = True
     stream.close()
     assert closers.get(timeout=_LIMIT_S) == request_loop._thread.name
+
+
+class _StalledError(httpx.AsyncByteStream):
+    """The first part of an error body; the reader is stopped while it waits for the rest."""
+
+    def __init__(self, cancel: threading.Event) -> None:
+        self._cancel = cancel
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'{"error"'
+        self._cancel.set()
+        await asyncio.sleep(_LIMIT_S)
+
+
+def test_an_answer_stopped_in_the_body_of_an_error_is_closed() -> None:
+    cancel = threading.Event()
+    refused: list[httpx.Response] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/chat/completions"):
+            return httpx.Response(400, stream=_StalledError(cancel))
+        return httpx.Response(404)
+
+    def note(resp: httpx.Response) -> None:
+        if resp.status_code == 400:
+            refused.append(resp)
+
+    transport = RequestTransport(httpx.MockTransport(answer), httpx.MockTransport(answer))
+    with httpx.Client(
+        base_url="http://engine", transport=transport, event_hooks={"response": [note]}
+    ) as http:
+        client = LlamaServerClient(
+            "http://engine", "m", http=http, profile=LLAMA.request_profile(WorkerRole.CHAT)
+        )
+        with pytest.raises(TaskCancelledError):
+            next(client.chat_stream_items(_QUESTION, cancel=cancel))
+        assert [resp.is_closed for resp in refused] == [True]
