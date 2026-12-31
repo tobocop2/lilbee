@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -50,10 +51,14 @@ from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval import canary_probe
-from tests._async_wait import subtree_mounted, wait_until
+from tests._async_wait import subtree_mounted
+from tests._async_wait import wait_until as _wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 from tests._toasts import posted_toasts
 from tests.conformance.fake_adapter import BundledFakeAdapter
+
+# A save runs in a worker thread, so its wait needs seconds, not only pauses.
+wait_until = partial(_wait_until, timeout=30.0)
 
 GGUF_REF = "org/repo/file.gguf"
 EMBED_REF = "org/repo/embed.gguf"
