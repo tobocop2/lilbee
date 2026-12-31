@@ -6,6 +6,8 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import takewhile
 
+from textual.timer import Timer
+
 from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.models import CatalogModel, ModelFamily, ModelVariant, estimate_min_ram_gb
 from lilbee.catalog.runnable import TASK_ROLE
@@ -112,6 +114,12 @@ class FitBoard:
         self.budget = ByteBudget(AUTOMATIC_HEADER_BYTES)
         self.shown: set[RowKey] = set()
         self.chosen: set[RowKey] = set()
+        # Rows without an answer for a reason that can pass, and rows to ask again.
+        self.failed: set[RowKey] = set()
+        self._reopened: set[RowKey] = set()
+        # The waits used up before failed rows are asked again, and the wait that runs.
+        self.retries = 0
+        self.retry_timer: Timer | None = None
         # The tabs whose first rows were all judged.
         self.finished: set[str] = set()
         self._quiet = False
@@ -137,15 +145,33 @@ class FitBoard:
                 held.clear()
             for asked in (self.shown, self.chosen, self.finished):
                 asked.clear()
+            self.failed.clear()
+            self._reopened.clear()
         return changed
 
     def start(self) -> None:
         """Note that a run goes on; no section changes its order before :meth:`settle`."""
         self.running, self._quiet = True, False
 
-    def record(self, key: RowKey, chip: FitChip | None) -> None:
-        """Hold the answer for one row."""
+    def record(self, key: RowKey, chip: FitChip | None, *, retry: bool = False) -> None:
+        """Hold the answer for one row, which counts as asked; *retry* marks a passing failure."""
         self._answers[key] = chip
+        self.shown.add(key)
+        self._reopened.discard(key)
+        if retry:
+            self.failed.add(key)
+        else:
+            self.failed.discard(key)
+
+    def reopen(self) -> bool:
+        """Count each failed row as not asked; True when there is one."""
+        if not self.failed:
+            return False
+        self.shown -= self.failed
+        self.chosen -= self.failed
+        self._reopened |= self.failed
+        self.failed.clear()
+        return True
 
     def stamp(self, rows: Iterable[LocalCatalogRow], installed_ref: InstalledRef) -> None:
         """Set the chip of each row; a row that was not judged gets none, or "not checked"."""
@@ -178,7 +204,8 @@ class FitBoard:
         """The rows to ask before the first of *rows* that runs; none when all have a chip."""
         ahead = takewhile(lambda r: not runs(self.chip(r, installed_ref)), rows)
         # A row that was asked without an answer is in the answers too: no section asks twice.
-        open_rows = [r for r in ahead if key_of(r) not in self._answers and not installed_ref(r)]
+        answered = self._answers.keys() - self._reopened
+        open_rows = [r for r in ahead if key_of(r) not in answered and not installed_ref(r)]
         unjudged = (row_model(r) and self.chip(r, installed_ref) is None for r in open_rows)
         return open_rows if any(unjudged) else []
 

@@ -35,7 +35,12 @@ from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.modelhub import fit_judge
-from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, KeptFits
+from lilbee.modelhub.fit_judge import (
+    NO_ANSWER,
+    NO_ANSWER_YET,
+    FileAnswer,
+    KeptFits,
+)
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -1331,3 +1336,116 @@ async def test_a_page_loaded_in_the_list_has_its_rows_checked(
 
         assert await wait_until(pilot, lambda: "other/Next-GGUF" in judge.asked, timeout=30.0)
         assert "Next" in _list_text(screen)
+
+
+_WAITS = 3
+
+
+@pytest.fixture
+def quick_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(screen_mod, "_RETRY_DELAYS_S", (1.0,) * _WAITS, raising=False)
+
+
+@pytest.fixture
+def slow_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(screen_mod, "_RETRY_DELAYS_S", (600.0,), raising=False)
+
+
+async def test_a_check_that_failed_for_now_is_asked_again_and_shows_its_answer(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        judge.answers = {}
+
+        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.FITS, timeout=30.0)
+
+
+async def test_a_check_that_keeps_failing_is_asked_a_limited_number_of_times(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {f"org/{name}": NO_ANSWER_YET for name in "abcd"}
+    async with _catalog() as (pilot, screen):
+        screen.set_focus(None)
+
+        assert await wait_until(pilot, lambda: screen._fit.retries == _WAITS, timeout=30.0)
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        # One ask at the opening, then one after each wait.
+        assert asked == 1 + _WAITS
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > asked)
+
+
+async def test_a_wait_that_ends_during_a_check_is_not_used_up(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+        screen._fit.running = True
+
+        screen._ask_failed_again()
+
+        screen._fit.running = False
+        assert screen._fit.retries == 0
+        assert judge.asked.count("org/b") == asked
+
+
+async def test_no_event_asks_a_failed_check_again_before_its_wait_ends(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers = {f"org/{name}": NO_ANSWER_YET for name in "abcd"}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 0)
+
+        async def move_around() -> Counter[str]:
+            for key in ("right", "right", "left", "left", "right", "left"):
+                await pilot.press(key)
+                await _judged(pilot, screen)
+            return Counter(judge.asked)
+
+        first = await move_around()
+
+        assert await move_around() == first
+
+
+async def test_a_check_without_an_answer_for_good_is_not_asked_again(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > 1)
+
+
+async def test_coming_back_asks_the_failed_checks_at_once(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        judge.answers = {}
+        judge.asked.clear()
+
+        await pilot.app.push_screen(ConfirmDialog("t", "b"))
+        await pilot.app.pop_screen()
+
+        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.FITS, timeout=30.0)
+        assert judge.asked == ["org/b"]
+
+
+async def test_the_next_failure_after_a_recovery_gets_every_wait_again(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: screen._fit.retries >= 1, timeout=30.0)
+        judge.answers = {}
+        assert await wait_until(pilot, lambda: screen._fit.retries == 0, timeout=30.0)

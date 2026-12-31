@@ -92,9 +92,12 @@ class FileAnswer:
 
     load: LoadVerdict
     fit: FitChip | None = None
+    # True when there is no answer for a reason that can pass, so a later check can get one.
+    retry: bool = False
 
 
 NO_ANSWER = FileAnswer(LoadVerdict(LoadAnswer.NO_ANSWER))
+NO_ANSWER_YET = replace(NO_ANSWER, retry=True)
 
 
 @dataclass(frozen=True)
@@ -189,7 +192,7 @@ class FitJudge:
             return NO_ANSWER
         listing = repo_listing(model.hf_repo)
         if listing is None:
-            return NO_ANSWER
+            return NO_ANSWER_YET
         key = _model_key(_facts(TASK_ROLE[model.task]), model)
         kept = self._answers.get(key)
         if kept is not None and kept["revision"] == listing.revision:
@@ -209,7 +212,7 @@ class FitJudge:
             return NO_ANSWER
         except _READ_ERRORS as exc:
             log.debug("No answer for %s: %s", model.hf_repo, exc)
-            return NO_ANSWER
+            return NO_ANSWER_YET
         if answer is not None and answer.fit is not None:
             self._keep(key, listing.revision, answer)
         return answer
@@ -248,7 +251,7 @@ class FitJudge:
         with self._standin(model.hf_repo, filename, role, listing, budget) as path:
             if path is None:
                 ended = budget is not None and budget.remaining <= 0
-                return None if ended else NO_ANSWER
+                return None if ended else NO_ANSWER_YET
             load = check_load(path, binary=installed_llama_server())
             if load.answer is LoadAnswer.REFUSED:
                 return FileAnswer(load, FitChip(FitLevel.WONT_RUN, _ENGINE_REFUSES))
@@ -259,7 +262,7 @@ class FitJudge:
                 judged = replace(judged, reason=reason)
             chip = _chip_for(judged)
         if load.answer is LoadAnswer.NO_ANSWER and _runs(chip):
-            return NO_ANSWER
+            return NO_ANSWER_YET
         return FileAnswer(load, chip)
 
     @contextmanager

@@ -253,6 +253,10 @@ _WORKER_FETCH_INSTALLED = "fetch_installed_hub_rows"
 _WORKER_CHECK_PULL = "check_pull"
 _WORKER_CHECK_FITS = "check_fits"
 
+# The waits before a check that failed for a passing reason is made again, then none until the
+# user comes back to the catalog.
+_RETRY_DELAYS_S = (30.0, 60.0, 120.0, 300.0)
+
 _GRID_PAGE_ROWS = 3
 _LIST_PAGE_ROWS = 10
 _RAIL_ROWS = 6
@@ -783,6 +787,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
 
     def on_screen_resume(self) -> None:
         """Re-arm the spinner if a fetch is in flight, and go on judging the rows."""
+        self._forget_retries()
         self._resume_fits()
         if self._loading_more or self._search_in_flight:
             self._sync_loading_spinner()
@@ -1315,7 +1320,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         refused: list[CatalogModel] = []
 
         def _answer(model: CatalogModel, answer: FileAnswer) -> None:
-            board.record((model.ref, str(model.task)), answer.fit)
+            board.record((model.ref, str(model.task)), answer.fit, retry=answer.retry)
             if answer.load.answer is LoadAnswer.REFUSED and peek_pick(model.hf_repo) is not None:
                 refused.append(model)
             else:
@@ -1348,6 +1353,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if refused:
             self._families_in_flight = True
             self._fetch_families()
+        self._plan_retry()
         self.call_after_refresh(self._start_fit_check)
 
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
@@ -2934,6 +2940,31 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     @on(ModelList.Resized)
     def _on_list_resized(self) -> None:
         self.call_after_refresh(self._start_fit_check)
+
+    def _plan_retry(self) -> None:
+        """Start the wait for the next try of the failed checks, if there is one left."""
+        if not self._fit.failed:
+            self._fit.retries = 0
+        elif self._fit.retry_timer is None and self._fit.retries < len(_RETRY_DELAYS_S):
+            delay = _RETRY_DELAYS_S[self._fit.retries]
+            self._fit.retry_timer = self.set_timer(delay, self._ask_failed_again)
+
+    def _ask_failed_again(self) -> None:
+        self._fit.retry_timer = None
+        # A run that goes on plans the next try when it ends.
+        if self._fit.running:
+            return
+        self._fit.retries += 1
+        if self._fit.reopen():
+            self._start_fit_check()
+
+    def _forget_retries(self) -> None:
+        """Ask the failed checks at once, and count the waits again from the first."""
+        if self._fit.retry_timer is not None:
+            self._fit.retry_timer.stop()
+            self._fit.retry_timer = None
+        self._fit.retries = 0
+        self._fit.reopen()
 
     def _on_models_changed(self, _payload: None) -> None:
         self._fetch_installed_names()

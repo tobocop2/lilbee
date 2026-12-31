@@ -22,7 +22,7 @@ from lilbee.catalog.types import LoadAnswer, ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub import fit_judge, kept_answers
-from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, FitJudge
+from lilbee.modelhub.fit_judge import NO_ANSWER, NO_ANSWER_YET, FileAnswer, FitJudge
 from lilbee.providers import engine_params
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import judgement, planning
@@ -357,7 +357,7 @@ def test_a_web_page_in_place_of_the_file_is_not_kept(
     client = httpx.Client(transport=httpx.MockTransport(_page))
     monkeypatch.setattr(header_standin.httpx, "stream", client.stream)
     monkeypatch.setattr(fit_judge, "fetch_header", header_standin.fetch_header)
-    assert _judge(tmp_path).check(_model()) == NO_ANSWER
+    assert _judge(tmp_path).check(_model()) == NO_ANSWER_YET
     assert len(pages) == 1
 
     monkeypatch.setattr(fit_judge, "fetch_header", lambda *a, **k: b"header")
@@ -410,7 +410,7 @@ def test_no_stand_in_is_no_answer(
 
     monkeypatch.setattr(fit_judge, "sparse_standin", _none)
 
-    assert _judge(tmp_path).check(_model()) == NO_ANSWER
+    assert _judge(tmp_path).check(_model()) == NO_ANSWER_YET
 
 
 def test_a_look_asks_for_no_engine_where_none_is_installed(
@@ -420,7 +420,7 @@ def test_a_look_asks_for_no_engine_where_none_is_installed(
     _break(world, monkeypatch, "engine")
     asked: list[str] = []
 
-    assert _judge(tmp_path, engine_of=asked.append).check(_model()) == NO_ANSWER
+    assert _judge(tmp_path, engine_of=asked.append).check(_model()) == NO_ANSWER_YET
     assert asked == []
 
 
@@ -436,7 +436,7 @@ def test_a_spent_budget_leaves_the_model_without_an_answer(world: _World, tmp_pa
     world.headers[_FILE] = None
 
     assert _judge(tmp_path).check(_model(), budget=ByteBudget(0)) is None
-    assert _judge(tmp_path).check(_model(), budget=ByteBudget(10)) == NO_ANSWER
+    assert _judge(tmp_path).check(_model(), budget=ByteBudget(10)) == NO_ANSWER_YET
 
 
 def test_a_vision_model_is_judged_beside_its_projector(world: _World, tmp_path: Path) -> None:
@@ -458,7 +458,7 @@ def test_a_vision_model_whose_projector_cannot_be_read_is_not_judged(
     world.files = {_FILE: 2 * _GIB, _PROJECTOR: _GIB}
     world.headers[_PROJECTOR] = None
 
-    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER
+    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER_YET
     assert not world.judged
 
 
@@ -476,7 +476,7 @@ def test_a_vision_model_without_a_projector_stand_in_is_not_judged(
 
     monkeypatch.setattr(fit_judge, "sparse_standin", _model_only)
 
-    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER
+    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER_YET
     assert not world.judged
 
 
