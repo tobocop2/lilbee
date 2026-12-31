@@ -1210,3 +1210,124 @@ async def test_the_pointer_stays_on_a_row_that_kept_its_place() -> None:
 
         grid.set_rows([])
         assert grid.held_rows() == []
+
+
+def _list_text(screen: CatalogScreen) -> str:
+    """What the list shows now, line by line."""
+    listed = screen._list_widget
+    return "\n".join(listed.render_line(y).text for y in range(listed.size.height))
+
+
+def _shows_all_asked(judge: _Judge, screen: CatalogScreen, names: list[str]) -> bool:
+    """True when five or more of *names* show and each of them was asked."""
+    text = _list_text(screen)
+    shown = [n for n in names if n in text]
+    return len(shown) >= 5 and all(f"org/{n}" in judge.asked for n in shown)
+
+
+_EMBED_NAMES = [f"embed{n:02d}" for n in range(40)]
+_CHAT_NAMES = [f"chat{n:02d}" for n in range(40)]
+
+
+async def test_a_tab_first_opened_in_the_list_checks_the_rows_that_show(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[1:] = [_family(n, 100 + i, ModelTask.EMBEDDING) for i, n in enumerate(_EMBED_NAMES)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+
+        await _go_to(pilot, screen, "embed")
+
+        assert await wait_until(
+            pilot, lambda: _shows_all_asked(judge, screen, _EMBED_NAMES), timeout=30.0
+        )
+        await _judged(pilot, screen)
+        assert f"org/{_EMBED_NAMES[-1]}" not in judge.asked
+
+
+async def test_a_changed_setting_in_the_list_checks_the_rows_that_show(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[:] = [_family(n, 100 + i) for i, n in enumerate(_CHAT_NAMES)]
+    judge.answers = {f"org/{n}": NO_ANSWER for n in _CHAT_NAMES}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+
+        await _change_setting(pilot, judge, {})
+
+        assert await wait_until(
+            pilot, lambda: _shows_all_asked(judge, screen, _CHAT_NAMES), timeout=30.0
+        )
+
+
+async def test_rows_scrolled_into_the_list_are_checked_and_the_view_stays(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[:] = [_family(n, 100 + i) for i, n in enumerate(_CHAT_NAMES)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        listed = screen._list_widget
+        assert f"org/{_CHAT_NAMES[-1]}" not in judge.asked
+
+        listed.scroll_end(animate=False)
+
+        assert await wait_until(
+            pilot, lambda: f"org/{_CHAT_NAMES[-1]}" in judge.asked, timeout=30.0
+        )
+        await _judged(pilot, screen)
+        assert listed.scroll_offset.y == listed.max_scroll_y > 0
+        assert _CHAT_NAMES[-1] in _list_text(screen)
+        assert listed.highlighted_row() is not None
+        assert listed.highlighted_row().name == _CHAT_NAMES[0]
+
+
+async def test_a_taller_list_checks_the_rows_that_now_show(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[:] = [_family(n, 100 + i) for i, n in enumerate(_CHAT_NAMES)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        before = len(set(judge.asked))
+
+        await pilot.resize_terminal(120, 90)
+
+        assert await wait_until(
+            pilot,
+            lambda: len(set(judge.asked)) > before and _shows_all_asked(judge, screen, _CHAT_NAMES),
+            timeout=30.0,
+        )
+
+
+async def test_a_page_loaded_in_the_list_has_its_rows_checked(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = [make_test_catalog_model(hf_repo=f"other/{n}-GGUF") for n in ("First", "Next")]
+
+    # The grid can load a page by itself, so the second page is empty until the list is up.
+    offered: list[CatalogModel] = []
+
+    def get_catalog(*_args: object, task: ModelTask, offset: int, **_kw: object) -> CatalogResult:
+        found = offered if offset else pages[:1]
+        found = found if task == ModelTask.CHAT else []
+        more = not (offset and offered)
+        return CatalogResult(total=2, limit=1, offset=offset, models=found, has_more=more)
+
+    monkeypatch.setattr(screen_mod, "get_catalog", get_catalog)
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        offered.append(pages[1])
+
+        await pilot.press("n")
+
+        assert await wait_until(pilot, lambda: "other/Next-GGUF" in judge.asked, timeout=30.0)
+        assert "Next" in _list_text(screen)

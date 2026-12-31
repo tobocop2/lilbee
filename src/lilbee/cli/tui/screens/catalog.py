@@ -1257,11 +1257,20 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         elif not self._families_in_flight and board.settle(tab, self._held_rows()):
             self._restamp_fit()
 
+    def _list_in_front(self) -> bool:
+        """True when the tab in front shows its list."""
+        return not self._grid_view and self._active_tab_id() in TASK_TAB_IDS
+
     def _judged_sections(self, tab: str) -> list[list[LocalCatalogRow]]:
         """The groups of *tab* that must each lead with a row that runs."""
         if tab == TAB_DISCOVER:
             for_you, _collection, fresh = self._discover_sources()
             return [*for_you_candidates(for_you), fresh]
+        if self._list_in_front():
+            groups: dict[EngineName | None, list[LocalCatalogRow]] = {}
+            for row in _local_rows(self._list_widget.rows):
+                groups.setdefault(row.listed_by, []).append(row)
+            return list(groups.values())
         return [_local_rows(grid.rows) for grid in self._active_grids()]
 
     def _active_grids(self) -> list[ModelGrid]:
@@ -1278,10 +1287,14 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return [] if row is None else _local_rows([row])
 
     def _rows_in_front(self) -> list[LocalCatalogRow]:
-        """The first row of the tab, then each row that shows."""
-        grids = self._active_grids()
-        first = [row for grid in grids for row in grid.rows[:1]][:1]
-        rows = _local_rows(first + [r for grid in grids for r in grid.rows_on_screen()])
+        """The first row of the view in front, then each row that shows there."""
+        if self._list_in_front():
+            listed = self._list_widget
+            rows = _local_rows(listed.rows[:1] + listed.rows_on_screen())
+        else:
+            grids = self._active_grids()
+            first = [row for grid in grids for row in grid.rows[:1]][:1]
+            rows = _local_rows(first + [r for grid in grids for r in grid.rows_on_screen()])
         return list({key_of(r): r for r in rows}.values())
 
     def _held_rows(self) -> frozenset[RowKey]:
@@ -2918,6 +2931,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 severity="error",
             )
 
+    @on(ModelList.Resized)
+    def _on_list_resized(self) -> None:
+        self.call_after_refresh(self._start_fit_check)
+
     def _on_models_changed(self, _payload: None) -> None:
         self._fetch_installed_names()
         self._refresh_view()
@@ -2993,6 +3010,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
 
     def _on_list_scrolled(self, _scroll_y: float) -> None:
         """Trigger _load_more when the user scrolls near the bottom of the list."""
+        self.call_after_refresh(self._start_fit_check)
         if not self._scroll_prefetch_due(self._list_widget):
             return
         self._scroll_prefetch_armed_at = time.monotonic()

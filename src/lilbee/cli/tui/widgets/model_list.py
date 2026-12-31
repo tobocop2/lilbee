@@ -98,6 +98,10 @@ class ModelList(ClampedOptionList):
 
         row: CatalogRow
 
+    @dataclass
+    class Resized(Message):
+        """Posted when the list gets a new size, so other rows can show."""
+
     def __init__(self, *, id: str | None = None, info_mark: bool = False) -> None:
         super().__init__(id=id, classes=_INFO_CLASS if info_mark else None)
         self._row_by_option_id: dict[str, CatalogRow] = {}
@@ -105,16 +109,50 @@ class ModelList(ClampedOptionList):
         self._hovered: int | None = None
 
     def set_rows(self, sections: list[ModelListSection]) -> None:
-        """Replace the contents from *sections*; a cursor on a row stays on that row."""
+        """Replace the contents from *sections*; a cursor on a row stays on that row.
+
+        The same rows under the same headings are painted in their places, so the list does
+        not scroll.
+        """
         previous = self.highlighted_row()
+        before = self.rows
         self._row_by_option_id.clear()
+        options = self._build_options(sections, start_idx=0)
+        same_rows = [row_key(r) for r in self.rows] == [row_key(r) for r in before]
+        if same_rows and [o.id for o in options] == [o.id for o in self.options]:
+            self._repaint(options)
+            return
         self._hovered = None
         self.clear_options()
-        options = self._build_options(sections, start_idx=0)
         if options:
             self.add_options(options)
         if previous is not None:
             self._highlight_key(row_key(previous))
+
+    def _repaint(self, options: list[Option]) -> None:
+        """Put the prompts and rows of *options* into the current ones."""
+        for index, (old, new) in enumerate(zip(self.options, options, strict=True)):
+            # isinstance: a heading is a plain option
+            if isinstance(old, _RowOption) and isinstance(new, _RowOption):
+                old.row = new.row
+            self.replace_option_prompt_at_index(index, new.prompt)
+
+    @property
+    def rows(self) -> list[CatalogRow]:
+        """The rows of the list, in order."""
+        return list(self._row_by_option_id.values())
+
+    def rows_on_screen(self) -> list[CatalogRow]:
+        """The rows with a line that shows on the screen now."""
+        height = self.scrollable_content_region.height
+        self._update_lines()
+        top = self.scroll_offset.y
+        indexes = dict.fromkeys(index for index, _line in self._lines[top : top + height])
+        ids = (self.options[index].id for index in indexes)
+        return [row for i in ids if i is not None and (row := self.row_at(i)) is not None]
+
+    def on_resize(self) -> None:
+        self.post_message(self.Resized())
 
     def _highlight_key(self, key: tuple[CatalogRowKind, str]) -> None:
         """Highlight the row with identity *key*, else the first selectable row."""
