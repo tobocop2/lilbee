@@ -22,9 +22,11 @@ from urllib.request import url2pathname
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.task_queue import TaskReport
 from lilbee.cli.tui.widgets.task_bar_controller import ProgressReporter
+from lilbee.core.client_text import full_text
 from lilbee.data.ingest.discovery import classify_file, path_within_roots
 from lilbee.data.types import CODE_CONTENT_TYPE
 from lilbee.providers.base import ClosableIterator
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.progress import (
     BatchProgressEvent,
     BatchStatus,
@@ -277,7 +279,10 @@ def remember_from_input(raw: str) -> RememberOutcome:
     if not get_services().embedder.embedding_available():
         return RememberOutcome(msg.CMD_REMEMBER_NO_EMBED, "warning")
 
-    remember(text, kind=kind)
+    try:
+        remember(text, kind=kind)
+    except LibraryRefusedError as exc:
+        return RememberOutcome(str(exc), "error")
     return RememberOutcome(msg.CMD_REMEMBER_SUCCESS.format(kind=kind.value))
 
 
@@ -298,8 +303,8 @@ def ingest_report(result: SyncResult) -> TaskReport:
     """What *result* did not fully index, for the task row and its detail view."""
     return TaskReport(
         partial=tuple(result.partial),
-        failed={name: result.reasons.get(name, "") for name in result.failed},
-        skipped={name: result.reasons.get(name, "") for name in result.skipped},
+        failed={name: full_text(result.reasons.get(name, "")) for name in result.failed},
+        skipped={name: full_text(result.reasons.get(name, "")) for name in result.skipped},
         indexed=len(result.added) + len(result.updated) + len(result.relocated),
     )
 

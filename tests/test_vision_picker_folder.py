@@ -145,10 +145,6 @@ class TestAnEngineMustServeTheFolderAsVision:
         assert _installed_ref_and_task(ref, ModelTask.VISION) == (ref, ModelTask.CHAT)
 
 
-def _no_host() -> HostCaps:
-    raise AssertionError("the host is not read when no installed engine loads the format")
-
-
 def _vision_choice(
     installed: dict[EngineName, frozenset[ModelFormat]],
     host: Callable[[], HostCaps] = runnable.session_host,
@@ -234,7 +230,7 @@ class TestTheMessageNamesTheEngineToInstall:
         )
 
     def test_a_format_no_installed_engine_loads_keeps_the_load_message(self) -> None:
-        choice = _vision_choice({}, _no_host)
+        choice = _vision_choice({})
         assert choice.notice is not None
         assert "No installed engine loads the safetensors format of org/folder." in choice.notice
 

@@ -1603,7 +1603,7 @@ class TestSyncHint:
 
     @pytest.mark.asyncio
     async def test_taskbar_renders_pending_sync_hint(self) -> None:
-        """Controller count > 0 + idle queue renders the hint copy."""
+        """A pending count and an idle queue render the hint of a focused chat box."""
         from textual.widgets import Label
 
         from lilbee.cli.tui import messages as tui_msg
@@ -1622,7 +1622,7 @@ class TestSyncHint:
                 assert bar.display is True
                 label = bar.query_one("#task-status-label", Label)
                 rendered = str(label._Static__content)  # type: ignore[attr-defined]
-                expected = tui_msg.TASKBAR_SYNC_PENDING_PLURAL.format(count=3)
+                expected = tui_msg.TASKBAR_SYNC_PENDING_PLURAL_INPUT.format(count=3)
                 # Strip rich markup so the assertion ignores [b]/[/b] noise.
                 assert "3 docs to sync" in rendered
                 assert "S to sync" in rendered

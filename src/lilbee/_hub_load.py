@@ -10,6 +10,8 @@ import threading
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any
 
+from lilbee.core.client_text import ClientFacing
+
 _LIBRARY = "huggingface_hub"
 # Importing this reads every setting that the library converts when it loads.
 _LOADED_AT_START = f"{_LIBRARY}.utils._http"
@@ -34,7 +36,7 @@ _MAX_PORT = 65535
 _HIDDEN = "***"
 
 
-class HubSettingError(ValueError):
+class HubSettingError(ClientFacing, ValueError):
     """A request to the Hub that cannot be made because a setting is refused."""
 
 

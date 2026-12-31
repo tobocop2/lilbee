@@ -1,6 +1,7 @@
 """The /api/analyze routes: the streamed run, the tip state, and hiding the tip."""
 
 import asyncio
+import errno
 import json
 import threading
 import tomllib
@@ -14,6 +15,7 @@ from lilbee.app.services import set_services
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import PROFILES_DIRNAME
 from lilbee.core.project_state import STATE_FILE_NAME, read_state
+from lilbee.data.extract.xberg import UNREAD_FOR_CLIENT
 from lilbee.runtime.progress import AnalyzeEvent, EventType
 from lilbee.server.handlers import analyze as analyze_handlers
 from tests.conftest import make_mock_services
@@ -173,11 +175,19 @@ def test_a_refused_save_ends_the_stream_with_an_error(client, notes):
 
 def test_a_failed_write_ends_the_stream_with_the_shared_message(client, notes, monkeypatch):
     def _refuse(*args, **kwargs):
-        raise OSError("read-only")
+        raise PermissionError(errno.EACCES, "Permission denied", "/x/mine.toml")
 
     monkeypatch.setattr(analyze, "save_recommended", _refuse)
     events = _events(client.post("/api/analyze", json={"directory": str(notes), "save": "X"}).text)
-    assert events[-1] == ("error", {"message": "Could not save the change: read-only"})
+    assert events[-1] == (
+        "error",
+        {
+            "message": (
+                "Could not save the change to mine.toml: Permission denied. "
+                "Check the server logs for details."
+            )
+        },
+    )
 
 
 async def test_a_client_that_disconnects_cancels_the_run(monkeypatch, notes):
@@ -224,9 +234,27 @@ def test_state_reports_a_completed_run(client, notes):
 
 def test_a_failed_dismiss_is_a_503(client, monkeypatch):
     def _refuse(root: Path) -> None:
-        raise OSError("read-only")
+        raise PermissionError(errno.EACCES, "Permission denied", "/x/mine.toml")
 
     monkeypatch.setattr(analyze_handlers, "hide_tip", _refuse)
     resp = client.post("/api/analyze/dismiss")
     assert resp.status_code == 503
-    assert resp.json()["detail"] == "Could not save the change: read-only"
+    assert resp.json()["detail"] == (
+        "Could not save the change to mine.toml: Permission denied. "
+        "Check the server logs for details."
+    )
+
+
+def test_the_failure_list_holds_no_path_and_no_extractor_text(client, monkeypatch, tmp_path):
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / "bad.pdf").write_bytes(b"%PDF-1.4 not a pdf")
+    error = RuntimeError(f"cannot parse {folder}/bad.pdf at offset 9")
+
+    async def refuse(items, _config):
+        return [error for _ in items]
+
+    monkeypatch.setattr("lilbee.data.analyze.aextract_batch", refuse)
+    resp = client.post("/api/analyze", json={"directory": str(folder)})
+    [failure] = _events(resp.text)[-1][1]["failed"]
+    assert failure == {"file": "bad.pdf", "error": UNREAD_FOR_CLIENT}

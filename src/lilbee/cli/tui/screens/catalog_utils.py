@@ -34,6 +34,13 @@ from lilbee.runtime.hardware import FitChip
 NATIVE_BACKEND = "native"
 
 
+class EngineTag(StrEnum):
+    """The word after the engine of a row: who decided on it."""
+
+    DEFAULT = "default"
+    PICK = "pick"
+
+
 class CatalogRowKind(StrEnum):
     """Discriminator for the sealed CatalogRow union."""
 
@@ -109,16 +116,13 @@ class SizeVariant:
     """One size/quant variant of a model family for the family-as-card strip.
 
     ``label`` renders inline on the card (e.g. "8B Q4_K_M"). ``ref`` is
-    the canonical pull target for this specific variant. ``fit`` is the
-    fit chip computed against the host's available memory; ``None``
-    when the hardware probe has not yet run.
+    the canonical pull target for this specific variant.
     """
 
     label: str
     quant: str
     size_gb: float
     ref: str
-    fit: FitChip | None = None
 
 
 @dataclass
@@ -153,13 +157,15 @@ class LocalCatalogRow:
     remote_model: RemoteModel | None = None
     size_variants: list[SizeVariant] = field(default_factory=list)
     fit: FitChip | None = None
+    # A pick or an installed model without an answer; its chip says so.
+    unchecked: bool = False
     compat: ModelCompat = ModelCompat.UNKNOWN
     safety_stripped: bool = False
     # The model picker sets these three. ``engine`` is None when the row shows no engine, and ""
-    # when the model has no engine. ``engine_auto`` says lilbee chose the engine, and
+    # when the model has no engine. ``engine_tag`` is the word after the engine, and
     # ``engine_choosable`` says an installed engine loads a model that has none.
     engine: str | None = None
-    engine_auto: bool = False
+    engine_tag: EngineTag | None = None
     engine_choosable: bool = False
     # The display names of the installed weight formats; set on Library rows.
     formats: tuple[str, ...] = ()
@@ -237,8 +243,7 @@ def family_to_size_variants(family: ModelFamily) -> list[SizeVariant]:
     """Build the size-chip strip for a featured ModelFamily.
 
     Variants are returned in increasing size order so the chip strip
-    reads compact-to-large left-to-right. ``fit`` is left ``None``;
-    the catalog screen fills it in once the hardware probe has run.
+    reads compact-to-large left-to-right.
     """
     variants = sorted(family.variants, key=lambda v: v.size_mb)
     return [
@@ -247,7 +252,6 @@ def family_to_size_variants(family: ModelFamily) -> list[SizeVariant]:
             quant=v.quant or "--",
             size_gb=v.size_mb / 1024,
             ref=v.hf_repo,
-            fit=None,
         )
         for v in variants
     ]
@@ -313,7 +317,7 @@ def catalog_to_row(
         compat=ModelCompat.SUPPORTED if installed else m.compat,
         safety_stripped=m.safety_stripped,
         engine=engine or "",
-        engine_auto=True,
+        engine_tag=EngineTag.DEFAULT,
         listed_by=m.listed_by,
     )
 
@@ -351,7 +355,7 @@ def with_installed_formats(
         row,
         formats=formats,
         engine=target.engine or "",
-        engine_auto=engine_service.saved_engine(shown) is None,
+        engine_tag=EngineTag.DEFAULT if engine_service.saved_engine(shown) is None else None,
     )
 
 

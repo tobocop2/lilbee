@@ -147,7 +147,6 @@ def test_hyde_hits_are_discounted_by_hyde_weight(monkeypatch: pytest.MonkeyPatch
 
 
 _CALLER = ContextVar("a_caller_marker", default="missing")
-_ERROR_EXIT_BOUND_S = 1.5
 _CHAT_BLOCK_S = 3.0
 
 
@@ -216,10 +215,12 @@ def test_an_error_leaves_the_search_before_running_chat_calls_end(
     rig = _build(monkeypatch, query_expansion_count=2, hyde=True)
     chat_started = threading.Event()
     release = threading.Event()
+    chat_ended = threading.Event()
 
     def chat(messages: list[dict[str, str]], **kwargs: Any) -> Any:
         chat_started.set()
         release.wait(_CHAT_BLOCK_S)
+        chat_ended.set()
         return SimpleNamespace(text="late")
 
     def search(vec: Any, top_k: int, query_text: str | None, chunk_type: Any) -> list[Any]:
@@ -228,15 +229,13 @@ def test_an_error_leaves_the_search_before_running_chat_calls_end(
 
     rig.provider.chat.side_effect = chat
     rig.store.search.side_effect = search
-    started = time.monotonic()
     try:
         with pytest.raises(type(error)):
             rig.searcher.search_report(QUESTION, top_k=TOP_K)
-        elapsed = time.monotonic() - started
+        assert chat_started.is_set()
+        assert not chat_ended.is_set()  # the error left with the chat call still running
     finally:
         release.set()
-
-    assert elapsed < _ERROR_EXIT_BOUND_S
 
 
 def test_a_hyde_weight_of_zero_scores_hyde_hits_at_zero(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -60,6 +60,6 @@ screen_not_contains = ["Analyze your documents  analyze"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["q"]
-wait_for = "Press / for commands, or just ask."
+wait_for = "1. Add a folder: type /add <folder>"
 [scenario.steps.expect]
-screen_contains = ["Press / for commands, or just ask."]
+screen_contains = ["1. Add a folder: type /add <folder>"]

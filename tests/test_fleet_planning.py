@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lilbee.core.client_text import full_text, full_texts
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType, OcrMode, RerankerType
 from lilbee.providers import engine_params, model_cache
@@ -2881,7 +2882,7 @@ class TestBuildFleetWiring:
 
         assert [launch.role for launch in plan.launches] == [WorkerRole.CHAT]
         assert set(plan.refused_roles) == {WorkerRole.RERANK}
-        assert "does not list --pooling" in plan.refused_roles[WorkerRole.RERANK]
+        assert "does not list --pooling" in full_text(plan.refused_roles[WorkerRole.RERANK])
 
     def test_a_refused_chat_keeps_planning_the_roles_placed_after_it(self, monkeypatch) -> None:
         from lilbee.providers.engine_params import min_usable_chat_ctx
@@ -6786,7 +6787,9 @@ class TestEnginePerRole:
     ) -> None:
         plan = planning_mod.plan_all_launches(engines=engines_for_all_roles(LLAMA))
         assert [launch.role for launch in plan.launches] == [WorkerRole.CHAT, WorkerRole.RERANK]
-        assert plan.refused_roles == {WorkerRole.EMBED: "Engine openvino is refused for embed: no."}
+        assert full_texts(plan.refused_roles) == {
+            WorkerRole.EMBED: "Engine openvino is refused for embed: no."
+        }
         assert gated_embed == [
             (LLAMA, WorkerRole.EMBED, Path("org/repo/embed.gguf"), RoleTarget.GPU)
         ]
@@ -6811,7 +6814,7 @@ class TestEnginePerRole:
         refs = {role: f"org/repo/{role.value}.gguf" for role in roles}
         kept, refused = planning_mod._without_failed_canaries(placement, refs, engines)
         assert asked == [(OPENVINO, WorkerRole.EMBED)]
-        assert refused == {WorkerRole.EMBED: "refused"}
+        assert full_texts(refused) == {WorkerRole.EMBED: "refused"}
         assert [inst.role for inst in kept.instances] == [WorkerRole.CHAT, WorkerRole.RERANK]
 
     def test_the_placement_view_keeps_a_role_whose_canary_is_never_run(self, gated_embed) -> None:

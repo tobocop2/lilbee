@@ -335,6 +335,7 @@ class SseStream:
         queue = self.queue
 
         def _callback(event_type: EventType, data: ProgressEvent) -> None:
+
             serialized = data.model_dump() if isinstance(data, BaseModel) else data
             payload = f"event: {event_type}\ndata: {json.dumps(serialized)}\n\n"
             try:

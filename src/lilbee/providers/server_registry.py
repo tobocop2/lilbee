@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
+from lilbee.core.client_text import CONFIG_UNREAD_MESSAGE, for_client
 from lilbee.providers.base import ProviderError, ProviderErrorKind, is_header_safe
 from lilbee.providers.local_servers import LOCAL_SERVER_KEYS
 from lilbee.providers.roles import WorkerRole
@@ -65,7 +66,7 @@ def checked_key(api_key: str) -> SecretStr:
     """*api_key* as a secret; ValueError that does not repeat it when it cannot be stored."""
     # A check and no caught exception: its object would keep the key on the chain.
     if not is_header_safe(api_key):
-        raise ValueError("The API key holds a character that cannot be stored.")
+        raise for_client(ValueError("The API key holds a character that cannot be stored."))
     return SecretStr(api_key)
 
 
@@ -130,7 +131,7 @@ def decode_entries(raw: Any) -> list[Entry]:
             rows = None
     if not isinstance(rows, list):
         log.warning(_UNPARSED_STORE)
-        raise ValueError(_UNPARSED_STORE)
+        raise for_client(ValueError(_UNPARSED_STORE))
     return [_decoded_row(row) for row in rows]
 
 
@@ -151,7 +152,10 @@ def _readable_entries() -> list[Entry]:
         # Deferred: lilbee.app.settings imports the config, which imports this module.
         from lilbee.app.settings import config_read_failure_message
 
-        raise ConfigReadError(config_read_failure_message(exc)) from exc
+        raise for_client(
+            ConfigReadError(config_read_failure_message(exc)),
+            CONFIG_UNREAD_MESSAGE,
+        ) from exc
 
 
 def is_loopback_url(url: str) -> bool:
@@ -235,14 +239,18 @@ def check_role(ref: ProviderModelRef, role: WorkerRole) -> ServerRoute:
     """The route of the preset *ref* names; ProviderError when it serves no *role*."""
     route = route_for(ref.provider)
     if route is None:
-        raise ProviderError(
-            f"No server preset is named {ref.provider!r}. Add the preset or change the model.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        raise for_client(
+            ProviderError(
+                f"No server preset is named {ref.provider!r}. Add the preset or change the model.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
     if role not in route.roles:
-        raise ProviderError(
-            f"The server preset {route.name!r} does not serve the {role.value} role. "
-            "Add the role to the preset or choose another model.",
-            kind=ProviderErrorKind.BAD_REQUEST,
+        raise for_client(
+            ProviderError(
+                f"The server preset {route.name!r} does not serve the {role.value} role. "
+                "Add the role to the preset or choose another model.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
         )
     return route

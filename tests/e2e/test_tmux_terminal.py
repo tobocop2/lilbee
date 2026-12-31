@@ -214,13 +214,10 @@ def test_the_wait_for_a_program_ends_when_it_outlives_the_kill(
         raise psutil.TimeoutExpired(timeout, self.pid)
 
     monkeypatch.setattr(psutil.Process, "wait", never_ends)
-    program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        with pytest.raises(StepFailure, match="still runs after it was killed"):
-            tmux_terminal._end_of(program.pid)
-    finally:
-        program.kill()
-        program.wait()
+    monkeypatch.setattr(psutil.Process, "kill", lambda self: None)
+    # Only the process that runs the test is sure to be alive when its status is read.
+    with pytest.raises(StepFailure, match="still runs after it was killed"):
+        tmux_terminal._end_of(os.getpid())
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no unreaped process")

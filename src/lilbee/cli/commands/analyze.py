@@ -20,6 +20,7 @@ from lilbee.cli.app import apply_overrides, console, data_dir_option, global_opt
 from lilbee.cli.commands._shared import MAX_FAILURES_SHOWN, exit_interrupted, fail, line
 from lilbee.cli.commands.profile import render_changes
 from lilbee.cli.helpers import json_output
+from lilbee.core.client_text import FULL_SIDE, full_text
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import ProfileFolder, ProfileStore
 from lilbee.runtime.asyncio_loop import run_interruptible
@@ -151,7 +152,7 @@ def _render_failures(report: AnalyzeResponse) -> None:
         return
     line(f"{len(report.failed)} files could not be read:", theme.WARNING)
     for failure in report.failed[:MAX_FAILURES_SHOWN]:
-        line(f"  {failure.file}: {failure.error}")
+        line(f"  {failure.file}: {full_text(failure.error)}")
     hidden = len(report.failed) - MAX_FAILURES_SHOWN
     if hidden > 0:
         line(f"  and {hidden} more; --json lists them all")
@@ -249,6 +250,6 @@ def analyze_cmd(
     request = AnalyzeRequest(directory=directory, apply=apply, save=save, target=target)
     response = _analyze(request)
     if cfg.json_mode:
-        json_output(response.model_dump(mode="json"))
+        json_output(response.model_dump(mode="json", context=FULL_SIDE))
         return
     _render(response)

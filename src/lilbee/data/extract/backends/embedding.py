@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from lilbee.core.client_text import split_text
 from lilbee.core.config import active_config
 from lilbee.data.types import EmbeddingBackendName
 from lilbee.providers.base import ProviderError
@@ -186,7 +187,8 @@ class _ProviderEmbedders:
                 return live.embed(texts)
             except ProviderError as exc:
                 # Words only: the error holds frames that would keep the provider alive.
-                failure = EmbedFailure(exc.public_message or str(exc), tuple(texts))
+                words = split_text(exc.public_message or str(exc), exc.client_message)
+                failure = EmbedFailure(words, tuple(texts))
                 with self._lock:
                     for failed in self._watching.get(key, ()):
                         failed.seen.append(failure)

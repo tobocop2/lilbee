@@ -281,7 +281,7 @@ class ProfileLibrary(CallWhileOpen, Dialog[None]):
     def _show_detail(self, entry: ProfileEntry) -> None:
         profile = entry.file
         shadowed = entry.shadowed_by
-        problem = entry.error
+        problem = None if entry.error is None else msg.in_app(entry.error)
         if problem is None and shadowed is not None:
             problem = msg.PROFILE_LIBRARY_SHADOWED_NOTE.format(folder=shadowed.value)
         self._credit = credit_text(profile) if profile is not None else None

@@ -7,6 +7,7 @@ import heapq
 import json
 import logging
 import math
+import os
 import re
 import tempfile
 import threading
@@ -26,6 +27,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from lilbee.core import settings
+from lilbee.core.client_text import for_client
 from lilbee.core.config import (
     CHUNK_CONCEPTS_TABLE,
     CHUNKS_TABLE,
@@ -41,6 +43,7 @@ from lilbee.core.config import (
     Config,
 )
 from lilbee.core.health_warnings import HealthWarning, WarningCode
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import write_private_text
 from lilbee.core.structural import is_structural_chunk
 from lilbee.core.vectors import Vector
@@ -52,6 +55,7 @@ from lilbee.runtime.lock import (
     LibraryUnlockableError,
     LockingUnsupportedError,
     LockTimeoutError,
+    library_not_writable,
     write_lock,
 )
 from lilbee.runtime.progress import (
@@ -72,6 +76,7 @@ from .fusion import adaptive_weight_scale, fuse_arms, normalized_bm25, vector_si
 from .held_import import legacy_files, read_legacy_records, remove_legacy_files
 from .lance_helpers import (
     _CHUNK_COLUMN,
+    OWNER_EXACT_COLUMN,
     _chunk_type_predicate,
     _has_fts_index,
     _has_scalar_index,
@@ -83,9 +88,12 @@ from .lance_helpers import (
     _vector_index_dangling,
     ensure_table,
     escape_sql_string,
+    has_owner_exact,
     newest_meta_row,
     open_committed,
+    owned_predicate,
     prune_old_versions,
+    readable_predicate,
     refs_compatible,
     stored_width,
     table_names,
@@ -137,6 +145,7 @@ from .types import (
     SourceType,
     StoreMeta,
     failed_page_from_row,
+    is_agent_owner,
     source_type_of,
 )
 
@@ -157,8 +166,13 @@ BATCH_LOCK_TIMEOUT = 120.0
 # Lock budget for index builds reached from the read path: a query must not
 # stall behind a long ingest, so it skips the build and retries next search.
 _READ_LOCK_TIMEOUT = 2.0
-# What makes a read-path index build skip rather than fail the query.
-_UPKEEP_SKIPPED = (LockTimeoutError, LockingUnsupportedError)
+# What makes a read-path index build skip rather than fail the query: a busy lock, a file
+# system that cannot lock, a folder that cannot be written.
+_UPKEEP_SKIPPED = (OSError, LockingUnsupportedError, LibraryUnlockableError)
+# What the file system or LanceDB raises for a library that cannot be written now.
+_CANNOT_WRITE = (OSError, RuntimeError)
+# What a check of the library writes, so that a full disk refuses it.
+_WRITE_PROBE_BYTES = 4096
 # Small fragments a table gathers before an optimize pays for itself. One batched write adds one
 # fragment and two versions, so 10 fragments are the 20 modifications LanceDB advises to clear.
 _OPTIMIZE_MIN_SMALL_FRAGMENTS = 10
@@ -507,8 +521,9 @@ _HELD_OUT = "held_out"
 _HELD_HASH = "held_hash"
 _HELD_REASON = "held_reason"
 _HELD_INPUTS = "held_inputs"
-_HELD_COLUMNS = (_HELD_OUT, _HELD_HASH, _HELD_REASON, _HELD_INPUTS)
-_HELD_RECORD_COLUMNS = (_HELD_HASH, _HELD_REASON, _HELD_INPUTS)
+_HELD_CLIENT_REASON = "held_client_reason"
+_HELD_COLUMNS = (_HELD_OUT, _HELD_HASH, _HELD_REASON, _HELD_INPUTS, _HELD_CLIENT_REASON)
+_HELD_RECORD_COLUMNS = (_HELD_HASH, _HELD_REASON, _HELD_INPUTS, _HELD_CLIENT_REASON)
 # A retry is stored as a failure with this in ``held_inputs``: 0.6.90 reads no other kind.
 _RETRY_INPUTS = "retry"
 _FAILED_PAGES = FAILED_PAGES_COLUMN
@@ -619,6 +634,7 @@ _CITED_ONLY_SQL = {
     _HELD_HASH: _NULL_TEXT_SQL,
     _HELD_REASON: _NULL_TEXT_SQL,
     _HELD_INPUTS: _NULL_TEXT_SQL,
+    _HELD_CLIENT_REASON: _NULL_TEXT_SQL,
 }
 
 # Rows a location fill reads and writes back in one batch: bounds its memory at any row count.
@@ -717,9 +733,11 @@ def _check_vector_dims(records: list[dict], embedding_dim: int) -> None:
     for rec in records:
         vec = rec.get("vector", [])
         if len(vec) != embedding_dim:
-            raise ValueError(
-                f"Vector dimension mismatch: expected {embedding_dim}, "
-                f"got {len(vec)} (source={rec.get('source', '?')})"
+            raise for_client(
+                ValueError(
+                    f"Vector dimension mismatch: expected {embedding_dim}, "
+                    f"got {len(vec)} (source={rec.get('source', '?')})"
+                )
             )
 
 
@@ -979,6 +997,10 @@ def _documents(names: Iterable[str]) -> Iterator[tuple[str, SourceType]]:
 # The order a lookup by a name with no type tries the types in.
 _READ_ORDER = (SourceType.WIKI, SourceType.IMPORTED, SourceType.DOCUMENT)
 
+# Calls to the embedder in one rebuild of the memories: one for the memories there are, and
+# two for those that other writers add meanwhile.
+_REEMBED_PASSES = 3
+
 
 def _is_wiki(source_type: str) -> bool:
     """Whether *source_type* is a wiki page's, the one type no other source shares a row with."""
@@ -1123,6 +1145,7 @@ def _held_row(row: dict[str, Any], record: HeldRecord, *, holds_document: bool) 
         _HELD_HASH: record.file_hash,
         _HELD_REASON: record.reason,
         _HELD_INPUTS: _RETRY_INPUTS if retry else record.inputs or None,
+        _HELD_CLIENT_REASON: record.client_reason or None,
     }
     if record.kind in INGEST_FAILURES and holds_document:
         return held
@@ -1130,12 +1153,18 @@ def _held_row(row: dict[str, Any], record: HeldRecord, *, holds_document: bool) 
 
 
 def _held_record(row: Mapping[str, Any]) -> HeldRecord:
-    """The record of a held *row*. Only a failure has inputs: 0.6.90 leaves old ones behind."""
-    kind = HeldOut(row[_HELD_OUT])
-    inputs = (row[_HELD_INPUTS] or "") if kind is HeldOut.FAILED else ""
+    """The record of a held *row*.
+
+    0.6.90 leaves the inputs and the client reason of an earlier failure behind when it
+    records a removal. A removal has no inputs, and its two reasons are one text.
+    """
+    kind, reason = HeldOut(row[_HELD_OUT]), row[_HELD_REASON]
+    inputs, client_reason = row[_HELD_INPUTS] or "", row[_HELD_CLIENT_REASON] or ""
+    if kind is HeldOut.REMOVED:
+        inputs, client_reason = "", client_reason if client_reason == reason else ""
     if inputs == _RETRY_INPUTS:
         kind, inputs = HeldOut.RETRY, ""
-    return HeldRecord(kind, row[_HELD_HASH], row[_HELD_REASON], inputs)
+    return HeldRecord(kind, row[_HELD_HASH], reason, inputs, client_reason)
 
 
 def _keyed_by_path(db: LanceDBConnection) -> bool:
@@ -1215,9 +1244,31 @@ def _add_failed_pages_column(db: LanceDBConnection) -> None:
             sources.create_scalar_index(_PARTLY_READ, index_type="BITMAP")
 
 
+def _lacks_owner_exact(db: LanceDBConnection) -> bool:
+    """Whether the memory table lacks the exact owner column."""
+    memories = open_committed(db, MEMORIES_TABLE)
+    return memories is not None and not has_owner_exact(memories)
+
+
+def _add_owner_exact_column(db: LanceDBConnection) -> None:
+    """Give an existing memory table the exact owner column, NULL on each row. Lock held."""
+    if _lacks_owner_exact(db):
+        memories = db.open_table(MEMORIES_TABLE)
+        memories.add_columns({OWNER_EXACT_COLUMN: "CAST(NULL AS BOOLEAN)"})
+
+
 def _required_columns(sources: LanceTable) -> list[str]:
     """The columns of *sources* that refuse a NULL; a new ``_sources`` has none."""
     return [field.name for field in sources.schema if not field.nullable]
+
+
+@contextmanager
+def _left_to_a_later_read(record: str) -> Iterator[None]:
+    """Let a read go on when the library cannot take *record*, which the next read writes."""
+    try:
+        yield
+    except _CANNOT_WRITE as exc:
+        log.debug("Did not store %s: %s", record, exc)
 
 
 def _stores_retry_kind(sources: LanceTable) -> bool:
@@ -1251,6 +1302,17 @@ def _admit_older_version(db: LanceDBConnection) -> None:
     if _stores_retry_kind(sources):
         stored = {_HELD_OUT: HeldOut.FAILED.value, _HELD_INPUTS: _RETRY_INPUTS}
         sources.update(where=_RETRY_KIND, values=stored)
+
+
+def _needs_repair(db: LanceDBConnection) -> bool:
+    """Whether *db* needs a repair that a read can go without."""
+    return _refuses_older_version(db) or _lacks_owner_exact(db)
+
+
+def _repair_tables(db: LanceDBConnection) -> None:
+    """Run each repair that *db* still needs. Lock held."""
+    _admit_older_version(db)
+    _add_owner_exact_column(db)
 
 
 def _index_names(table: LanceTable) -> dict[str, list[str]]:
@@ -1548,6 +1610,8 @@ class Store:
         # Tables whose failed key index refresh was already warned about.
         self._key_index_warned: set[str] = set()
         self._db: LanceDBConnection | None = None
+        # True while the open library waits for a repair: the next write runs it first.
+        self._repair_owed: bool = False
         # Cache of {filename: ingested_at} rebuilt only when sources
         # mutate; callers (temporal filter) hit it per-query.
         self._source_ingested_cache: dict[str, str] | None = None
@@ -1567,15 +1631,73 @@ class Store:
         """Write lock for index builds: full budget from ingest, short from the read path."""
         return self._write_lock() if blocking else self._write_lock(_READ_LOCK_TIMEOUT)
 
-    def _write_lock(self, timeout: float = LOCK_TIMEOUT) -> AbstractContextManager[None]:
-        """Acquire the write lock keyed on *this* store's data directory.
+    @contextmanager
+    def _write_lock(self, timeout: float = LOCK_TIMEOUT) -> Iterator[None]:
+        """Hold the write lock keyed on *this* store's data directory.
 
         A per-instance ``Lilbee`` writes to its own ``lancedb_dir``; locking the
         global ``cfg`` dir instead would leave those writes uncoordinated across
-        processes.
+        processes. A repair that the open could not write runs before the block; when it
+        fails again, ``LibraryUnlockableError`` refuses the write.
         """
-        self.get_db()  # opens the library, and so migrates it, outside the lock
-        return write_lock(self._config.lancedb_dir, timeout)
+        db = self.get_db()  # opens the library, and so migrates it, outside the lock
+        with write_lock(self._config.lancedb_dir, timeout):
+            if self._repair_owed:
+                self._repair_unlocked(db)
+            yield
+
+    @contextmanager
+    def _write_lock_then_baseline(
+        self, *, verified: bool, timeout: float = LOCK_TIMEOUT
+    ) -> Iterator[None]:
+        """Hold the write lock, then give a meta row the block made its canary baseline.
+
+        The embedder runs only while the lock is free: a holder that waits for it would keep
+        every other writer and the exit of the process waiting.
+        """
+        with self._write_lock(timeout):
+            first = self.get_meta() is None
+            yield
+            made = self.get_meta() if first else None
+        if made is not None:
+            self._add_baseline(made, verified=verified)
+
+    def _add_baseline(self, made: StoreMeta, *, verified: bool) -> None:
+        """Store the canary baseline of the meta row *made*. Call it with no write lock held.
+
+        The rows are already stored, so a failure is only logged: the next check stores a
+        baseline.
+        """
+        try:
+            if self._config.embedding_model != made["embedding_model"]:
+                return
+            baseline = self._new_baseline(verified=verified)
+            if baseline is None:
+                return
+            with self._write_lock():
+                if self._takes_baseline(made, baseline):
+                    self._write_meta_unlocked(
+                        embedding_model=made["embedding_model"],
+                        embedding_dim=made["embedding_dim"],
+                        canary=baseline,
+                    )
+        except Exception:
+            log.warning("No canary baseline was stored; the next check stores one", exc_info=True)
+
+    def _takes_baseline(self, made: StoreMeta, baseline: CanaryState) -> bool:
+        """Whether the row and the setting still name the model of *made*, and no baseline is lost.
+
+        An unverified baseline of the same embedder, which a check stored meanwhile, gives
+        way. Caller holds the write lock.
+        """
+        row = self.get_meta()
+        model = made["embedding_model"]
+        if row is None or self._config.embedding_model != model:
+            return False
+        if _meta_drift(row, model, made["embedding_dim"]) is not None:
+            return False
+        state = self.canary_state()
+        return state is None or (state.trigger == baseline.trigger and not state.verified)
 
     def _locations(self) -> SourceLocations:
         """The rule sources are named by: the registry, read again when config.toml changes."""
@@ -1747,7 +1869,8 @@ class Store:
             return []
         stamp = self.chunk_stamp()
         if stamp is None:
-            self._pin_chunk_settings(values)
+            with _left_to_a_later_read("the chunk settings"):
+                self._pin_chunk_settings(values)
             return []
         return sorted(key for key, value in values.items() if key in stamp and stamp[key] != value)
 
@@ -1792,7 +1915,6 @@ class Store:
             self._write_meta_unlocked(
                 embedding_model=embedding_model,
                 embedding_dim=embedding_dim,
-                canary=self._new_baseline(verified=True),
                 chunk_settings=chunk_settings,
             )
         elif unrecorded:
@@ -1910,7 +2032,7 @@ class Store:
             return False
         if not self._has_chunks():
             return False
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=False):
             # Re-check under the lock so two callers do not both warn-and-write.
             if self.get_meta() is not None:
                 return False
@@ -1928,11 +2050,7 @@ class Store:
                 embedding_model,
                 embedding_dim,
             )
-            self._write_meta_unlocked(
-                embedding_model=embedding_model,
-                embedding_dim=embedding_dim,
-                canary=self._new_baseline(verified=False),
-            )
+            self._write_meta_unlocked(embedding_model=embedding_model, embedding_dim=embedding_dim)
             return True
 
     def index_mismatch(
@@ -2013,13 +2131,14 @@ class Store:
         if state is None:
             baseline = self._new_baseline(verified=False)
             stored = self._store_canary(meta, baseline) if baseline is not None else None
-            if stored is not None:
+            if stored is None:
+                return None
+            if stored is not meta:
                 log.warning(
                     "The embedding canary check starts now for this index. It has no verified "
                     "baseline: the engine that made the index is not known."
                 )
-                return stored, None
-            return None
+            return stored, None
         if state.trigger == trigger:
             return meta, None
         vectors = self._embed_canaries(probe)
@@ -2052,9 +2171,10 @@ class Store:
     def _store_canary(self, seen: StoreMeta, canary: CanaryState) -> StoreMeta | None:
         """Write *canary* into the meta row, which keeps the identity it already holds.
 
-        Returns the row written, or ``None`` when another writer changed the row since *seen*.
+        Returns the row written, *seen* when the library cannot be written now, or ``None``
+        when another writer changed the row since *seen*.
         """
-        with self._write_lock():
+        with _left_to_a_later_read("the canary check"), self._write_lock():
             meta = self.get_meta()
             if meta is None or meta["updated_at"] != seen["updated_at"]:
                 return None
@@ -2064,6 +2184,7 @@ class Store:
                 canary=canary,
             )
             return self.get_meta()
+        return seen
 
     def embedding_mismatch(self) -> EmbeddingModelMismatchError | None:
         """The verdict a report shows: the embedder name first, then the canary check."""
@@ -2165,7 +2286,9 @@ class Store:
             return HealthWarning(
                 code=WarningCode.INDEX_EMBEDDING_MISMATCH,
                 message=str(mismatch),
-                remedy="Run `lilbee rebuild`, or switch back to the earlier engine.",
+                remedy="Run "
+                + remedy(Step.REBUILD, "`lilbee rebuild`")
+                + ", or switch back to the earlier engine.",
             )
         return HealthWarning(
             code=WarningCode.INDEX_EMBEDDING_MISMATCH,
@@ -2199,7 +2322,9 @@ class Store:
                         "Keyword search is unavailable, so answers are drawn from "
                         "vector similarity alone and exact terms may be missed."
                     ),
-                    remedy="Run `lilbee rebuild` to rebuild the search index.",
+                    remedy="Run "
+                    + remedy(Step.REBUILD, "`lilbee rebuild`")
+                    + " to rebuild the search index.",
                 )
             )
         table = self.open_table(CHUNKS_TABLE)
@@ -2215,7 +2340,9 @@ class Store:
                             + ", ".join(dangling_scalar)
                             + " is missing its files, so filtered search is degraded."
                         ),
-                        remedy="Run `lilbee rebuild` to rebuild the search index.",
+                        remedy="Run "
+                        + remedy(Step.REBUILD, "`lilbee rebuild`")
+                        + " to rebuild the search index.",
                     )
                 )
         if self._doc_prefix_mismatch and not self._doc_prefix_is_stale():
@@ -2231,7 +2358,9 @@ class Store:
                         "prefixes: queries are prefixed but stored documents are not, "
                         "so retrieval is less accurate."
                     ),
-                    remedy="Run `lilbee rebuild` to re-embed the documents.",
+                    remedy="Run "
+                    + remedy(Step.REBUILD, "`lilbee rebuild`")
+                    + " to re-embed the documents.",
                 )
             )
         return warnings
@@ -2336,8 +2465,29 @@ class Store:
         )
         if self._upgrade_needed(db):
             self._upgrade_library(db)
+        self._repair_owed = _needs_repair(db) and not self._repaired_at_open(db)
         self._db = db
         return db
+
+    def _repaired_at_open(self, db: LanceDBConnection) -> bool:
+        """Repair the tables of *db*; False when the library cannot be written now."""
+        try:
+            with write_lock(self._config.lancedb_dir, _READ_LOCK_TIMEOUT):
+                _repair_tables(db)
+        except _CANNOT_WRITE as exc:
+            log.warning(
+                "The library is open for reading, and the next write updates it first. %s", exc
+            )
+            return False
+        return True
+
+    def _repair_unlocked(self, db: LanceDBConnection) -> None:
+        """Run the repair the open could not write. Caller holds the write lock."""
+        try:
+            _repair_tables(db)
+        except _CANNOT_WRITE as exc:
+            raise library_not_writable(self._config.lancedb_dir, exc) from exc
+        self._repair_owed = False
 
     def _upgrade_needed(self, db: LanceDBConnection) -> bool:
         """Whether *db* is keyed by path, keeps the older record files, or keys a row by label."""
@@ -2349,7 +2499,6 @@ class Store:
             _upgrade_pending(db)
             or _held_unmigrated(db, self._config.data_root)
             or _lacks_failed_pages(db)
-            or _refuses_older_version(db)
             or bool(legacy_crawl_files(self._config.data_dir))
             or self._drafts_unkeyed()
         )
@@ -2389,7 +2538,7 @@ class Store:
         if _upgrade_pending(db):
             self._migrate_unlocked(db)
             self._record_upgrade_running()
-        _admit_older_version(db)
+        _repair_tables(db)
         if held:
             self._import_held_unlocked(db)
         if legacy_crawl_files(self._config.data_dir):
@@ -2903,7 +3052,9 @@ class Store:
             return False
 
     def _add_chunks_unlocked(
-        self, records: list[dict], chunk_settings: Mapping[str, Any] | None = None
+        self,
+        records: list[dict],
+        chunk_settings: Mapping[str, Any] | None = None,
     ) -> int:
         """Add chunk records and return the count. Caller must hold ``write_lock()``."""
         embedding_model = self._config.embedding_model
@@ -2944,7 +3095,7 @@ class Store:
         compatibility check.
         """
         self._ensure_embedding_servable()
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=True):
             return self._add_chunks_unlocked(records, chunk_settings)
 
     def replace_chunks(self, source: str, chunk_type: ChunkType, records: list[dict]) -> int:
@@ -2960,7 +3111,7 @@ class Store:
         Returns the count added.
         """
         self._ensure_embedding_servable()
-        with self._write_lock():
+        with self._write_lock_then_baseline(verified=True):
             self._ensure_embedding_compat()
             _check_vector_dims(records, self._config.embedding_dim)
             source_id = self._ensure_ids_unlocked([(source, source_type_of(chunk_type))])[source]
@@ -4247,7 +4398,7 @@ class Store:
         if not items:
             return 0
         self._ensure_embedding_servable()
-        with self._write_lock(timeout=BATCH_LOCK_TIMEOUT):
+        with self._write_lock_then_baseline(verified=True, timeout=BATCH_LOCK_TIMEOUT):
             if present is not None:
                 items = [it for it in items if present(it.source)]
                 if not items:
@@ -4805,6 +4956,18 @@ class Store:
         """Delete all citations for a wiki page. Returns whether the delete succeeded."""
         return self.clear_table(CITATIONS_TABLE, _citations_for_wiki_predicate(wiki_source))
 
+    def require_writable(self) -> None:
+        """Raise ``LibraryUnlockableError`` when a write to the library fails now."""
+        folder = self._config.lancedb_dir
+        with self._write_lock():
+            try:
+                with tempfile.TemporaryFile(dir=folder) as probe:
+                    probe.write(bytes(_WRITE_PROBE_BYTES))
+                    probe.flush()
+                    os.fsync(probe.fileno())
+            except OSError as exc:
+                raise library_not_writable(folder, exc) from exc
+
     def delete_all_wiki_rows(self) -> bool:
         """Delete every wiki chunk row, every citation, and every mention.
         Returns whether all deletes succeeded, so a caller cannot report a wipe
@@ -5012,17 +5175,23 @@ class Store:
                 pa.field("vector", pa.list_(pa.float32(), self._config.embedding_dim)),
                 pa.field("created_at", pa.utf8()),
                 pa.field("updated_at", pa.utf8()),
+                pa.field(OWNER_EXACT_COLUMN, pa.bool_()),
             ]
         )
 
     def _duplicate_memory_id_unlocked(self, table: LanceTable, record: MemoryRow) -> str | None:
-        """Return the id of a near-duplicate same-owner, same-kind memory, if any."""
+        """Return the id of a near-duplicate same-owner, same-kind memory, if any.
+
+        For an agent, a row without an exact owner is none: another agent can read it.
+        """
         if table.count_rows() == 0:
             return None
         predicate = (
             f"owner = '{escape_sql_string(record.owner)}' "
             f"AND kind = '{escape_sql_string(record.kind)}'"
         )
+        if is_agent_owner(record.owner):
+            predicate += f" AND {OWNER_EXACT_COLUMN} = true"
         rows = (
             table.search(record.vector)
             .distance_type(_VECTOR_METRIC)
@@ -5034,10 +5203,15 @@ class Store:
             return str(rows[0]["id"])
         return None
 
-    def _evict_overflow_unlocked(self, table: LanceTable, owner: str) -> None:
-        """Delete oldest memories for *owner* so an incoming insert stays within the cap."""
+    def _evict_overflow_unlocked(self, table: LanceTable, added: MemoryRow) -> None:
+        """Delete the oldest other memories of the owner of *added* above the cap.
+
+        Call it after *added* is stored, so an insert that fails deletes nothing.
+        """
         cap = self._config.memory_max_per_owner
-        predicate = f"owner = '{escape_sql_string(owner)}'"
+        predicate = (
+            f"owner = '{escape_sql_string(added.owner)}' AND id != '{escape_sql_string(added.id)}'"
+        )
         rows = table.search().where(predicate).limit(None).to_list()
         if len(rows) < cap:
             return
@@ -5053,31 +5227,29 @@ class Store:
         dimension mismatch.
         """
         if len(record.vector) != self._config.embedding_dim:
-            raise ValueError(
-                f"Memory vector dimension mismatch: expected "
-                f"{self._config.embedding_dim}, got {len(record.vector)}"
+            raise for_client(
+                ValueError(
+                    f"Memory vector dimension mismatch: expected "
+                    f"{self._config.embedding_dim}, got {len(record.vector)}"
+                )
             )
         self._ensure_embedding_servable()
-        with self._write_lock():
+        record.owner_exact = True
+        with self._write_lock_then_baseline(verified=True):
             embedding_model = self._config.embedding_model
             embedding_dim = self._config.embedding_dim
             self._ensure_embedding_compat()
             db = self.get_db()
+            self._repair_unlocked(db)
             table = ensure_table(db, MEMORIES_TABLE, self._memories_schema())
-            duplicate_id = self._duplicate_memory_id_unlocked(table, record)
-            if duplicate_id is not None and _safe_delete_unlocked(
-                table, f"id = '{escape_sql_string(duplicate_id)}'"
-            ):
-                # Only reuse the id once the old row is actually gone; a swallowed
-                # delete failure would otherwise leave two rows with the same id.
-                record.id = duplicate_id
-            self._evict_overflow_unlocked(table, record.owner)
-            table.add([record.model_dump(mode="json")])
+            record.id = self._duplicate_memory_id_unlocked(table, record) or record.id
+            row = pa.Table.from_pylist([record.model_dump(mode="json")], schema=table.schema)
+            merge = table.merge_insert("id").when_matched_update_all()
+            merge.when_not_matched_insert_all().execute(row)
+            self._evict_overflow_unlocked(table, record)
             if self.get_meta() is None:
                 self._write_meta_unlocked(
-                    embedding_model=embedding_model,
-                    embedding_dim=embedding_dim,
-                    canary=self._new_baseline(verified=True),
+                    embedding_model=embedding_model, embedding_dim=embedding_dim
                 )
             return record.id
 
@@ -5091,7 +5263,7 @@ class Store:
         table = self.open_table(MEMORIES_TABLE)
         if table is None:
             return []
-        clauses = [f"({owner_predicate})"]
+        clauses = [f"({readable_predicate(table, owner_predicate)})"]
         if kind is not None:
             clauses.append(f"kind = '{escape_sql_string(kind)}'")
         rows = table.search().where(" AND ".join(clauses)).limit(None).to_list()
@@ -5112,7 +5284,8 @@ class Store:
         if table is None or top_k <= 0:
             return []
         self._ensure_embedding_servable()
-        predicate = f"({owner_predicate}) AND kind = '{MemoryKind.FACT}'"
+        owned = readable_predicate(table, owner_predicate)
+        predicate = f"({owned}) AND kind = '{MemoryKind.FACT}'"
         rows = (
             table.search(query_vector)
             .distance_type(_VECTOR_METRIC)
@@ -5129,22 +5302,13 @@ class Store:
         agent cannot flip another owner's (or the human's) memory.
         """
         with self._write_lock():
+            self._repair_unlocked(self.get_db())
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return False
             predicate = self._owned_memory_predicate(memory_id, owner)
-            rows = table.search().where(predicate).limit(1).to_list()
-            if not rows:
-                return False
-            record = MemoryRow(**rows[0])
-            record.shared = shared
-            record.updated_at = datetime.now(UTC).isoformat()
-            # If the delete fails, do not add the modified copy: that would leave
-            # two rows for one id. Report not-updated instead.
-            if not _safe_delete_unlocked(table, predicate):
-                return False
-            table.add([record.model_dump(mode="json")])
-            return True
+            values = {"shared": shared, "updated_at": datetime.now(UTC).isoformat()}
+            return table.update(where=predicate, values=values).rows_updated > 0
 
     def delete_memory(self, memory_id: str, *, owner: str) -> bool:
         """Delete *owner*'s memory by id. Returns True when a matching row was deleted.
@@ -5153,6 +5317,7 @@ class Store:
         agent cannot destroy another owner's (or the human's) memory.
         """
         with self._write_lock():
+            self._repair_unlocked(self.get_db())
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return False
@@ -5166,7 +5331,7 @@ class Store:
     @staticmethod
     def _owned_memory_predicate(memory_id: str, owner: str) -> str:
         """SQL predicate matching a single memory id within *owner*'s namespace."""
-        return f"id = '{escape_sql_string(memory_id)}' AND owner = '{escape_sql_string(owner)}'"
+        return f"id = '{escape_sql_string(memory_id)}' AND ({owned_predicate(owner)})"
 
     def rebuild_memory_embeddings(self, embed: Callable[[list[str]], list[Vector]]) -> int:
         """Re-embed every memory under the current model and swap in the new table.
@@ -5177,50 +5342,100 @@ class Store:
         is replaced in one commit, so a failure or a crash at any step leaves every
         memory with its old vector. Returns the count.
 
-        The snapshot, embed, and table swap all run under the write lock so a
-        concurrent ``add_memory`` cannot commit into the read-then-swap window and
-        be erased; it either lands before the snapshot or blocks until the rebuild
-        finishes. The overwrite leaves the old table versions on disk, so they are
-        pruned after it; the replaced version stays, for a reader that opened it.
+        The rows are read again and replaced under one hold of the write lock, so a
+        memory that another writer adds, changes or deletes while the embedder runs
+        stays as that writer left it. The overwrite leaves the old table versions on
+        disk, so they are pruned after it; the replaced version stays, for a reader
+        that opened it.
         """
-        with self._write_lock():
-            rebuilt = self._reembedded_memories(embed)
+        with self._reembedded_memories(embed) as rebuilt:
             return self._swap_memories(rebuilt) if rebuilt is not None else 0
 
+    @contextmanager
     def _reembedded_memories(
         self, embed: Callable[[list[str]], list[Vector]]
-    ) -> tuple[list[MemoryRow], int] | None:
-        """The memories with new vectors and the table version they came from; None if none.
+    ) -> Iterator[tuple[list[MemoryRow], int] | None]:
+        """Hold the write lock, and yield the memories with new vectors and their table version.
 
-        Changes nothing on disk. Caller holds the write lock. A memory table that cannot be
-        read, or vectors of the wrong count or width, raise ``LibraryUnlockableError``.
+        Yields None when there is no memory. Changes nothing on disk. *embed* runs only
+        while the lock is free: a holder that waits for it would keep every other writer
+        and the exit of the process waiting. A text that another writer brings in that time
+        is embedded before the block runs, up to ``_REEMBED_PASSES`` calls of *embed*. After
+        the last one, a memory of a library that names the model of the rebuild keeps its
+        vector, and any other library raises ``LibraryUnlockableError``. So do a model that
+        changes, a memory table that cannot be read, and vectors of the wrong count or width.
         """
+        vectors: dict[str, Vector] = {}
+        model = self._config.embedding_model
+        for calls in range(_REEMBED_PASSES + 1):
+            with self._write_lock():
+                if self._config.embedding_model != model:
+                    raise for_client(
+                        LibraryUnlockableError(
+                            "The embedding model changed during the rebuild, so nothing was "
+                            "changed. Try again."
+                        )
+                    )
+                stored = self._stored_memories()
+                memories = stored[0] if stored is not None else []
+                missing = [m.text for m in memories if m.text not in vectors]
+                if not missing or (calls == _REEMBED_PASSES and self._names_the_setting()):
+                    self._set_vectors([m for m in memories if m.text in vectors], vectors)
+                    yield stored
+                    return
+            if calls < _REEMBED_PASSES:
+                vectors.update(zip(missing, self._embedded(embed, missing), strict=True))
+        raise for_client(
+            LibraryUnlockableError(
+                "Other programs kept adding memories during the rebuild, so nothing was "
+                "changed. Stop them, then try again."
+            )
+        )
+
+    @staticmethod
+    def _embedded(embed: Callable[[list[str]], list[Vector]], texts: list[str]) -> list[Vector]:
+        """Return one vector for each text, or raise when the count is wrong."""
+        embedded = embed(texts)
+        if len(embedded) != len(texts):
+            raise for_client(
+                LibraryUnlockableError(
+                    f"The embedder returned {len(embedded)} vectors for {len(texts)} memories"
+                )
+            )
+        return embedded
+
+    def _names_the_setting(self) -> bool:
+        """Whether there is a meta row and it names the configured model and width."""
+        return self.get_meta() is not None and self.index_mismatch() is None
+
+    def _stored_memories(self) -> tuple[list[MemoryRow], int] | None:
+        """Every memory and the version of its table; None if none. Caller holds the write lock."""
         try:
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return None
             rows = table.search().limit(None).to_list()
-            replaced_version = table.version
+            version = table.version
         except OSError as exc:
-            raise LibraryUnlockableError(f"Cannot read the memory table: {exc}") from exc
-        if not rows:
-            return None
-        memories = [MemoryRow(**r) for r in rows]
-        vectors = embed([m.text for m in memories])
+            raise for_client(
+                LibraryUnlockableError(f"Cannot read the memory table: {exc}")
+            ) from exc
+        return ([MemoryRow(**r) for r in rows], version) if rows else None
+
+    def _set_vectors(self, memories: list[MemoryRow], vectors: Mapping[str, Vector]) -> None:
+        """Give each memory the vector of its text; refuse one of another width than the setting."""
         dim = self._config.embedding_dim
-        if len(vectors) != len(memories):
-            raise LibraryUnlockableError(
-                f"The embedder returned {len(vectors)} vectors for {len(memories)} memories"
-            )
-        for memory, vector in zip(memories, vectors, strict=True):
+        for memory in memories:
+            vector = vectors[memory.text]
             if len(vector) != dim:
-                raise LibraryUnlockableError(
-                    f"The embedder returned a vector of dimension {len(vector)}, "
-                    f"but the embedding_dim setting is {dim}"
+                raise for_client(
+                    LibraryUnlockableError(
+                        f"The embedder returned a vector of dimension {len(vector)}, "
+                        f"but the embedding_dim setting is {dim}"
+                    )
                 )
             # MemoryRow serializes to JSON on write, which has no ndarray encoding.
             memory.vector = vector.tolist()
-        return memories, replaced_version
 
     def _swap_memories(self, rebuilt: tuple[list[MemoryRow], int]) -> int:
         """Replace the memory table with the re-embedded rows in one commit; return the count."""
@@ -5255,21 +5470,28 @@ class Store:
         (which deletes the data directory) clears them.
 
         With *embed*, the memories are re-embedded in the same call. The vectors
-        are computed first, so an embedder that fails changes nothing.
+        are computed first, so an embedder that fails changes nothing. The meta row
+        then names their model, so a writer with another setting is refused.
 
         The mention clear token goes next, under the write lock the swap of a wiki
         rebuild in another process also takes: the rebuild then writes nothing after
         the reset. A token that cannot be written raises ``LibraryUnlockableError``
         and nothing changes, the memories included.
         """
-        with self._write_lock():
-            reembedded = self._reembedded_memories(embed) if embed is not None else None
+        held: AbstractContextManager[tuple[list[MemoryRow], int] | None] = (
+            self._reembedded_memories(embed) if embed is not None else self._write_lock()
+        )
+        with held as reembedded:
             try:
                 self._write_wiki_mentions_cleared()
             except OSError as exc:
                 path = self._wiki_mentions_cleared_path()
-                raise LibraryUnlockableError(
-                    f"Cannot record the table reset in {path}, so nothing was dropped: {exc}"
+                raise for_client(
+                    LibraryUnlockableError(
+                        f"Cannot record the table reset in {path}, so nothing was dropped: {exc}"
+                    ),
+                    "Cannot record the table reset, so nothing was dropped. Check the server "
+                    "logs for details.",
                 ) from exc
             if reembedded is not None:
                 self._swap_memories(reembedded)
@@ -5286,4 +5508,12 @@ class Store:
             # The source rows go first: a drop that stops part way leaves no file unchanged.
             for name in sorted(dropped, key=lambda name: name != SOURCES_TABLE):
                 db.drop_table(name)
+            if reembedded is not None:
+                self._write_meta_unlocked(
+                    embedding_model=self._config.embedding_model,
+                    embedding_dim=self._config.embedding_dim,
+                )
+            made = self.get_meta()
         self._invalidate_source_cache()
+        if made is not None:
+            self._add_baseline(made, verified=True)

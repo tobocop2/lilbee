@@ -17,10 +17,13 @@ from textual.widgets import Label
 
 from lilbee.app.placement import CLEAR_INSTRUCTION
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.messages import in_app
 from lilbee.cli.tui.widgets.fleet_body import FleetBody, FleetPill
 from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
 from lilbee.core import settings
 from lilbee.core.config import cfg
+from lilbee.core.remedy import Step, engine_command, remedy
+from lilbee.providers.base import ProviderError
 from lilbee.providers.roles import WorkerRole
 from tests._async_wait import laid_out, press_widget, wait_until
 from tests._fleet_editor import editor_spec
@@ -228,7 +231,7 @@ async def test_a_role_with_no_engine_shows_its_notice(monkeypatch, size):
         await pilot.pause()
         note = app.screen.query_one("#placement-skipped", Static)
         assert note.display is True
-        assert str(note.render()) == f"chat: {notice}"
+        assert str(note.render()) == f"chat: {in_app(notice)}"
 
 
 @pytest.mark.asyncio
@@ -923,7 +926,7 @@ async def test_a_fallback_drawer_names_the_reason_and_where_each_pinned_role_run
         await pilot.pause()
         line = app.screen.query_one("#placement-skipped", Static)
         assert line.display
-        assert str(line.render()).split("\n") == [reason, dropped, CLEAR_INSTRUCTION]
+        assert str(line.render()).split("\n") == [reason, dropped, in_app(CLEAR_INSTRUCTION)]
 
 
 @pytest.mark.asyncio
@@ -2029,7 +2032,7 @@ async def test_a_refused_spec_shows_the_service_reason_and_not_the_ignored_text(
         await pilot.pause()
         line = body.query_one("#placement-skipped", Static)
         assert line.display
-        assert str(line.render()) == f"{_LOST_CARD}\n{CLEAR_INSTRUCTION}"
+        assert str(line.render()) == f"{_LOST_CARD}\n{in_app(CLEAR_INSTRUCTION)}"
     assert not [note for note in notes if "being ignored" in note]
 
 
@@ -2429,7 +2432,7 @@ async def test_a_refused_spec_offers_the_clear_hint_only_when_it_is_saved(monkey
     async with app.run_test(size=(140, 44)) as pilot:
         skipped = app.screen.query_one("#placement-skipped", Static)
         assert await wait_until(pilot, lambda: PREVIEW_PLACES_NO_ROLE in str(skipped.render()))
-        assert (CLEAR_INSTRUCTION in str(skipped.render())) is (not previewed)
+        assert (in_app(CLEAR_INSTRUCTION) in str(skipped.render())) is (not previewed)
 
 
 def _cpu_host_view(engine: str, runs_on: str):  # type: ignore[no-untyped-def]
@@ -3215,3 +3218,56 @@ async def test_a_saved_count_stays_off_the_planner_when_cpu_is_turned_off(monkey
         assert [severity for _, severity in _notices(app)] == ["error"]
 
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_fleet_names_a_skipped_role_and_a_dead_probe_in_app_words(monkeypatch):
+    from dataclasses import replace
+
+    from textual.widgets import Static
+
+    from lilbee.app.placement import SkippedNoEngine
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+    from lilbee.providers.fleet.engines.base import EngineName
+    from lilbee.providers.roles import EngineBackend
+
+    view = replace(
+        _make_view(),
+        gpus=(),
+        engine_backend=EngineBackend.UNKNOWN,
+        unanswered_engine=EngineName.LLAMA,
+        skipped_no_engine=(
+            SkippedNoEngine(WorkerRole.CHAT, "m", "Run " + engine_command("install tei") + "."),
+        ),
+    )
+    monkeypatch.setattr(fbm, "get_placement", lambda: view)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        skipped = str(app.screen.query_one("#placement-skipped", Static).render())
+        backend = str(app.screen.query_one("#placement-backend", Static).render())
+        assert "Run /engine install tei." in skipped
+        assert "Run /engine list." in backend
+        assert "lilbee engine" not in skipped + backend
+
+
+@pytest.mark.asyncio
+async def test_a_failed_placement_read_shows_the_words_of_the_app(monkeypatch):
+    from lilbee.cli.tui.widgets import fleet_body as fbm
+
+    def _fail():
+        raise ProviderError("Run " + remedy(Step.REBUILD, "lilbee rebuild") + ".")
+
+    monkeypatch.setattr(fbm, "get_placement", _fail)
+
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        shown = str(app.screen.query_one(GpuFleetPanel).render())
+        assert "Run /rebuild." in shown
+        assert "lilbee rebuild" not in shown

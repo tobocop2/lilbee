@@ -24,6 +24,7 @@ from litestar.routes import HTTPRoute
 from litestar.testing import TestClient
 
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.config.model import _TAKES_DEFAULT_WHEN_REFUSED, _refusals
@@ -412,8 +413,10 @@ class TestAskRoute:
     def test_context_window_exceeded_returns_400(self, mock_ask, client):
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        mock_ask.side_effect = ProviderError(
-            "Prompt of 9000 tokens exceeds...", kind=ProviderErrorKind.CONTEXT_OVERFLOW
+        mock_ask.side_effect = for_client(
+            ProviderError(
+                "Prompt of 9000 tokens exceeds...", kind=ProviderErrorKind.CONTEXT_OVERFLOW
+            )
         )
         resp = client.post("/api/ask", json={"question": "q"})
         assert resp.status_code == 400
@@ -515,8 +518,10 @@ class TestChatRoute:
         """A CONTEXT_OVERFLOW ``ProviderError`` from the dispatch becomes a 400."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        mock_chat.side_effect = ProviderError(
-            "Prompt of 9000 tokens exceeds...", kind=ProviderErrorKind.CONTEXT_OVERFLOW
+        mock_chat.side_effect = for_client(
+            ProviderError(
+                "Prompt of 9000 tokens exceeds...", kind=ProviderErrorKind.CONTEXT_OVERFLOW
+            )
         )
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 400
@@ -525,7 +530,7 @@ class TestChatRoute:
     @mock.patch("lilbee.server.handlers.chat", new_callable=AsyncMock)
     def test_value_error_becomes_validation_exception(self, mock_chat, client):
         """Plain ValueError surfaces as a 400 / ValidationException, mirroring /api/ask."""
-        mock_chat.side_effect = ValueError("question must not be empty")
+        mock_chat.side_effect = for_client(ValueError("question must not be empty"))
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 400
         assert "empty" in resp.text
@@ -536,7 +541,8 @@ class TestChatRoute:
         mock_chat.side_effect = RuntimeError("downstream broke")
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 503
-        assert "downstream broke" in resp.text
+        assert UNEXPECTED_FAILURE_MESSAGE in resp.text
+        assert "downstream broke" not in resp.text
 
     @mock.patch("lilbee.server.handlers.chat", new_callable=AsyncMock)
     def test_engine_that_cannot_start_returns_503_with_the_reason(self, mock_chat, client):
@@ -560,8 +566,8 @@ class TestChatRoute:
         would tell the user to reconnect instead of fixing the backend API key."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        mock_chat.side_effect = ProviderError(
-            "gemini/m rejected your API key.", kind=ProviderErrorKind.AUTH
+        mock_chat.side_effect = for_client(
+            ProviderError("gemini/m rejected your API key.", kind=ProviderErrorKind.AUTH)
         )
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 503
@@ -573,8 +579,10 @@ class TestChatRoute:
         the shipped /api client reads 429 as its own stream-in-flight limit."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        mock_chat.side_effect = ProviderError(
-            "gemini/m is rate-limited or out of quota.", kind=ProviderErrorKind.RATE_LIMIT
+        mock_chat.side_effect = for_client(
+            ProviderError(
+                "gemini/m is rate-limited or out of quota.", kind=ProviderErrorKind.RATE_LIMIT
+            )
         )
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 503
@@ -609,7 +617,7 @@ class TestStreamErrorEvents:
     @mock.patch("lilbee.server.handlers.chat_stream")
     def test_chat_stream_failure_yields_sse_error(self, mock_stream, client):
         mock_stream.return_value = mock_failing_gen(
-            exc=ValueError("Embedding dimension mismatch: expected 768, got 384")
+            exc=for_client(ValueError("Embedding dimension mismatch: expected 768, got 384"))
         )
         resp = client.post("/api/chat/stream", json={"question": "hi", "history": []})
         assert resp.status_code == 200
@@ -624,7 +632,8 @@ class TestStreamErrorEvents:
         resp = client.post("/api/chat/stream", json={"question": "hi", "history": []})
         assert b"event: token" in resp.content
         assert b"event: error" in resp.content
-        assert b"worker died" in resp.content
+        assert UNEXPECTED_FAILURE_MESSAGE.encode() in resp.content
+        assert b"worker died" not in resp.content
 
     @mock.patch("lilbee.server.handlers.ask_stream")
     def test_ask_stream_failure_yields_sse_error(self, mock_stream, client):
@@ -632,7 +641,8 @@ class TestStreamErrorEvents:
         resp = client.post("/api/ask/stream", json={"question": "hi"})
         assert resp.status_code == 200
         assert b"event: error" in resp.content
-        assert b"boom" in resp.content
+        assert UNEXPECTED_FAILURE_MESSAGE.encode() in resp.content
+        assert b"boom" not in resp.content
 
     @mock.patch("lilbee.server.handlers.chat_stream")
     def test_lock_released_after_stream_failure(self, mock_stream, client):
@@ -649,7 +659,9 @@ class TestChatRouteErrorMapping:
 
     @mock.patch("lilbee.server.handlers.chat", new_callable=AsyncMock)
     def test_value_error_maps_to_400(self, mock_chat, client):
-        mock_chat.side_effect = ValueError("Embedding dimension mismatch: expected 768, got 384")
+        mock_chat.side_effect = for_client(
+            ValueError("Embedding dimension mismatch: expected 768, got 384")
+        )
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 400
         assert "Embedding dimension mismatch" in resp.json()["detail"]
@@ -659,7 +671,7 @@ class TestChatRouteErrorMapping:
         mock_chat.side_effect = RuntimeError("worker died")
         resp = client.post("/api/chat", json={"question": "q", "history": []})
         assert resp.status_code == 503
-        assert "worker died" in resp.json()["detail"]
+        assert resp.json()["detail"] == UNEXPECTED_FAILURE_MESSAGE
 
 
 class TestStreamSingleFlightGate:
@@ -1118,7 +1130,7 @@ class TestModelsSetChatRoute:
     @mock.patch(
         "lilbee.server.handlers.set_chat_model",
         new_callable=AsyncMock,
-        side_effect=ValueError("Model 'bogus:latest' is not available."),
+        side_effect=for_client(ValueError("Model 'bogus:latest' is not available.")),
     )
     def test_returns_422_for_unavailable_model(self, mock_set, client):
         resp = client.put("/api/models/chat", json={"model": "bogus"})
@@ -1130,7 +1142,7 @@ class TestSetEmbeddingModelRoute:
     @mock.patch(
         "lilbee.server.handlers.set_embedding_model",
         new_callable=AsyncMock,
-        side_effect=ValueError("Model 'bogus:latest' is not available."),
+        side_effect=for_client(ValueError("Model 'bogus:latest' is not available.")),
     )
     def test_returns_422_for_unavailable_embedding(self, mock_set, client):
         resp = client.put("/api/models/embedding", json={"model": "bogus"})
@@ -1793,7 +1805,7 @@ class TestConfigUpdateRoute:
         assert resp.status_code == 503
         detail = resp.json()["detail"]
         assert "config.toml" in detail
-        assert "The process cannot access the file" in detail
+        assert "Permission denied" in detail
 
     def test_a_config_toml_held_open_rolls_back_and_answers_503(self, client, monkeypatch):
         """The rename fails, cfg rolls back, and the route answers 503 with the cause."""
@@ -1824,7 +1836,7 @@ class TestConfigUpdateRoute:
 
         assert resp.status_code == 503
         detail = resp.json()["detail"]
-        assert detail == f"{path} is read-only; make it writable and try again."
+        assert detail == "config.toml is read-only; make it writable and try again."
         assert detail.count("config.toml") == 1
         assert settings.load(isolated_env) == {"top_k": 7}
 
@@ -2004,15 +2016,31 @@ class TestDocumentsRemoveRoute:
     def test_a_library_that_cannot_lock_files_is_a_conflict(self, client):
         from lilbee.runtime.lock import LockingUnsupportedError
 
-        refused = "/data is on a filesystem that does not support file locking."
+        refused = "The library is on a filesystem that does not support file locking."
         with mock.patch(
             "lilbee.app.ingest.remove_documents_durably",
-            side_effect=LockingUnsupportedError(refused),
+            side_effect=for_client(
+                LockingUnsupportedError("The disk of /data has no locks."), refused
+            ),
         ):
             resp = client.post("/api/documents/remove", json={"names": ["a.md"]})
 
         assert resp.status_code == 409
         assert resp.json()["detail"] == refused
+
+    def test_a_refusal_without_a_client_text_does_not_show_its_own(self, client, caplog):
+        from lilbee.runtime.lock import LibraryUnlockableError
+
+        with mock.patch(
+            "lilbee.app.ingest.remove_documents_durably",
+            side_effect=LibraryUnlockableError("Cannot read /data/lancedb/a.lance"),
+        ):
+            resp = client.post("/api/documents/remove", json={"names": ["a.md"]})
+
+        assert resp.status_code == 409
+        assert "/data" not in resp.text
+        assert resp.json()["detail"] == UNEXPECTED_FAILURE_MESSAGE
+        assert "/data/lancedb/a.lance" in caplog.text
 
 
 INLINE_SSE_ROUTES = {("post", "/v1/chat/completions"), ("post", "/v1/messages")}
@@ -2737,7 +2765,7 @@ class TestSetupCrawlerRoutes:
         from lilbee.crawler import CrawlerBrowserError
 
         async def _fake_bootstrap(on_progress=None):
-            raise CrawlerBrowserError("network unreachable")
+            raise for_client(CrawlerBrowserError("network unreachable"))
 
         with mock.patch("lilbee.server.routes.setup.bootstrap_chromium", new=_fake_bootstrap):
             resp = client.post("/setup/crawler")

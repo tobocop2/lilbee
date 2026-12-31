@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, TypeVar, cast
 
 from lilbee.catalog.header_probe import GGUF_ARCH_KEY, GGUF_MAGIC
+from lilbee.core.client_text import for_client
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.providers.base import ProviderError
@@ -693,10 +694,14 @@ def find_mmproj_for_model(model_path: Path) -> Path:
     if found is not None:
         return found
 
-    raise ProviderError(
-        f"No mmproj (CLIP projection) file found for vision model {model_path.name}. "
-        f"Download the mmproj file to {model_path.parent} or re-download the vision "
-        "model through the catalog to get both files.",
+    raise for_client(
+        ProviderError(
+            f"No mmproj (CLIP projection) file found for vision model {model_path.name}. "
+            f"Download the mmproj file to {model_path.parent} or re-download the vision "
+            "model through the catalog to get both files.",
+        ),
+        f"No mmproj (CLIP projection) file found for vision model {model_path.name}. Download the "
+        "mmproj file next to the model, or pull the model again.",
     )
 
 

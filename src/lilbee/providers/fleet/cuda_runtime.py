@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lilbee.core.client_text import for_client
 from lilbee.providers import model_cache
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.engine_diagnostics import (
@@ -160,15 +161,19 @@ def assert_cuda_devices_usable(binary: Path, devices: list[FleetDevice], probe_o
     if not model_cache.has_nvidia_gpu():
         return
     diagnostic = device_probe_diagnostic(probe_output)
-    raise ProviderError(
-        "The engine links the CUDA runtime and this computer has an NVIDIA GPU, but it "
-        "enumerated no CUDA-capable device, so GPU work would silently fall back to CPU.\n"
-        f"The engine reported: {diagnostic}\n"
-        "Likely causes: MIG is enabled on the card, whose parent device answers as an "
-        "NVIDIA GPU while CUDA enumerates only its instances (list them with "
-        "'nvidia-smi -L' and name one in CUDA_VISIBLE_DEVICES by its MIG- UUID); the "
-        "installed CUDA runtime is newer than the GPU driver supports (check the driver's "
-        "CUDA version with 'nvidia-smi' and match the nvidia-cuda-runtime / nvidia-cublas / "
-        "nvidia-cuda-nvrtc wheels to the engine's CUDA build, or update the driver); a "
-        "restrictive CUDA_VISIBLE_DEVICES; or the runtime libraries missing from the path."
+    raise for_client(
+        ProviderError(
+            "The engine links the CUDA runtime and this computer has an NVIDIA GPU, but it "
+            "enumerated no CUDA-capable device, so GPU work would silently fall back to CPU.\n"
+            f"The engine reported: {diagnostic}\n"
+            "Likely causes: MIG is enabled on the card, whose parent device answers as an "
+            "NVIDIA GPU while CUDA enumerates only its instances (list them with "
+            "'nvidia-smi -L' and name one in CUDA_VISIBLE_DEVICES by its MIG- UUID); the "
+            "installed CUDA runtime is newer than the GPU driver supports (check the driver's "
+            "CUDA version with 'nvidia-smi' and match the nvidia-cuda-runtime / nvidia-cublas / "
+            "nvidia-cuda-nvrtc wheels to the engine's CUDA build, or update the driver); a "
+            "restrictive CUDA_VISIBLE_DEVICES; or the runtime libraries missing from the path."
+        ),
+        "The engine found no GPU that it can use, so it did not start. Check the server logs for "
+        "details.",
     )

@@ -85,7 +85,7 @@ def _remove_glob(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], MagicMock]
         "lilbee.cli.commands.ingest_sync.expand_remove_targets", lambda names, known: documents
     )
     removal = MagicMock()
-    monkeypatch.setattr("lilbee.cli.commands.ingest_sync._remove_or_exit", removal)
+    monkeypatch.setattr("lilbee.cli.commands.ingest_sync.remove_documents_durably", removal)
     return ["remove", "docs"], removal
 
 

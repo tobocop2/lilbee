@@ -16,10 +16,19 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
+from lilbee.core.client_text import (
+    UNEXPECTED_FAILURE_MESSAGE,
+    TwoSided,
+    for_client,
+    full_text,
+    joined,
+    split_text,
+)
 from lilbee.core.config import Config
 from lilbee.core.config.enums import ChatMode
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.llm_json import json_reply_format
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.structural import is_structural_chunk
 from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN, PROSE_CHARS_PER_TOKEN, estimate_tokens
 from lilbee.core.vectors import Vector
@@ -37,6 +46,7 @@ from lilbee.data.store import (
 )
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.data.store.types import SourceRecord
+from lilbee.data.types import held_reason
 from lilbee.providers.base import (
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     LLMProvider,
@@ -189,14 +199,23 @@ def _bm25_confidence(score: float | None) -> float:
 # off-corpus answers can switch to chat mode.
 GROUNDED_REFUSAL = "I couldn't find anything in the indexed documents that answers that."
 
+# The step at the end of a cause; the answer names its own next step.
+_LOG_STEP = re.compile(r" Check the server logs( for details)?\.?$")
+
 # Ask/search answer when the library holds nothing yet. Distinct from the
 # grounded refusal, which implies a search ran and came up empty: here there is
 # nothing to search, so point the user at adding content. Shared across TUI,
 # CLI, HTTP, and MCP, so the phrasing stays surface-neutral (no slash commands).
-EMPTY_LIBRARY = (
-    "Your library is empty, so there's nothing to search yet. "
-    "Add documents to your library first, then ask again."
+EMPTY_LIBRARY = "Your library is empty, so there's nothing to search yet. " + remedy(
+    Step.ADD_DOCUMENTS, "Add documents to your library first, then ask again."
 )
+
+
+def _cause_for_client(cause: str) -> str:
+    """The sentence for *cause* without a next step of its own; empty when it names no cause."""
+    said = _LOG_STEP.sub("", str(cause)).rstrip(".")
+    nothing = _LOG_STEP.sub("", UNEXPECTED_FAILURE_MESSAGE).rstrip(".")
+    return "" if said == nothing else f" The error was: {said}."
 
 
 def ingest_failed_message(held: int, cause: str | None = None, retried: int = 0) -> str:
@@ -204,10 +223,14 @@ def ingest_failed_message(held: int, cause: str | None = None, retried: int = 0)
     count = held + retried
     noun = "document" if count == 1 else "documents"
     head = f"Nothing is indexed: {count} {noun} failed to ingest."
+    status = remedy(Step.STATUS, "`lilbee status`")
     if cause is None:
-        return f"{head} Run `lilbee status` to see why, then ask again."
-    retry = f"{head} The error was: {cause}. Run `lilbee sync` to try again."
-    return f"{retry} Run `lilbee status` to see why the others failed." if held else retry
+        return f"{head} Run " + status + " to see why, then ask again."
+    full = joined(" The error was: ", full_text(cause).rstrip("."), ".")
+    said = split_text(full, _cause_for_client(cause))
+    sync = remedy(Step.SYNC, "`lilbee sync`")
+    retry = joined(head, said, " Run ", sync, " to try again.")
+    return joined(retry, " Run ", status, " to see why the others failed.") if held else retry
 
 
 # Ask/search needs an embedder to ground an answer. When none is loaded, refuse
@@ -236,18 +259,22 @@ _CONTEXT_TEMPLATE_TOKENS = 16
 # (source path plus page/line span), and the blank-line separator.
 _PER_SOURCE_TOKENS = 24
 
+_STATUS_COMMAND = remedy(Step.STATUS, "lilbee status")
 _HYDE_REMEDY = (
-    "Search again, or turn off the hyde setting. Check the chat model with lilbee status."
+    "Search again, or turn off the hyde setting. Check the chat model with " + _STATUS_COMMAND + "."
 )
 _EXPANSION_REMEDY = (
-    "Search again, or set query_expansion_count to 0. Check the chat model with lilbee status."
+    "Search again, or set query_expansion_count to 0. Check the chat model with "
+    + _STATUS_COMMAND
+    + "."
 )
 _BOOST_REMEDY = (
-    "Search again, or turn off the concept_graph setting. Run lilbee status to check it."
+    "Search again, or turn off the concept_graph setting. Run " + _STATUS_COMMAND + " to check it."
 )
 _CONCEPT_EXPANSION_REMEDY = (
     "Search again, or turn off the concept_graph setting. Check the embedding model with "
-    "lilbee status."
+    + _STATUS_COMMAND
+    + "."
 )
 
 
@@ -313,9 +340,10 @@ class AskResult(BaseModel):
     what went in and what was trimmed.
     ``degraded`` names the search steps that failed (a widening step or the
     rerank), so a caller can say the search ran without them.
+
     """
 
-    answer: str
+    answer: TwoSided
     sources: list[SearchChunk]
     cited_sources: list[SearchChunk] = Field(default_factory=list)
     retrieval_query: str | None = None
@@ -672,9 +700,11 @@ class Searcher:
         # of the passage would search for the model's thought process.
         text = response.text.strip()
         if not text:
-            raise ProviderError(
-                f"The chat model {self._config.chat_model} returned no passage for the "
-                "hyde search. Pick another chat model or search without 'hyde:'."
+            raise for_client(
+                ProviderError(
+                    f"The chat model {self._config.chat_model} returned no passage for the "
+                    "hyde search. Pick another chat model or search without 'hyde:'."
+                )
             )
         hyde_vec = self._embed_text(text, cancel)
         return self._store.search(hyde_vec, top_k=top_k, query_text=None, chunk_type=chunk_type)
@@ -1967,7 +1997,7 @@ class Searcher:
         failed = sorted(name for name, record in held.items() if record.kind in INGEST_FAILURES)
         if not failed:
             return EMPTY_LIBRARY
-        causes = [held[name].reason for name in failed if held[name].kind is HeldOut.RETRY]
+        causes = [held_reason(held[name]) for name in failed if held[name].kind is HeldOut.RETRY]
         first_cause = next(iter(causes), None)
         return ingest_failed_message(len(failed) - len(causes), first_cause, len(causes))
 

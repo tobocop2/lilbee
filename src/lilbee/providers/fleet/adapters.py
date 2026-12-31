@@ -17,6 +17,7 @@ from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import RerankerType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.binary import engine_help, help_lists_option, help_lists_value
@@ -460,11 +461,15 @@ def _require_rank_pooling(binary: Path, spec: RoleServerSpec) -> None:
         return
     help_text = engine_help(binary)
     if help_text.strip() and not help_lists_option(help_text, _FLAG_POOLING):
-        raise RankPoolingMissingError(
-            f"The engine build {binary} does not list {_FLAG_POOLING}, so it cannot score "
-            f"rerank results. Install an engine build that lists {_FLAG_POOLING}, "
-            "or use the LLM reranker type.",
-            kind=ProviderErrorKind.BAD_REQUEST,
+        raise for_client(
+            RankPoolingMissingError(
+                f"The engine build {binary} does not list {_FLAG_POOLING}, so it cannot score "
+                f"rerank results. Install an engine build that lists {_FLAG_POOLING}, "
+                "or use the LLM reranker type.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            ),
+            "This engine build cannot score rerank results. Install an engine build that lists "
+            "--pooling, or use the LLM reranker type.",
         )
 
 

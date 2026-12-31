@@ -30,7 +30,9 @@ from lilbee.catalog.download import (
     pack_shortfall,
 )
 from lilbee.catalog.download_progress import ProgressCallback
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.file_replace import replace_past_sharing_refusal
+from lilbee.core.remedy import Step, engine_command, remedy
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet import engine_archive
 from lilbee.providers.fleet.build_use import (
@@ -244,20 +246,26 @@ class UnsafeArchiveError(Exception):
     """The pack breaks a member rule, or has no usable server."""
 
 
-class EngineConflictError(Exception):
+class EngineConflictError(ClientFacing, Exception):
     """A build of the same engine, version and backend exists with a different pack."""
+
+
+PACK_FOLDER_NAME = "the pack folder of the engines folder on the server"
 
 
 class MissingPackError(Exception):
     """The build is not installed, has no pack on disk, and cannot be downloaded."""
 
 
-def missing_pack_text(subject: str, pack: Path, cause: BaseException) -> str:
+def missing_pack_text(
+    subject: str, pack: Path, cause: BaseException, into: str | None = None
+) -> str:
     """The refusal text for *subject* whose download failed with *cause*; *pack* is the hand copy.
 
     When offline mode caused the failure, the text names it and the switch that ends it.
+    *into* names the folder of the hand copy in place of its path.
     """
-    copy = f"{pack.name} into {pack.parent} and run the install again."
+    copy = f"{pack.name} into {into or pack.parent} and run the install again."
     if isinstance(cause, OfflineDownloadError):
         switches = offline_switches_set()
         names = " and ".join(switches)
@@ -270,11 +278,11 @@ def missing_pack_text(subject: str, pack: Path, cause: BaseException) -> str:
     return f"{subject} is not installed and cannot be downloaded. Copy {copy}"
 
 
-class PackUrlError(Exception):
+class PackUrlError(ClientFacing, Exception):
     """The pin names a download url outside the pack release address."""
 
 
-class UnsupportedPlatformError(Exception):
+class UnsupportedPlatformError(ClientFacing, Exception):
     """The pin lists no pack for this platform."""
 
 
@@ -282,19 +290,19 @@ class EngineDiskError(Exception):
     """The volume of the engines root has too little free space for the pack."""
 
 
-class EngineInUseError(Exception):
+class EngineInUseError(ClientFacing, Exception):
     """A running launch uses the build, so removing it would pull files from under it."""
 
 
-class BundledEngineError(Exception):
+class BundledEngineError(ClientFacing, Exception):
     """The engine inside the executable has no store entry and cannot be removed."""
 
 
-class EngineNotInstalledError(Exception):
+class EngineNotInstalledError(ClientFacing, Exception):
     """The store holds no build with this engine, version and backend."""
 
 
-class EngineFolderError(OSError):
+class EngineFolderError(ClientFacing, OSError):
     """A folder of one engine in the store holds no build that lilbee can read."""
 
     def __init__(self, folder: Path, engine: str, fault: OSError | None = None) -> None:
@@ -304,6 +312,18 @@ class EngineFolderError(OSError):
         self.fault = fault
 
     def __str__(self) -> str:
+        return self._text(str(self.folder))
+
+    @property
+    def public_message(self) -> str:
+        """The text with the folder named inside the engines folder, without its path."""
+        if not self.engine:
+            return self._text("on the server")
+        own = self.folder.name == self.engine
+        return self._text(self.engine if own else f"{self.engine}/{self.folder.name}")
+
+    def _text(self, where: str) -> str:
+        """The refusal, naming the folder *where*."""
         # circular: choice imports engine_store
         from lilbee.catalog.runnable import session_host
         from lilbee.providers.fleet.engines.choice import install_acts
@@ -312,29 +332,31 @@ class EngineFolderError(OSError):
         usual = (PermissionError, NotADirectoryError)
         if self.fault is not None and not isinstance(self.fault, usual):
             return (
-                f"A read of the engine folder {self.folder} failed: {self.fault.strerror}. "
+                f"A read of the engine folder {where} failed: {self.fault.strerror}. "
                 f"lilbee leaves the folder as it is. Run the command again."
             )
         if not self.engine:
             return (
-                f"lilbee cannot read the engines folder {self.folder}. Correct its "
+                f"lilbee cannot read the engines folder {where}. Correct its "
                 f"permissions and run the command again."
             )
         offered = install_acts(self.engine, session_host())
-        install = f" and run 'lilbee engine install {self.engine}'" if offered else ""
+        install = (
+            " and run " + engine_command(f"install {self.engine}", quote="'") if offered else ""
+        )
         return (
-            f"The engine folder {self.folder} holds no build that lilbee can read. If its "
+            f"The engine folder {where} holds no build that lilbee can read. If its "
             f"permissions deny a read, correct them. lilbee cannot remove it until then. "
-            f"If they do not, remove it{install}."
+            f"If they do not, remove it" + install + "."
         )
 
 
 class ReadOnlyFolderError(EngineFolderError):
     """An engine folder refuses the rename or the delete of one of its entries."""
 
-    def __str__(self) -> str:
+    def _text(self, where: str) -> str:
         return (
-            f"lilbee cannot change the engine folder {self.folder}. "
+            f"lilbee cannot change the engine folder {where}. "
             f"Make it writable and run the command again."
         )
 
@@ -371,7 +393,7 @@ class PinLock:
     def __post_init__(self) -> None:
         for part in (self.engine, self.version, self.backend):
             if not _NAME_PATTERN.fullmatch(part):
-                raise ValueError(f"{part!r} cannot name an engine directory")
+                raise for_client(ValueError(f"{part!r} cannot name an engine directory"))
 
     def for_cell(self, cell: str) -> PinLock:
         """This pin with the digest of the cell *cell*; a pin with no cell is unchanged."""
@@ -421,13 +443,17 @@ def _verified_notices(found: Iterable[tuple[str, str]]) -> frozenset[str]:
 
 def _check_licences(lock: PinLock) -> None:
     if not lock.licences:
-        raise LicenceRefusedError(f"Engine {lock.engine} {lock.version} lists no licence.")
+        raise for_client(
+            LicenceRefusedError(f"Engine {lock.engine} {lock.version} lists no licence.")
+        )
     for expression in lock.licences:
         # A pin has no archive, so it cannot hold the notice; the archive check requires it.
         if not licence_permitted(expression, frozenset(r.file for r in NOTICE_RULES.values())):
-            raise LicenceRefusedError(
-                f"Engine {lock.engine} {lock.version} uses the licence {expression!r}, "
-                f"which is not on the permissive list."
+            raise for_client(
+                LicenceRefusedError(
+                    f"Engine {lock.engine} {lock.version} uses the licence {expression!r}, "
+                    f"which is not on the permissive list."
+                )
             )
 
 
@@ -460,14 +486,20 @@ def require_pinned_digest(
     if digest == pinned.lower():
         return
     if source is None:
-        raise ChecksumError(
-            f"The file for {subject} does not match its pin, so lilbee did not install it. "
-            "Run the install again. If this happens again, report it."
+        raise for_client(
+            ChecksumError(
+                f"The file for {subject} does not match its pin, so lilbee did not install it. "
+                "Run the install again. If this happens again, report it."
+            )
         )
-    raise ChecksumError(
-        f"The file {source} for {subject} does not match its pin, so lilbee did not install "
-        f"it. Copy {source.name} again from {releases} and run the install again."
-        f"{_remove_step(source)}"
+    raise for_client(
+        ChecksumError(
+            f"The file {source} for {subject} does not match its pin, so lilbee did not install "
+            f"it. Copy {source.name} again from {releases} and run the install again."
+            f"{_remove_step(source)}"
+        ),
+        f"The file for {subject} does not match its pin, so lilbee did not install it. Run the "
+        "install again. Check the server logs for details.",
     )
 
 
@@ -486,11 +518,15 @@ def _require_pack_of_this_build(lock: PinLock, digest: str, source: Path) -> Non
     cell = next(iter(lock.platforms), None)
     if other is None or cell is None:
         return
-    raise ChecksumError(
-        f"The file {source} is the {other.engine} {other.version} pack for {other.key}. "
-        f"This computer takes the {lock.engine} pack for {cell}: download "
-        f"{_release_name(lock)} from {PACKS_RELEASES_URL} and run the install again."
-        f"{_remove_step(source)}"
+    raise for_client(
+        ChecksumError(
+            f"The file {source} is the {other.engine} {other.version} pack for {other.key}. "
+            f"This computer takes the {lock.engine} pack for {cell}: download "
+            f"{_release_name(lock)} from {PACKS_RELEASES_URL} and run the install again."
+            f"{_remove_step(source)}"
+        ),
+        "The pack file is for another computer, so lilbee did not install it. Check the "
+        "server logs for details.",
     )
 
 
@@ -526,13 +562,17 @@ def _refuse_member(lock: PinLock, member: engine_archive.ArchiveMember) -> None:
         fault = f"holds {name!r} with the mode {member.mode:o}, which is not 755 or 644"
     else:
         return
-    raise UnsafeArchiveError(f"The pack for engine {lock.engine} {lock.version} {fault}.")
+    raise for_client(
+        UnsafeArchiveError(f"The pack for engine {lock.engine} {lock.version} {fault}."),
+        f"The pack for engine {lock.engine} {lock.version} is not safe, so lilbee did not install "
+        "it. Check the server logs for details.",
+    )
 
 
 def require_unpack_space(dest: Path, subject: str, size: int) -> None:
     """Raise ``EngineDiskError`` when the disk of *dest* cannot take *size* unpacked bytes."""
     if shortfall := disk_shortfall(dest, subject, size):
-        raise EngineDiskError(shortfall)
+        raise for_client(EngineDiskError(shortfall))
 
 
 def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | None) -> str:
@@ -548,9 +588,10 @@ def unpack_pack(lock: PinLock, archive: Path, dest: Path, release_name: str | No
         require_unpack_space(dest, subject, unpacked)
         engine_archive.unpack(archive, dest)
     except engine_archive.DAMAGED_ARCHIVE as exc:
-        raise UnsafeArchiveError(
-            f"The pack for engine {lock.engine} {lock.version} is damaged and cannot be "
-            f"unpacked ({exc}). Download it again. If this happens again, report it."
+        damaged = f"The pack for engine {lock.engine} {lock.version} is damaged and cannot be "
+        again = "Download it again. If this happens again, report it."
+        raise for_client(
+            UnsafeArchiveError(f"{damaged}unpacked ({exc}). {again}"), f"{damaged}unpacked. {again}"
         ) from exc
     return server
 
@@ -594,9 +635,11 @@ def _pack_statement(lock: PinLock, document: bytes) -> Mapping[str, object]:
     try:
         stated = json.loads(document)
     except (ValueError, RecursionError) as exc:
-        raise LicenceRefusedError(
-            f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that is "
-            "not JSON, so lilbee cannot tell its licence."
+        raise for_client(
+            LicenceRefusedError(
+                f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that is "
+                "not JSON, so lilbee cannot tell its licence."
+            )
         ) from exc
     # pack.json is untrusted JSON: any shape parses.
     return stated if isinstance(stated, dict) else {}
@@ -606,10 +649,12 @@ def _refuse_unlisted_licence(lock: PinLock, expression: str) -> None:
     """Refuse a pack whose licence differs from the licence that the pin lists."""
     if lock.licences and expression not in lock.licences:
         listed = " or ".join(repr(licence) for licence in lock.licences)
-        raise LicenceRefusedError(
-            f"The pack for engine {lock.engine} {lock.version} declares the licence "
-            f"{expression!r}, but lilbee lists {listed} for it. Download the pack again. "
-            "If this happens again, report it."
+        raise for_client(
+            LicenceRefusedError(
+                f"The pack for engine {lock.engine} {lock.version} declares the licence "
+                f"{expression!r}, but lilbee lists {listed} for it. Download the pack again. "
+                "If this happens again, report it."
+            )
         )
 
 
@@ -618,10 +663,12 @@ def _refuse_other_pack(lock: PinLock, stated: Mapping[str, object], release_name
     fields = ("engine", "version", "build", "platform", "backend")
     suffix = "zip" if str(stated.get("platform")).startswith("windows-") else "tar.gz"
     if f"{'-'.join(str(stated.get(f)) for f in fields)}.{suffix}" != release_name:
-        raise UnsafeArchiveError(
-            f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that does "
-            f"not describe {release_name}. Download the pack again. If this happens again, "
-            "report it."
+        raise for_client(
+            UnsafeArchiveError(
+                f"The pack for engine {lock.engine} {lock.version} holds a {PACK_FILE} that does "
+                f"not describe {release_name}. Download the pack again. If this happens again, "
+                "report it."
+            )
         )
 
 
@@ -659,9 +706,13 @@ def _refuse_unusable_names(lock: PinLock, names: list[str]) -> None:
                 folders.update(dict.fromkeys(parents, name))
                 continue
             fault = f"holds {other!r} and {name!r}, which cannot both exist on macOS or Windows"
-        raise UnsafeArchiveError(
-            f"The pack for engine {lock.engine} {lock.version} {fault}. Use a pack from "
-            f"{PACKS_RELEASES_URL}, or report this one."
+        raise for_client(
+            UnsafeArchiveError(
+                f"The pack for engine {lock.engine} {lock.version} {fault}. Use a pack from "
+                f"{PACKS_RELEASES_URL}, or report this one."
+            ),
+            f"The pack for engine {lock.engine} {lock.version} is not safe, so lilbee did not "
+            "install it. Check the server logs for details.",
         )
 
 
@@ -731,9 +782,13 @@ def _refuse_copyleft_files(lock: PinLock, found: list[str], declared: frozenset[
     """
     for name in found:
         if not _is_accepted_copyleft_notice(name, declared):
-            raise LicenceRefusedError(
-                f"The build of engine {lock.engine} {lock.version} carries a GPL, AGPL or "
-                f"LGPL file: {name!r}. That licence is not on the permissive list."
+            raise for_client(
+                LicenceRefusedError(
+                    f"The build of engine {lock.engine} {lock.version} carries a GPL, AGPL or "
+                    f"LGPL file: {name!r}. That licence is not on the permissive list."
+                ),
+                f"The pack for engine {lock.engine} {lock.version} is not safe, so lilbee did not "
+                "install it. Check the server logs for details.",
             )
 
 
@@ -756,9 +811,11 @@ def _check_declared_licence(
 ) -> None:
     """Refuse unless the pack declares a permitted licence expression."""
     if not licence_permitted(expression, notices):
-        raise LicenceRefusedError(
-            f"The pack for engine {lock.engine} {lock.version} declares the licence "
-            f"{expression!r}, which is not on the permissive list."
+        raise for_client(
+            LicenceRefusedError(
+                f"The pack for engine {lock.engine} {lock.version} declares the licence "
+                f"{expression!r}, which is not on the permissive list."
+            )
         )
 
 
@@ -767,9 +824,13 @@ def _refuse_repeated_entries(lock: PinLock, names: list[str]) -> None:
     repeated = repeated_entries(names)
     if repeated:
         listed = ", ".join(f"{name!r} ({count} entries)" for name, count in repeated.items())
-        raise UnsafeArchiveError(
-            f"The pack for engine {lock.engine} {lock.version} repeats entry names: {listed}. "
-            "lilbee cannot tell which copy to install."
+        raise for_client(
+            UnsafeArchiveError(
+                f"The pack for engine {lock.engine} {lock.version} repeats entry names: {listed}. "
+                "lilbee cannot tell which copy to install."
+            ),
+            f"The pack for engine {lock.engine} {lock.version} is not safe, so lilbee did not "
+            "install it. Check the server logs for details.",
         )
 
 
@@ -787,8 +848,12 @@ def _server_of(lock: PinLock, modes: Mapping[str, int]) -> str:
         if not server.endswith(".exe") and not modes[server] & stat.S_IXUSR:
             problems.insert(0, f"holds {server!r} without the execute bit")
     if server is None or problems:
-        raise UnsafeArchiveError(
-            f"The pack for engine {lock.engine} {lock.version} {'; '.join(problems)}."
+        raise for_client(
+            UnsafeArchiveError(
+                f"The pack for engine {lock.engine} {lock.version} {'; '.join(problems)}."
+            ),
+            f"The pack for engine {lock.engine} {lock.version} is not safe, so lilbee did not "
+            "install it. Check the server logs for details.",
         )
     return server
 
@@ -988,7 +1053,9 @@ def _clean_up(folder: Path) -> None:
 def _in_use_error(label: str, retry: str) -> EngineInUseError:
     """The refusal of a remove or a replace while an engine runs the build *label*."""
     return EngineInUseError(
-        f"Engine {label} is in use. Stop the engine with 'lilbee engine stop' and {retry}."
+        f"Engine {label} is in use. "
+        + remedy(Step.STOP_ENGINE, "Stop the engine with 'lilbee engine stop' and ")
+        + f"{retry}."
     )
 
 
@@ -1147,7 +1214,10 @@ class EngineStore:
                 continue
             engine = self.root / entry.name
             if not entry.is_dir(follow_symlinks=False):
-                yield engine, EngineFolderError(engine, entry.name)
+                yield (
+                    engine,
+                    EngineFolderError(engine, entry.name),
+                )
                 continue
             try:
                 yield from _builds(engine)
@@ -1215,7 +1285,9 @@ class EngineStore:
         if existing.sha256.lower() != lock.sha256.lower():
             raise EngineConflictError(
                 f"Engine {lock.engine} {lock.version} ({lock.backend}) is installed "
-                f"from a different pack than its pin. Run lilbee engine install {lock.engine}."
+                "from a different pack than its pin. Run "
+                + engine_command(f"install {lock.engine}")
+                + "."
             )
         return existing.path
 
@@ -1242,10 +1314,10 @@ class EngineStore:
             try:
                 downloaded = fetch(lock, held)
             except (OSError, RuntimeError) as exc:
-                raise MissingPackError(
-                    missing_pack_text(
-                        f"Engine {lock.engine} {lock.version} ({lock.backend})", pack, exc
-                    )
+                subject = f"Engine {lock.engine} {lock.version} ({lock.backend})"
+                raise for_client(
+                    MissingPackError(missing_pack_text(subject, pack, exc)),
+                    missing_pack_text(subject, pack, exc, PACK_FOLDER_NAME),
                 ) from exc
             try:
                 return self._install_private(lock, downloaded, file_digest(downloaded), None)
@@ -1337,7 +1409,10 @@ class EngineStore:
     def _inside_root(self, path: Path) -> Path:
         """*path* when it is a real entry under the engines root, else StorePathError."""
         if path.is_symlink() or not path.resolve().is_relative_to(self.root.resolve()):
-            raise StorePathError(f"'{path.name}' is not inside the engines folder {self.root}.")
+            raise for_client(
+                StorePathError(f"'{path.name}' is not inside the engines folder {self.root}."),
+                "A path in the engine store is not usable.",
+            )
         return path
 
     def remove(
@@ -1360,7 +1435,7 @@ class EngineStore:
             )
         for part in (engine, version, backend):
             if not _NAME_PATTERN.fullmatch(part):
-                raise StorePathError(f"{part!r} cannot name an engine build.")
+                raise for_client(StorePathError(f"{part!r} cannot name an engine build."))
         build = self.root / engine / f"{version}-{backend}"
         absent = f"Engine {engine} {version} ({backend}) is not installed."
         _entries(self.root, "")  # an unreadable root refuses before its lock folder is made
@@ -1392,7 +1467,7 @@ class EngineStore:
         An empty *keep* is refused: it would remove every build.
         """
         if not keep:
-            raise ValueError("Prune needs at least one build to keep.")
+            raise for_client(ValueError("Prune needs at least one build to keep."))
         gone: list[Path] = []
         readings: dict[Path, list[tuple[str, str, str]]] = {}
         for engine, version, backend, path in self.build_dirs():
@@ -1643,7 +1718,7 @@ def fetch_frozen(
     A pin with no cells ships as a pack only, so it has nothing to download.
     """
     if not lock.platforms:
-        raise FileNotFoundError(f"Engine {lock.engine} {lock.version} has no download.")
+        raise for_client(FileNotFoundError(f"Engine {lock.engine} {lock.version} has no download."))
     asset = lock.platforms.get(platform)
     if asset is None:
         raise UnsupportedPlatformError(
@@ -1661,7 +1736,7 @@ def fetch_frozen(
         )
     shortfall = pack_shortfall(dest, asset.url, asset.size)
     if shortfall is not None:
-        raise EngineDiskError(shortfall)
+        raise for_client(EngineDiskError(shortfall))
     return download_url(
         asset.url, dest, asset.size, on_progress=on_progress, on_retry=on_retry, cancel=cancel
     )

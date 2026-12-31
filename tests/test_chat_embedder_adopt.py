@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.messages import in_app
 from lilbee.cli.tui.screens.chat import ChatScreen, _Turn
 from lilbee.data.store import EmbeddingModelMismatchError
 
@@ -74,7 +75,7 @@ class TestEngineChangedMessage:
         with _fake_app() as app:
             screen._on_embedding_mismatch(error, "q", widget)
 
-        widget.append_content.assert_called_once_with(str(error))
+        widget.append_content.assert_called_once_with(in_app(str(error)))
         app.push_screen.assert_not_called()
 
 

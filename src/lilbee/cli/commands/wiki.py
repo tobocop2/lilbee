@@ -120,13 +120,11 @@ def _wiki_progress() -> Iterator[DetailedProgressCallback]:
 
 
 @contextmanager
-def _library_refusal_exits() -> Iterator[None]:
-    """Exit 1 with the error when a wiki write is refused or every model call fails."""
-    from lilbee.app.ingest import LIBRARY_REFUSALS
-
+def _build_failure_exits() -> Iterator[None]:
+    """Exit 1 with the error when every model call of a wiki build fails."""
     try:
         yield
-    except (*LIBRARY_REFUSALS, WikiBuildError) as exc:
+    except WikiBuildError as exc:
         if cfg.json_mode:
             json_output({"error": str(exc)})
         else:
@@ -442,7 +440,7 @@ def wiki_synthesize(
         _fail_wiki_disabled()
     from lilbee.wiki import run_full_synthesize
 
-    with sigint_cancel() as cancel, _library_refusal_exits(), _wiki_progress() as on_progress:
+    with sigint_cancel() as cancel, _build_failure_exits(), _wiki_progress() as on_progress:
         result = run_blocking_interruptible(run_full_synthesize, cancel, cfg, on_progress, cancel)
 
     if cfg.json_mode:
@@ -546,7 +544,7 @@ def wiki_generate(
     from lilbee.wiki.lazy import NoValidCitationError, UnknownStubError, generate_stub_page
 
     try:
-        with _library_refusal_exits(), _wiki_progress():
+        with _build_failure_exits(), _wiki_progress():
             path = generate_stub_page(slug, get_services().store)
     except (UnknownStubError, NoValidCitationError) as exc:
         if cfg.json_mode:
@@ -644,7 +642,7 @@ def _run_wiki_build(command_name: str) -> None:
     """Run the full build and render its result under *command_name*."""
     from lilbee.wiki import run_full_build
 
-    with sigint_cancel() as cancel, _library_refusal_exits(), _wiki_progress() as on_progress:
+    with sigint_cancel() as cancel, _build_failure_exits(), _wiki_progress() as on_progress:
         result = run_blocking_interruptible(run_full_build, cancel, cfg, on_progress, cancel)
 
     if cfg.json_mode:

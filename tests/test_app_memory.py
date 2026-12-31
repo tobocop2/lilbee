@@ -17,6 +17,7 @@ from lilbee.data.store import (
     agent_recall_predicate,
     human_recall_predicate,
     local_owner_predicate,
+    owned_predicate,
 )
 from lilbee.providers.base import ChatResult, FinishReason, aux_options
 from lilbee.retrieval.query.memory_extract import MEMORY_EXTRACT_MAX_TOKENS, build_extract_messages
@@ -140,6 +141,12 @@ class TestListForgetFlags:
     def test_list_agent_owns_only(self, svc):
         app_memory.list_memories(agent_owner("x"))
         assert svc.store.get_memories.call_args.kwargs["owner_predicate"] == "owner = 'agent:x'"
+
+    def test_list_of_an_agent_with_a_digest_adds_the_rows_its_slug_names(self, svc):
+        app_memory.list_memories(agent_owner("Café"))
+        predicate = svc.store.get_memories.call_args.kwargs["owner_predicate"]
+        assert predicate == owned_predicate(agent_owner("Café"))
+        assert "owner = 'agent:caf' AND owner_exact IS NULL" in predicate
 
     def test_forget(self, svc):
         app_memory.forget("d1")

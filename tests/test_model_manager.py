@@ -817,6 +817,7 @@ class TestModelManagerPull:
         *,
         size_known: bool = True,
         on_notice: Callable[[str], None] | None = None,
+        steps: list[object] | None = None,
     ) -> list[object]:
         """Pull one entry through ``_pull_native``; return the fit and download steps in order."""
         from lilbee.catalog.pull_fit import PullFit
@@ -834,7 +835,7 @@ class TestModelManagerPull:
             task=task,
             format=fmt,
         )
-        steps: list[object] = []
+        steps = [] if steps is None else steps
 
         engine = mock.Mock()
 
@@ -867,6 +868,23 @@ class TestModelManagerPull:
         assert steps == [("fit", "acme/test-model", True), "download"]
         assert "acme/test-model: This model needs 5.0 GiB at a context of" in caplog.text
         assert [r.levelno for r in caplog.records if "needs 5.0 GiB" in r.message] == [logging.INFO]
+
+    def test_a_model_the_engine_refuses_is_judged_before_the_download(self, tmp_path: Path) -> None:
+        steps: list[object] = []
+
+        def refuse(
+            entry: CatalogModel, _judge: object, _on_notice: object, *, hf_client: object
+        ) -> None:
+            steps.append(("judged", entry.hf_repo))
+            raise RuntimeError("the engine refuses it")
+
+        with (
+            mock.patch("lilbee.modelhub.pick_check.require_loadable", side_effect=refuse),
+            pytest.raises(RuntimeError, match="the engine refuses it"),
+        ):
+            self._pull_entry(tmp_path, ModelFormat.GGUF, ModelTask.CHAT, steps=steps)
+
+        assert steps == [("judged", "acme/test-model")]
 
     def test_an_unknown_size_goes_to_the_notice_callback(self, tmp_path: Path) -> None:
         notices: list[str] = []
@@ -1810,6 +1828,19 @@ class TestKnownModelCache:
         cache = KnownModelCache()
         assert cache.resolve("gemma4:26b") == "ollama/gemma4:26b"
 
+    @pytest.mark.parametrize("typed", ["ollama/Gemma4:26B", "Gemma4:26B"])
+    def test_resolve_takes_an_ollama_name_in_any_letter_case(self, monkeypatch, typed) -> None:
+        from lilbee.modelhub.model_manager.discovery import KnownModelCache
+
+        self._stub_compose(monkeypatch, remote=[("gemma4:26b", "Ollama")])
+        assert KnownModelCache().resolve(typed) == "ollama/gemma4:26b"
+
+    def test_resolve_takes_an_lm_studio_name_only_as_listed(self, monkeypatch) -> None:
+        from lilbee.modelhub.model_manager.discovery import KnownModelCache
+
+        self._stub_compose(monkeypatch, remote=[("gemma4", "LM Studio")])
+        assert KnownModelCache().resolve("lm_studio/Gemma4") is None
+
     def test_resolve_returns_none_when_unknown(self, monkeypatch) -> None:
         """A bare name with no matching cached entry surfaces as None."""
         from lilbee.modelhub.model_manager.discovery import KnownModelCache
@@ -1901,7 +1932,8 @@ class TestDiscoveryHttpSeam:
     def test_discovery_client_is_shared(self) -> None:
         from lilbee.modelhub.model_manager.discovery import _discovery_client
 
-        assert _discovery_client() is _discovery_client()
+        assert _discovery_client(False) is _discovery_client(False)
+        assert _discovery_client(True) is not _discovery_client(False)
 
 
 _KEYED_MODELS = {"data": [{"id": "qwen3-8b"}, {"id": "nomic-embed-text-v1.5"}]}

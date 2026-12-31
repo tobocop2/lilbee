@@ -8,7 +8,7 @@ from enum import StrEnum
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SkipValidation
 
 from lilbee.app.download_label import pull_wire_fields
 from lilbee.app.model_description import (
@@ -29,15 +29,22 @@ from lilbee.catalog.types import (
     ModelSource,
     ModelTask,
 )
+from lilbee.core.client_text import TwoSided, for_client, joined, recorded
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller, SettingSource
 from lilbee.core.config.resolve import SettingLayers, read_layers, resolve
+from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.cache_delete import removal_refusal
+from lilbee.modelhub.model_manager.discovery import ask_server_models
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
+from lilbee.providers.key_check import provider_key_set
+from lilbee.providers.local_servers import LocalServerSpec, local_server_for_key
+from lilbee.providers.local_servers.config_urls import base_url_for
 from lilbee.providers.model_ref import (
     format_remote_ref,
+    listing_contains,
     matching_listed_ref,
     parse_model_ref,
 )
@@ -57,7 +64,11 @@ if TYPE_CHECKING:
 
 _BYTES_PER_GB = 1024**3  # Model sizes are reported to users in GiB.
 _BACKEND_LIST_TIMEOUT_S = 2.0  # Keep `model list` snappy when backend is down.
-_REBUILD_NOTICE = "The index was built with another embedding model. Run lilbee rebuild."
+_REBUILD_NOTICE = (
+    "The index was built with another embedding model. Run "
+    + remedy(Step.REBUILD, "lilbee rebuild")
+    + "."
+)
 
 
 def _bytes_to_gb(n: int) -> float:
@@ -194,7 +205,7 @@ class ShowModelResult(BaseModel):
     command: str = ModelCommand.SHOW
     model: str
     catalog: CatalogEntryData | None = None
-    installed: bool = False
+    installed: bool | None = False
     source: str | None = None
     path: str | None = None
     manifest: ManifestData | None = None
@@ -208,7 +219,7 @@ class PullResult(BaseModel):
     source: str
     status: PullStatus
     path: str | None = None
-    warning: str | None = None
+    warning: TwoSided | None = None
     format: ModelFormat | None = None
     engine: str | None = None
     role_set: str | None = None
@@ -219,7 +230,7 @@ class PullProgressEvent(BaseModel):
     event: str = PullEvent.PROGRESS
     model: str
     percent: float
-    detail: str
+    detail: SkipValidation[str]
     cache_hit: bool
 
 
@@ -237,7 +248,7 @@ class AdoptResult(BaseModel):
     model: str
     status: AdoptStatus
     reindex_required: bool = False
-    warning: str | None = None
+    warning: TwoSided | None = None
 
 
 def adopt_embedder(ref: str) -> AdoptResult:
@@ -258,7 +269,7 @@ def adopt_embedder(ref: str) -> AdoptResult:
     # Refuse before the download: an embedder the engine cannot run is not worth a pull.
     refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
-        raise ValueError(refusal)
+        raise for_client(ValueError(refusal))
     ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)
@@ -336,13 +347,12 @@ def _collect_backend_entries() -> list[ModelEntry]:
         spec = local_server_for_label(remote.provider)
         return ModelSource(spec.key) if spec is not None else ModelSource.REMOTE
 
-    remote_by_name = {
-        rm.name: rm for rm in classify_all_remote_models(timeout=_BACKEND_LIST_TIMEOUT_S)
+    # Two servers can hold the same name.
+    held = {
+        (rm.name, rm.provider): rm
+        for rm in classify_all_remote_models(timeout=_BACKEND_LIST_TIMEOUT_S)
     }
-    return [
-        ModelEntry.from_backend(name, rm, _source(rm))
-        for name, rm in sorted(remote_by_name.items())
-    ]
+    return [ModelEntry.from_backend(rm.name, rm, _source(rm)) for _, rm in sorted(held.items())]
 
 
 def list_models_data(
@@ -396,12 +406,8 @@ def show_model_data(ref: str, part: int | None = None) -> ShowModelResult:
     if unlisted and (description is None or description.state != DescriptionState.AVAILABLE):
         raise ModelNotFoundError(f"model not found: {ref}")
     manifest = _native_manifest_index().get(ref)
-    facts = model_facts(
-        ref,
-        known=known,
-        remote=_listed_remote(ref) if hub_repo(ref) is None and source is not None else None,
-        installed_elsewhere=source is not None,
-    )
+    held = _held_model(ref, source)
+    facts = model_facts(ref, known=known, remote=held.remote, installed_elsewhere=held.installed)
     return ShowModelResult(
         facts=facts,
         description=(
@@ -409,7 +415,7 @@ def show_model_data(ref: str, part: int | None = None) -> ShowModelResult:
         ),
         model=ref,
         catalog=CatalogEntryData.from_catalog_model(entry) if entry else None,
-        installed=source is not None,
+        installed=facts.installed,
         source=source.value if source else None,
         manifest=ManifestData.from_manifest(manifest) if manifest else None,
         path=_resolve_native_path(ref) if manifest is not None else None,
@@ -432,6 +438,39 @@ def _installed_listing(ref: str) -> CatalogModel | None:
     wanted = (repo_key(repo), model_format(ref))
     installed = get_services().model_manager.installed_entries()
     return next((m for m in installed if (repo_key(m.hf_repo), m.format) == wanted), None)
+
+
+@dataclass(frozen=True)
+class _Held:
+    """Where a model is held: *installed* is None when that cannot be asked."""
+
+    installed: bool | None
+    remote: RemoteModel | None = None
+
+
+def _held_model(ref: str, source: ModelSource | None) -> _Held:
+    """Ask the holder of *ref* whether it has it, and for the row it lists."""
+    if source is None:
+        return _Held(False)
+    if source is ModelSource.NATIVE:
+        return _Held(True)
+    if source is ModelSource.FRONTIER:
+        # A hosted model has no install. Without a key the provider cannot be asked.
+        return _Held(True if provider_key_set(parse_model_ref(ref).provider) else None)
+    spec = local_server_for_key(source.value)
+    if spec is None:
+        return _Held(True, _listed_remote(ref))
+    return _held_on_server(ref, spec)
+
+
+def _held_on_server(ref: str, spec: LocalServerSpec) -> _Held:
+    """What the local server of *spec* says about *ref*."""
+    listed = ask_server_models(base_url_for(spec.key), spec, timeout=_BACKEND_LIST_TIMEOUT_S)
+    if listed is None:
+        return _Held(None)
+    parsed = parse_model_ref(ref)
+    row = next((m for m in listed if listing_contains(parsed, [m.name], fold=False)), None)
+    return _Held(row is not None, row)
 
 
 def _listed_remote(ref: str) -> RemoteModel | None:
@@ -495,9 +534,11 @@ def ensure_vision_projector(
     if fetched is None:
         return _no_projector_warning(ref) if entry.task is ModelTask.VISION else None
     if _vision_projector_missing(ref):
-        raise RuntimeError(
-            f"Fetched the projector {fetched.name} for {ref}, "
-            "but the engine does not find it beside the model."
+        raise for_client(
+            RuntimeError(
+                f"Fetched the projector {fetched.name} for {ref}, "
+                "but the engine does not find it beside the model."
+            )
         )
     return None
 
@@ -505,7 +546,7 @@ def ensure_vision_projector(
 def join_warnings(*parts: str | None) -> str | None:
     """The notices in *parts* as one warning text, or ``None`` when there are none."""
     texts = [part for part in parts if part]
-    return " ".join(texts) if texts else None
+    return joined(*texts, separator=" ") if texts else None
 
 
 def is_repeat_pull(manager: ModelManager, ref: str, source: ModelSource) -> bool:
@@ -672,7 +713,7 @@ def _is_set(field: str, layers: SettingLayers) -> bool:
 def _refuse_filled(field: str, persisted: Mapping[str, Any]) -> None:
     """Refuse the write when *persisted*, the config.toml being replaced, sets *field*."""
     if _is_set(field, read_layers(cfg.data_root, persisted)):
-        raise ValueError(f"{field} is already set")
+        raise for_client(ValueError(f"{field} is already set"))
 
 
 def _installed_model(ref: str) -> ModelManifest | None:
@@ -708,7 +749,7 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
             {field: ref}, check=partial(_refuse_filled, field), caller=SettingCaller.AGENT
         )
     except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
-        return RoleAdoption(notice=f"{ref} is not set as {field}: {exc}")
+        return RoleAdoption(notice=joined(f"{ref} is not set as {field}: ", recorded(exc)))
     rebuild = _REBUILD_NOTICE if result.reindex_required else None
     return RoleAdoption(role_set=field, notice=join_warnings(*result.warnings, rebuild))
 
@@ -741,7 +782,7 @@ def _no_engine_notice(ref: str) -> str | None:
     try:
         get_services().model_manager.require_engine(ref)
     except NoEngineError as exc:
-        return str(exc)
+        return recorded(exc)
     return None
 
 

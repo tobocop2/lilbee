@@ -9,6 +9,7 @@ from collections.abc import Callable, Hashable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, overload
 
 from lilbee.app.engine_choice import resolve_engines
+from lilbee.core.client_text import for_client, full_text
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.vectors import Vector
@@ -26,6 +27,7 @@ from lilbee.providers.factory import create_sdk_provider
 from lilbee.providers.fleet.binary import EngineSource
 from lilbee.providers.fleet.engines.choice import EngineAssignment, EngineName, NoEngineError
 from lilbee.providers.fleet.engines.llama_build import server_build
+from lilbee.providers.local_servers.spec import LocalServerSpec
 from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
 from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, RoleState, WorkerRole
 from lilbee.providers.serving import (
@@ -164,7 +166,8 @@ class RoutingProvider(LLMProvider):
 
     def _warn_once(self, role: WorkerRole) -> None:
         """Log why *role* did not get the engine asked for, once for each notice text."""
-        notice = resolve_engines(active_config()).choices[role].notice
+        choice = resolve_engines(active_config()).choices[role]
+        notice = None if choice.notice is None else full_text(choice.notice)
         if notice is not None and self._noticed.get(role) != notice:
             shown = notice in self._noticed.values()
             self._noticed[role] = notice
@@ -341,8 +344,8 @@ class RoutingProvider(LLMProvider):
         """Delegate to the local fleet, but never build it just to size the fan-out."""
         return self._local.vision_slot_capacity() if self._local is not None else None
 
-    def list_models(self) -> list[str]:
-        """Return the union of native and SDK-visible models.
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
+        """Return the union of native and SDK-visible models, or the names *server* lists.
 
         Both halves are wrapped so an unreachable remote backend or a
         missing native registry does not mask the other. The native half reads
@@ -351,13 +354,14 @@ class RoutingProvider(LLMProvider):
         from lilbee.providers.fleet.provider import installed_model_refs
 
         native: set[str] = set()
-        with contextlib.suppress(Exception):
-            native = set(installed_model_refs())
+        if server is None:
+            with contextlib.suppress(Exception):
+                native = set(installed_model_refs())
         sdk = self._get_sdk_provider()
         if not sdk.available():
             return sorted(native)
         try:
-            remote = set(sdk.list_models())
+            remote = set(sdk.list_models(server=server))
         except Exception:
             return sorted(native)
         return sorted(native | remote)
@@ -373,7 +377,9 @@ class RoutingProvider(LLMProvider):
         """Pull via the SDK backend if installed, otherwise raise."""
         sdk = self._get_sdk_provider()
         if not sdk.available():
-            raise ProviderError(f"Cannot pull model '{model}': no pull-capable backend available")
+            raise for_client(
+                ProviderError(f"Cannot pull model '{model}': no pull-capable backend available")
+            )
         sdk.pull_model(model, on_progress=on_progress)
 
     def show_model(self, model: str) -> dict[str, Any] | None:
@@ -556,10 +562,13 @@ class RoutingProvider(LLMProvider):
         """
         notice = self.reload_notice()
         warnings = [] if notice is None else [notice]
+        # Two reasons with the same words for a client can differ on the terminal.
         warnings.extend(
-            dict.fromkeys(
-                choice.notice for choice in engines.choices.values() if choice.notice is not None
-            )
+            {
+                full_text(choice.notice): choice.notice
+                for choice in engines.choices.values()
+                if choice.notice is not None
+            }.values()
         )
         return [HealthWarning(code=WarningCode.ENGINE_FALLBACK, message=m) for m in warnings]
 

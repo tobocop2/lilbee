@@ -566,6 +566,46 @@ def test_the_screen_from_before_the_keys_is_never_judged(
     assert _judged(FrameTerminal(*frames), step, frames[0]) == (frames[-1], [])
 
 
+def _grid(columns: int, width: int, chips: tuple[str, ...], cursor: int = 0) -> str:
+    """The Chat tab with one card for each chip, *columns* cards in a row."""
+    rows = ["│ 1 Discover │ 2 Chat │", "   ★ Picks", " " + "─" * 70]
+    for start in range(0, len(chips), columns):
+        cards = [
+            ("Model", " pick   chat", f" {chip}", "Q8_0 · 1 GB", "", hint)
+            for index, chip in enumerate(chips[start : start + columns], start)
+            for hint in [msg.CATALOG_INFO_HINT if index == cursor else ""]
+        ]
+        rows.append("  " + " ".join(f"╭{'─' * width}╮" for _ in cards))
+        for cells in zip(*cards, strict=True):
+            rows.append("  " + " ".join(f"│{cell:<{width}}│" for cell in cells))
+        rows.append("  " + " ".join(f"╰{'─' * width}╯" for _ in cards))
+    return "\n".join(rows)
+
+
+@pytest.mark.parametrize(
+    ("columns", "width"),
+    [pytest.param(2, 34, id="80x24"), pytest.param(3, 35, id="120x40")],
+)
+def test_the_first_card_step_ends_on_the_chip_of_the_first_card_under_the_cursor(
+    columns: int, width: int
+) -> None:
+    grid = partial(_grid, columns, width)
+    later = ("not checked",) * (columns - 1)
+    refused = grid(("won't run", *later, "fits"))
+    cursor_on_a_later_row = grid(("fits", *later, "fits"), cursor=columns)
+    fits = grid(("fits", *later, "not checked"))
+    step = Step(kind=StepKind.TUI, first_card="fits", timeout=10)
+    frames = (refused,) * 3 + (cursor_on_a_later_row,) * 3 + (fits,)
+    assert _judged(FrameTerminal(*frames), step, "") == (fits, [])
+
+
+@pytest.mark.parametrize("screen", ["no cards", _grid(2, 34, ("not checked", "fits"))])
+def test_the_first_card_step_fails_while_the_first_card_has_another_chip(screen: str) -> None:
+    step = Step(kind=StepKind.TUI, first_card="fits", timeout=1)
+    with pytest.raises(StepFailure, match="the first card does not show 'fits' under the cursor"):
+        _judged(FrameTerminal(screen), step, "")
+
+
 @pytest.mark.parametrize(
     ("before", "frames", "problems"),
     [

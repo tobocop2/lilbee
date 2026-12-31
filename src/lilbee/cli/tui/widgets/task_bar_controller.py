@@ -28,6 +28,7 @@ from lilbee.cli.tui.task_queue import (
     TaskType,
 )
 from lilbee.cli.tui.thread_safe import call_from_thread
+from lilbee.core.client_text import full_text, joined
 from lilbee.core.config import cfg
 from lilbee.crawler import bootstrap_chromium, chromium_installed
 from lilbee.providers.roles import WorkerRole
@@ -665,7 +666,7 @@ class TaskBarController:
         has started, since the user's next step (start chatting) can be on another screen.
         """
         # circular: model_pick -> app -> task_bar_controller
-        from lilbee.cli.tui.widgets.model_pick import apply_model_pick
+        from lilbee.cli.tui.widgets.model_pick import assign_downloaded_model
 
         field = empty_model_field(model.task)
         if field is None:
@@ -680,9 +681,7 @@ class TaskBarController:
                     exit_on_error=False,
                 )
 
-        apply_model_pick(
-            self.app, key=field, ref=model.pull_ref, on_done=_announce, reload_worker=False
-        )
+        assign_downloaded_model(self.app, key=field, ref=model.pull_ref, on_done=_announce)
 
     def _announce_chat_start(self, ref: str, name: str) -> None:
         """Start the chat model *ref* and toast whether it serves; runs on a worker thread.
@@ -761,7 +760,9 @@ def _pull_key_prefixes(ref: str) -> tuple[str, ...]:
 
 def download_label(model: CatalogModel) -> str:
     """The display name of *model* with the format and engine of its download."""
-    return download_target(model.pull_ref, TASK_ROLE.get(model.task)).label(model.display_name)
+    role = TASK_ROLE.get(model.task)
+    target = download_target(model.pull_ref, role, declared=model.declared)
+    return target.label(model.display_name)
 
 
 def _download_target(
@@ -787,7 +788,7 @@ def _download_target(
         reporter.update(p.percent, f"{model.display_name}: {p.detail}")
 
     def _on_retry(text: str) -> None:
-        reporter.update(percent, f"{model.display_name}: {text}")
+        reporter.update(percent, joined(f"{model.display_name}: ", full_text(text)))
 
     try:
         result = pull_model_data(

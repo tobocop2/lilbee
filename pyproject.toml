@@ -58,6 +58,9 @@ dependencies = [
     # older releases return, and the serve loop then reads a server never bound.
     "uvicorn>=0.50.0",
     "httpx>=0.28.1,<1.0",
+    # Before 4.16.0 a task cancel that arrives in the turn a connection opens is lost
+    # (agronholm/anyio#1214), so a stopped chat request goes on.
+    "anyio>=4.16.0",
     "httpx2>=2.12.0",
     "diskcache>=5.6.1",
     # 2.x imports markupsafe.soft_unicode, which markupsafe 2.1 removed.
@@ -252,6 +255,7 @@ markers = [
     "no_warm_default: opt out of the launch tests' default chat-warm fixture",
     "real_host_read: opt out of the fixed session host (the test reads the live host, as detection tests do)",
     "live_picks: opt out of the seeded SAMPLE_PICKS and resolve picks for real",
+    "live_fits: opt out of the stubbed fit judge (the test drives the judge itself)",
     "real_hf_client: opt out of the global hf_client.fetch_models stub (tests the client itself)",
     "download_child: opt out of the in-process download stub (drives the real child-process relay)",
     "real_nvidia_smi: opt out of the nvidia-smi seal (the test drives the tool runner itself)",
@@ -277,6 +281,8 @@ omit = ["src/lilbee/_generated/*"]
 lilbee = ['src/lilbee/', 'src\lilbee\', '*\src\lilbee\']
 
 [tool.coverage.report]
+# A test can load a lilbee module from a temporary folder. Each report takes the source tree only.
+include = ["src/lilbee/*"]
 show_missing = true
 fail_under = 100
 exclude_lines = [

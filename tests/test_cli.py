@@ -3554,7 +3554,7 @@ class TestInit:
         assert root.is_dir()
         assert (root / "documents").is_dir()
         assert (root / "data").is_dir()
-        assert (root / ".gitignore").read_text() == "data/\n"
+        assert (root / ".gitignore").read_text(encoding="utf-8") == "data/\nexports/\n"
         assert "Initialized" in result.output
 
     def test_init_already_exists(self, tmp_path):
@@ -4681,7 +4681,7 @@ class TestAskNamesTheMissingEngine:
         assert result.exit_code == 1
         flat = " ".join(result.output.split())
         assert f"No installed engine loads the gguf format of {ref}." in flat
-        assert "Run lilbee engine list to see the installed engines." in flat
+        assert "llama.cpp or ik_llama.cpp or mistral.rs or openvino loads it." in flat
 
 
 class TestAskWithoutEmbedder:
@@ -9817,6 +9817,24 @@ class TestCrawlDefaultCapNotice:
             cancel_event=SignalFlag(),
         )
         assert "--max-pages 0" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "main"),
+    [("mcp", "lilbee.mcp_server.main"), ("acp", "lilbee.acp_server.main")],
+)
+def test_a_stdio_server_logs_the_reasons_that_it_shortens(tmp_path, command, main):
+    from lilbee.core import client_text
+
+    levels: list[int] = []
+    try:
+        with mock.patch(main, side_effect=lambda: levels.append(client_text.log.level)):
+            result = runner.invoke(app, [command, "--data-dir", str(tmp_path / "alt")])
+    finally:
+        client_text.log.setLevel(logging.NOTSET)
+
+    assert result.exit_code == 0, result.output
+    assert levels == [logging.INFO]
 
 
 def test_mcp_command_applies_data_dir_then_starts(tmp_path):

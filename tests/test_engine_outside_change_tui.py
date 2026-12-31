@@ -322,12 +322,12 @@ async def test_the_tab_shows_an_outside_preferred_engine_and_keeps_an_in_app_set
     app = _App()
     async with app.run_test(size=(140, 40)) as pilot:
         await open_engines(app, pilot)
-        app.set_setting("choose_engine_on_pick", False, ask_rebuild=False)
+        app.set_setting("top_k", 7, ask_rebuild=False)
         await pilot.pause()
         prefer_elsewhere("llama.cpp")
         await focus_back(app, pilot)
         assert await wait_until(pilot, lambda: select_of(app) == "llama.cpp", max_pauses=40)
-        assert cfg.choose_engine_on_pick is False
+        assert cfg.top_k == 7
 
 
 def _touch_later(folder: Path) -> None:

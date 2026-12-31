@@ -49,12 +49,14 @@ def wipe_wiki(store: Store, config: Config | None = None) -> WipeReport:
     which the next prune reconciles away; the reverse order would leave pages
     on disk that no check ever retries, because an uncited page reads as
     nothing to do. The page index goes with the pages, so the wiki pass of the
-    next sync owes every source.
+    next sync owes every source. A library that cannot be written raises
+    ``LibraryUnlockableError`` before anything is deleted.
     """
     if config is None:
         config = cfg
     wiki_root = config.data_root / config.wiki_dir
     with WIKI_BUILD_LOCK:
+        store.require_writable()
         # Before the page index: a record that outlives it covers rows the index no longer lists.
         store.forget_wiki_refreshed()
         sources = store.wiki_chunk_sources() | store.wiki_citation_sources()

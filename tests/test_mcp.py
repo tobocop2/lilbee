@@ -19,10 +19,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import anyio
 import pytest
+from mcp.server.mcpserver import Context
 from mcp.shared.exceptions import MCPError
 
 import lilbee.app.services as svc_mod
 from conftest import clean_env
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
 from lilbee.core.config.resolve import builtin_value, read_layers, resolve
@@ -76,9 +78,9 @@ from lilbee.mcp_server import (
     wiki_update,
     wiki_wipe,
 )
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import BACKEND_FAILURE_MESSAGE, ProviderError, ProviderErrorKind
 from lilbee.retrieval.query.searcher import SearchReport
-from lilbee.runtime.hardware import FitBudget
+from lilbee.runtime import asyncio_loop
 from lilbee.runtime.progress import (
     CrawlPageFailedEvent,
     EmbedEvent,
@@ -92,6 +94,7 @@ from lilbee.wiki.shared import WIKI_DISABLED_ERROR
 from tests._crawlberg_stub import StubCrawlberg, complete
 from tests._crawlberg_stub import error as crawlberg_error
 from tests._held import held_kinds, hold_failed
+from tests._kept_fits import fits_in, judge_with, nothing_kept
 from tests._mcp_client import mcp_client
 from tests._signals import child_preexec
 from tests.conftest import summary_of
@@ -191,7 +194,7 @@ class TestSearch:
         mock_svc.searcher.search_report.side_effect = RuntimeError("embed failed")
         result = _rows(search("test", top_k=3))
         assert "error" in result
-        assert "embed failed" in result["error"]
+        assert result["error"] == UNEXPECTED_FAILURE_MESSAGE
 
     def test_scope_wiki_filters_to_wiki_chunks(self, mock_svc):
         mock_svc.searcher.search_report.return_value = SearchReport([])
@@ -495,7 +498,7 @@ class TestALibraryRefusal:
     async def test_sync_reports_a_library_it_cannot_lock(self):
         from lilbee.runtime.lock import LibraryUnlockableError
 
-        refused = LibraryUnlockableError("The library cannot be locked")
+        refused = for_client(LibraryUnlockableError("The library cannot be locked"))
         with mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             result = await sync(retry_skipped=True)
 
@@ -504,9 +507,11 @@ class TestALibraryRefusal:
     async def test_a_rebuild_the_embedder_cannot_serve_returns_the_plain_message(self):
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        refused = ProviderError(
-            "The embedding model is not available. Nothing was rebuilt.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        refused = for_client(
+            ProviderError(
+                "The embedding model is not available. Nothing was rebuilt.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         with mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             result = await sync(force_rebuild=True)
@@ -516,7 +521,9 @@ class TestALibraryRefusal:
     async def test_a_refused_rebuild_reaches_a_client_as_the_plain_message(self):
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        refused = ProviderError("Nothing was rebuilt.", kind=ProviderErrorKind.NOT_FOUND)
+        refused = for_client(
+            ProviderError("Nothing was rebuilt.", kind=ProviderErrorKind.NOT_FOUND)
+        )
         with mock.patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             async with mcp_client() as (session, _init, _drop):
                 result = await session.call_tool("sync", {"force_rebuild": True})
@@ -532,7 +539,8 @@ class TestALibraryRefusal:
 
         assert result == {
             "error": (
-                f"Cannot change the library: {cfg.data_root / 'sync.lock'} cannot be locked "
+                f"Cannot change the library: {Path('<data folder>') / 'sync.lock'} "
+                "cannot be locked "
                 "([Errno 24] Too many open files). "
                 "Close some programs or raise the limit of open files, then try again."
             )
@@ -551,8 +559,8 @@ class TestALibraryRefusal:
 
         assert result == {
             "error": (
-                f"Cannot change the library: {cfg.data_root} cannot be locked "
-                f"([Errno 13] Permission denied). Make {cfg.data_root} writable, then try again."
+                "Cannot change the library: <data folder> cannot be locked "
+                "([Errno 13] Permission denied). Make <data folder> writable, then try again."
             )
         }
         assert sorted(cfg.data_root.rglob("*")) == before
@@ -652,11 +660,12 @@ class TestRemove:
         from lilbee.runtime.lock import LockingUnsupportedError
 
         refused = "/data is on a filesystem that does not support file locking."
-        mock_svc.store.remove_documents.side_effect = LockingUnsupportedError(refused)
+        mock_svc.store.remove_documents.side_effect = for_client(LockingUnsupportedError(refused))
 
-        result = await remove(["a.md"])
+        async with mcp_client() as (session, _init, _drop):
+            result = await session.call_tool("remove", {"names": ["a.md"]})
 
-        assert result == {"error": refused}
+        assert json.loads(result.content[0].text) == {"error": refused}
 
     async def test_removes_known_file(self, mock_svc):
         from lilbee.data.store import RemoveResult
@@ -846,7 +855,7 @@ class TestReset:
         finally:
             path.chmod(0o644)
 
-        assert result == {"error": f"{path} is read-only; make it writable and try again."}
+        assert result == {"error": "config.toml is read-only; make it writable and try again."}
         assert (cfg.documents_dir / "doc.txt").read_text(encoding="utf-8") == "content"
 
     async def test_reset_refused_while_a_sync_runs(self):
@@ -880,6 +889,13 @@ class TestReset:
             mock_reset_store.assert_called_once()
 
 
+def _write_project_config(project: Path, text: str) -> None:
+    """Write *text* as the config.toml of the library in *project*."""
+    root = project / ".lilbee"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.toml").write_text(text, encoding="utf-8")
+
+
 class TestInit:
     def test_init_creates_structure(self, tmp_path):
         target = tmp_path / "project"
@@ -891,7 +907,7 @@ class TestInit:
         assert root.is_dir()
         assert (root / "documents").is_dir()
         assert (root / "data").is_dir()
-        assert (root / ".gitignore").read_text() == "data/\n"
+        assert (root / ".gitignore").read_text(encoding="utf-8") == "data/\nexports/\n"
 
     def test_init_already_exists(self, tmp_path):
         (tmp_path / ".lilbee").mkdir()
@@ -921,7 +937,14 @@ class TestInit:
         assert cfg.documents_dir == root / "documents"
         assert cfg.data_dir == root / "data"
         assert cfg.lancedb_dir == root / "data" / "lancedb"
-        assert cfg.data_root == target
+        assert cfg.data_root == root
+
+    def test_init_reads_no_config_file_of_the_project_itself(self, tmp_path):
+        """A config.toml next to .lilbee belongs to another program."""
+        (tmp_path / "config.toml").write_text("top_k = 9\n", encoding="utf-8")
+        cfg.top_k = 7
+        init(str(tmp_path))
+        assert cfg.top_k == 12
 
     def test_init_existing_also_switches_config(self, tmp_path):
         """Init on existing .lilbee/ still switches config context."""
@@ -929,7 +952,7 @@ class TestInit:
         root.mkdir()
         init(str(tmp_path))
         assert cfg.documents_dir == root / "documents"
-        assert cfg.data_root == tmp_path
+        assert cfg.data_root == root
 
     async def test_init_switches_search_scope_hint_to_the_new_vault(self, tmp_path, monkeypatch):
         """After a vault switch, a live server advertises the new corpus's scopes.
@@ -943,8 +966,7 @@ class TestInit:
         server = build_mcp_server()
 
         target = tmp_path / "proj"
-        target.mkdir()
-        (target / "config.toml").write_text("wiki = true\n")
+        _write_project_config(target, "wiki = true\n")
         init(str(target))
 
         assert cfg.wiki is True
@@ -987,7 +1009,7 @@ class TestInit:
         target = tmp_path / "myproject"
         target.mkdir()
         if text is not None:
-            (target / "config.toml").write_text(text, encoding="utf-8")
+            _write_project_config(target, text)
 
         init(str(target))
 
@@ -998,16 +1020,16 @@ class TestInit:
         assert (cfg.chunk_size, cfg.top_k, cfg.ocr) == (512, 12, OcrMode.AUTO)
 
     def test_init_overlays_per_root_config_toml(self, tmp_path):
-        """init() must re-read the project base's config.toml, the same fix as
+        """init() must read the config.toml of the project's library, the same fix as
         the CLI's --data-dir entry point. Without this, switching the MCP
         session to a project that has its own model preferences silently
         keeps the previously-active models."""
         cfg.chat_model = "ollama/stale-global:latest"
         cfg.embedding_model = "ollama/stale-embed:latest"
         target = tmp_path / "myproject"
-        target.mkdir()
-        (target / "config.toml").write_text(
-            'chat_model = "ollama/qwen3:4b"\nembedding_model = "ollama/nomic-embed-text:v1.5"\n'
+        _write_project_config(
+            target,
+            'chat_model = "ollama/qwen3:4b"\nembedding_model = "ollama/nomic-embed-text:v1.5"\n',
         )
 
         init(str(target))
@@ -1020,8 +1042,7 @@ class TestInit:
         cfg.reranker_model = "org/Ambient-Rerank-GGUF/ambient-Q4_K_M.gguf"
         cfg.top_k = 5
         target = tmp_path / "myproject"
-        target.mkdir()
-        (target / "config.toml").write_text('reranker_model = ""\ntop_k = 9\n', encoding="utf-8")
+        _write_project_config(target, 'reranker_model = ""\ntop_k = 9\n')
 
         init(str(target))
 
@@ -1144,7 +1165,9 @@ class TestAdd:
     @pytest.mark.parametrize(
         "failure",
         [
-            ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND),
+            for_client(
+                ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND)
+            ),
             TokenCountError(),
         ],
         ids=["provider-error", "token-count-error"],
@@ -1551,6 +1574,7 @@ class TestMain:
             # The loop takes only the signals the process routed, as mcp_cmd does before main.
             routed = svc_mod._lifecycle._on_hard_exit
             signal.signal(signal.SIGTERM, routed)
+            asyncio_loop.watch_main_runs(svc_mod.loop_takes_signals)
             mock_build.return_value.run_stdio_async = serve
             main()
             after = signal.getsignal(signal.SIGTERM)
@@ -1577,6 +1601,7 @@ class TestMain:
             # The loop takes only the signals the process routed, as mcp_cmd does before main.
             for sig in saved:
                 signal.signal(sig, svc_mod._lifecycle._on_hard_exit)
+            asyncio_loop.watch_main_runs(svc_mod.loop_takes_signals)
             mock_build.return_value.run_stdio_async = serve
             main()
         finally:
@@ -1915,7 +1940,7 @@ class TestAddWithUrls:
         from lilbee.crawler.bootstrap import CrawlEngineRefusedError
 
         reason = "invalid regex in crawl_exclude_patterns: [0] '(a': unclosed group"
-        mock_crawl.side_effect = CrawlEngineRefusedError(reason)
+        mock_crawl.side_effect = for_client(CrawlEngineRefusedError(reason))
         result = await add(paths=["https://user:secret@example.com/page"])
         assert result["error"] == f"add indexed nothing. https://example.com/page: {reason}"
         assert "secret" not in str(result)
@@ -1982,7 +2007,9 @@ class TestAddWithUrls:
         ):
             result = await add(paths=["https://alice:hunter2@dead.example/page"])
         assert stub.seeds == ["https://alice:hunter2@dead.example/page"]
-        assert result["error"] == f"add indexed nothing. {shown}: {reason}"
+        assert result["error"] == (
+            f"add indexed nothing. {shown}: The page could not be fetched: HTTP 404."
+        )
         assert "hunter2" not in str(result)
 
 
@@ -2528,7 +2555,7 @@ class TestWikiProviderFailure:
 
         monkeypatch.setattr("lilbee.wiki.run_full_build", _fail)
 
-        assert await wiki_build() == {"error": str(failure)}
+        assert await wiki_build() == {"error": BACKEND_FAILURE_MESSAGE}
 
 
 class TestWikiBuildWithNoPages:
@@ -2540,7 +2567,7 @@ class TestWikiBuildWithNoPages:
         message = "No wiki pages were written: all 2 model calls failed."
 
         def _fail(*a, **kw):
-            raise WikiBuildError(message)
+            raise for_client(WikiBuildError(message))
 
         monkeypatch.setattr("lilbee.wiki.run_full_build", _fail)
 
@@ -2552,7 +2579,7 @@ class TestWikiBuildWithNoPages:
         cfg.wiki = True
 
         def _fail(*a, **kw):
-            raise WikiBuildError("every model call failed")
+            raise for_client(WikiBuildError("every model call failed"))
 
         monkeypatch.setattr("lilbee.wiki.run_full_synthesize", _fail)
 
@@ -2564,7 +2591,7 @@ class TestWikiBuildWithNoPages:
         cfg.wiki = True
 
         def _fail(*a, **kw):
-            raise WikiBuildError("every model call failed")
+            raise for_client(WikiBuildError("every model call failed"))
 
         monkeypatch.setattr("lilbee.wiki.lazy.generate_stub_page", _fail)
 
@@ -2624,7 +2651,7 @@ class TestWikiProgressOverMcp:
 
     @staticmethod
     def _ctx():
-        ctx = MagicMock()
+        ctx = MagicMock(spec_set=Context)
         ctx.report_progress = AsyncMock()
         return ctx
 
@@ -3093,7 +3120,7 @@ class TestWikiDraftsMcp:
         cfg.data_root = isolated_env
         cfg.wiki_dir = "wiki"
         result = wiki_drafts_diff("missing")
-        assert "error" in result
+        assert result["error"] == "draft not found: missing"
 
     def test_wiki_drafts_diff_traversal_slug_generic_error_no_leak(self, isolated_env):
         cfg.wiki = True
@@ -3135,10 +3162,10 @@ class TestWikiRuntimeGate:
     @pytest.mark.parametrize(
         ("handler", "args"),
         [
-            (wiki_build, ()),
-            (wiki_update, ()),
-            (wiki_synthesize, ()),
-            (wiki_generate, ("some-page",)),
+            (wiki_build, {}),
+            (wiki_update, {}),
+            (wiki_synthesize, {}),
+            (wiki_generate, {"slug": "some-page"}),
         ],
     )
     async def test_a_write_that_cannot_take_the_sync_lock_returns_an_error(
@@ -3150,12 +3177,14 @@ class TestWikiRuntimeGate:
         lock.write_bytes(b"not a lock database")
         before = sorted(isolated_env.rglob("*"))
 
-        result = await _called(handler, *args)
+        async with mcp_client() as (session, _init, _drop):
+            result = await session.call_tool(handler.__name__, args)
 
-        assert result == {
+        named = Path("<data folder>") / lock.name
+        assert json.loads(result.content[0].text) == {
             "error": (
-                f"Cannot change the library: {lock} cannot be locked (file is not a database). "
-                f"Stop every lilbee process, delete {lock}, and try again."
+                f"Cannot change the library: {named} cannot be locked (file is not a database). "
+                f"Stop every lilbee process, delete {named}, and try again."
             )
         }
         assert sorted(isolated_env.rglob("*")) == before
@@ -3491,7 +3520,7 @@ class TestSettingsMcp:
         result = settings_set({"top_k": 9})
 
         assert "Could not write config.toml" in result["error"]
-        assert str(exc) in result["error"]
+        assert exc.strerror in result["error"] or os.strerror(exc.errno) in result["error"]
         hint = "Close the program that holds config.toml open and try again."
         assert (hint in result["error"]) is hint_expected
         assert cfg.top_k == 5
@@ -3963,60 +3992,24 @@ class TestCatalogBrowseMcp:
 
     def test_browse_max_fit_pages_only_rows_that_run_here(self, isolated_env, mock_svc):
         """The agent surface filters by host fit before the page window, like the route."""
-        budget = FitBudget(8 * 1024**3, 8 * 1024**3)
-        with mock.patch("lilbee.mcp_server.fit_budget", return_value=budget):
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(fits_in(8.0))):
             result = catalog_browse(
                 task="chat", featured=True, sort="size_desc", max_fit="fits", limit=3
             )
         assert [m["size_gb"] for m in result["models"]] == [4.6, 1.8, 0.6]
         assert result["total"] == 3
 
-    @staticmethod
-    def _browse_kwargs(monkeypatch, header):
-        """The keyword arguments catalog_browse hands to get_catalog on an offload host."""
-        from lilbee.catalog import compat
-        from lilbee.catalog.models import CatalogResult
+    def test_browse_rows_carry_the_fit_answers_kept_here(self, isolated_env, mock_svc):
+        """Each row has the level of its kept answer, with the values of the HTTP rows."""
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(fits_in(8.0))):
+            judged = catalog_browse(task="chat", featured=True, sort="size_desc")["models"]
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(nothing_kept())):
+            unjudged = catalog_browse(task="chat", featured=True)["models"]
 
-        monkeypatch.setattr(compat, "probe_header", lambda _url: header)
-        empty = CatalogResult(total=0, limit=20, offset=0, models=[])
-        with (
-            mock.patch(
-                "lilbee.mcp_server.fit_budget",
-                return_value=FitBudget(
-                    fleet_bytes=8 * 1024**3,
-                    card_bytes=8 * 1024**3,
-                    offload_headroom_bytes=16 * 1024**3,
-                ),
-            ),
-            mock.patch("lilbee.catalog.query.get_catalog", return_value=empty) as get_catalog,
-        ):
-            catalog_browse(max_fit="fits")
-        return get_catalog.call_args.kwargs
-
-    @classmethod
-    def _browse_filter(cls, monkeypatch, header):
-        """The fit filter catalog_browse hands to get_catalog on an offload host."""
-        return cls._browse_kwargs(monkeypatch, header)["fit_filter"]
-
-    @staticmethod
-    def _count_browse_reads(kwargs, rows) -> None:
-        """Run the filter over *rows* in batches of 8, as get_catalog does."""
-        for start in range(0, len(rows), 8):
-            batch = rows[start : start + 8]
-            kwargs["warm_fit"](batch)
-            for row in batch:
-                kwargs["fit_filter"](row)
-
-    @staticmethod
-    def _band_models(count):
-        from tests.conftest import make_test_catalog_model
-
-        return [
-            make_test_catalog_model(
-                hf_repo=f"acme/m{i}-GGUF", gguf_filename=f"m{i}-Q4_K_M.gguf", size_gb=20.0
-            )
-            for i in range(count)
-        ]
+        assert {m["fit"] for m in judged if m["size_gb"] > 8.0} == {"wont_run"}
+        assert {m["fit"] for m in judged if m["size_gb"] < 7.0} == {"fits"}
+        assert unjudged
+        assert {m["fit"] for m in unjudged} == {None}
 
     def test_browse_hidden_list_follows_the_max_fit_filter(
         self, isolated_env, mock_svc, monkeypatch
@@ -4034,10 +4027,7 @@ class TestCatalogBrowseMcp:
         gguf = make_test_catalog_model(
             name="GgufPick", featured=True, size_gb=2.0, task=ModelTask.CHAT
         )
-        with mock.patch(
-            "lilbee.mcp_server.fit_budget",
-            return_value=FitBudget(fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3),
-        ):
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(fits_in(8.0))):
             monkeypatch.setattr(query, "get_picks", lambda **_: [mlx, gguf])
             dropped = catalog_browse(task="chat", featured=True, max_fit="fits")
             monkeypatch.setattr(query, "get_picks", lambda **_: [replace(mlx, size_gb=2.0), gguf])
@@ -4046,102 +4036,12 @@ class TestCatalogBrowseMcp:
         assert [h["hf_repo"] for h in kept["hidden"]] == ["test/MlxPick"]
         assert kept["hidden_summary"].startswith("1 hidden")
 
-    def test_a_browse_request_reads_at_most_24_headers(self, isolated_env, mock_svc, monkeypatch):
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-
-        reads: list[str] = []
-        header = GgufHeader("qwen3", "model")
-        kwargs = self._browse_kwargs(monkeypatch, header)
-        monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or header)
-        self._count_browse_reads(kwargs, self._band_models(30))
-        assert len(reads) == 24
-
-    def test_no_browse_header_read_starts_after_10_seconds(
-        self, isolated_env, mock_svc, monkeypatch
-    ):
-        import itertools
-        from types import SimpleNamespace
-
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-
-        reads: list[str] = []
-        header = GgufHeader("qwen3", "model")
-        ticks = itertools.count(0, 4)
-        monkeypatch.setattr(compat, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-        kwargs = self._browse_kwargs(monkeypatch, header)
-        monkeypatch.setattr(compat, "probe_header", lambda url: reads.append(url) or header)
-        self._count_browse_reads(kwargs, self._band_models(5))
-        assert len(reads) == 2
-
-    def test_mcp_dense_gets_no_offload_credit(self, isolated_env, mock_svc, monkeypatch):
-        from lilbee.catalog.header_probe import GgufHeader
-        from tests.conftest import make_test_catalog_model
-
-        keep = self._browse_filter(monkeypatch, GgufHeader("qwen3", "model"))
-        row = make_test_catalog_model(gguf_filename="m-Q4_K_M.gguf", size_gb=20.0)
-        assert keep(row) is False
-
-    def test_mcp_sparse_keeps_offload_credit(self, isolated_env, mock_svc, monkeypatch):
-        from lilbee.catalog.header_probe import GgufHeader
-        from tests.conftest import make_test_catalog_model
-
-        keep = self._browse_filter(monkeypatch, GgufHeader("qwen3moe", "model", 128))
-        row = make_test_catalog_model(gguf_filename="m-Q4_K_M.gguf", size_gb=20.0)
-        assert keep(row) is True
-
-    def test_browse_max_fit_drops_a_dense_encoder_the_offload_headroom_would_keep(
-        self, isolated_env, mock_svc, monkeypatch
-    ):
-        """On a 6 GiB card with offload room, a dense embedding model past 6 GiB does not fit."""
-        from conftest import make_test_catalog_model
-        from lilbee.catalog.header_probe import ExpertLayout
-        from lilbee.catalog.models import CatalogResult
-        from lilbee.catalog.types import ModelTask
-
-        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
-        monkeypatch.setattr("lilbee.mcp_server.fit_budget", lambda: offload)
-        monkeypatch.setattr(
-            "lilbee.catalog.compat.LayoutProbes.layout",
-            lambda _self, _repo, _file: ExpertLayout.DENSE,
-        )
-        seen: list[bool] = []
-
-        def fake_get_catalog(**kwargs):
-            keep = kwargs["fit_filter"]
-            model = make_test_catalog_model(task=ModelTask.EMBEDDING, size_gb=8.5)
-            seen.append(keep(model))
-            return CatalogResult(total=0, limit=0, offset=0, models=[])
-
-        monkeypatch.setattr("lilbee.catalog.query.get_catalog", fake_get_catalog)
-        catalog_browse(task="embedding", featured=True, max_fit="fits")
-        assert seen == [False]
-
-    def test_a_max_fit_browse_hands_the_catalog_a_filter_and_its_warm_step(
-        self, isolated_env, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog.models import CatalogResult
-
-        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
-        monkeypatch.setattr("lilbee.mcp_server.fit_budget", lambda: offload)
-        seen: list[dict] = []
-
-        def fake_get_catalog(**kwargs):
-            seen.append(kwargs)
-            return CatalogResult(total=0, limit=0, offset=0, models=[])
-
-        monkeypatch.setattr("lilbee.catalog.query.get_catalog", fake_get_catalog)
-        catalog_browse(task="chat", featured=True, max_fit="fits")
-        assert callable(seen[0]["fit_filter"])
-        assert callable(seen[0]["warm_fit"])
-
-    def test_browse_skips_host_probe_without_max_fit(self, isolated_env, mock_svc):
-        """The agent surface reads host memory only when a fit was asked for."""
-        with mock.patch("lilbee.mcp_server.fit_budget") as probe:
-            result = catalog_browse(task="chat", featured=True)
-        probe.assert_not_called()
-        assert result["total"] > 0
+    def test_browse_max_fit_keeps_a_model_that_was_not_judged(self, isolated_env, mock_svc):
+        """No answer is no refusal, so a fresh computer still lists its models."""
+        everything = catalog_browse(task="chat", featured=True)
+        with mock.patch("lilbee.app.fit.fit_judge", return_value=judge_with(nothing_kept())):
+            result = catalog_browse(task="chat", featured=True, max_fit="fits")
+        assert result["total"] == everything["total"] > 0
 
     def test_browse_omits_chat_model_when_filtered_to_chat_only_role(self, isolated_env, mock_svc):
         """task=rerank never returns chat models even with no other filters."""
@@ -4152,7 +4052,7 @@ class TestCatalogBrowseMcp:
         """A ValueError from get_catalog surfaces as the uniform error envelope."""
         with mock.patch("lilbee.catalog.query.get_catalog", side_effect=ValueError("bad filter")):
             result = catalog_browse(task="embedding", featured=True)
-        assert result == {"error": "bad filter"}
+        assert result == {"error": UNEXPECTED_FAILURE_MESSAGE}
 
 
 # Tool families whose registration depends on ambient state: ``wiki_`` on
@@ -4561,8 +4461,6 @@ class TestImportDataset:
     async def test_an_import_that_cannot_open_its_sync_lock_returns_an_error(
         self, dataset_store, tmp_path
     ):
-        from lilbee.core.config import active_config
-
         out = tmp_path / "pages.jsonl"
         out.write_text(
             '{"source":"new.pdf","page":1,"text":"body","content_type":"pdf"}\n', encoding="utf-8"
@@ -4573,7 +4471,7 @@ class TestImportDataset:
 
         assert result == {
             "error": (
-                f"Cannot change the library: {active_config().data_root / 'sync.lock'} "
+                f"Cannot change the library: {Path('<data folder>') / 'sync.lock'} "
                 "cannot be locked ([Errno 24] Too many open files). "
                 "Close some programs or raise the limit of open files, then try again."
             )
@@ -4588,7 +4486,7 @@ class TestImportDataset:
         svc_mod.set_services(
             make_mock_services(store=dataset_store, embedder=_ProgressStubEmbedder())
         )
-        ctx = MagicMock()
+        ctx = MagicMock(spec_set=Context)
         ctx.report_progress = AsyncMock()
 
         result = await import_dataset(str(out), ctx=ctx)
@@ -4615,7 +4513,9 @@ class TestImportDataset:
     @pytest.mark.parametrize(
         "failure",
         [
-            ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND),
+            for_client(
+                ProviderError("The embedder is not available.", kind=ProviderErrorKind.NOT_FOUND)
+            ),
             TokenCountError(),
         ],
         ids=["provider-error", "token-count-error"],

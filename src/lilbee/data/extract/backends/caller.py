@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, NamedTuple, ParamSpec, TypeVar
 
 from lilbee.app.services import scoped_services, services_scope
+from lilbee.core.client_text import for_client
 from lilbee.core.config import config_scope
 from lilbee.core.config.context import library_config
 
@@ -65,7 +66,8 @@ def bind_caller(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         if held is not None:
             live = held()
             if live is None:
-                raise RuntimeError("The lilbee instance that made this request is gone.")
+                gone = "The lilbee instance that made this request is gone."
+                raise for_client(RuntimeError(gone), f"{gone} Send the request again.")
             scope = services_scope(live)
         with config_scope(config), scope:
             return fn(*args, **kwargs)

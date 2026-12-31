@@ -23,6 +23,7 @@ from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.query import get_catalog, listed_models
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelTask
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.messages import in_app
 from lilbee.cli.tui.screens import catalog as catalog_screen
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_grouping import PICKS_SECTION_HEADING, listed_sections
@@ -56,7 +57,7 @@ UNREAD_NPU = host_caps.collect(
     system="Windows", machine="AMD64", cpu_info={}, nvidia=None, accel_devices=None
 )
 HEADING = "NPU models (Lemonade)"
-INSTALL_MARK = "lilbee engine install lemonade"
+INSTALL_MARK = "/engine install lemonade"
 HUB_ROWS = 30
 WORD = CHAT_REFS[0].split(":")[0]
 
@@ -196,7 +197,7 @@ def test_the_notes_of_a_model_list(
     _browse(monkeypatch, host, installed=installed)
     source = engine_service.read_engines().list_sources[EngineName.LEMONADE]
     assert source.requirement == requirement
-    assert step in source.install_step
+    assert step in in_app(source.install_step)
     assert bool(source.install_step) is bool(step)
 
 

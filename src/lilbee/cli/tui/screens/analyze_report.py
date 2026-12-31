@@ -301,7 +301,7 @@ class AnalyzeReportScreen(Screen[None]):
             return
         yield Static(msg.ANALYZE_FAILED_TITLE, classes="analyze-heading")
         table = _table("analyze-failed", msg.ANALYZE_COL_FILE, msg.ANALYZE_COL_REASON)
-        table.add_rows((failure.file, _short_reason(failure.error)) for failure in failed)
+        table.add_rows((item.file, _short_reason(msg.in_app(item.error))) for item in failed)
         yield table
 
     def _compose_recommendation(self) -> ComposeResult:

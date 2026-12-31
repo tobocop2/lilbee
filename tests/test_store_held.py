@@ -64,7 +64,7 @@ def _failed(digest: str, reason: str = _REASON) -> HeldRecord:
 
 
 def _removed(digest: str) -> HeldRecord:
-    return HeldRecord(HeldOut.REMOVED, digest, REMOVED_REASON)
+    return HeldRecord(HeldOut.REMOVED, digest, REMOVED_REASON, client_reason=REMOVED_REASON)
 
 
 def _listed(store: Store) -> list[str]:

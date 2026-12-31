@@ -12,6 +12,7 @@ import re
 import sys
 from pathlib import Path
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.devices import AMD_BACKENDS, FleetDevice
@@ -182,14 +183,17 @@ def _assert_rocblas_covers_enumerated_devices(binary: Path, devices: list[FleetD
             _HSA_OVERRIDE_VAR,
         )
         return
-    raise ProviderError(
-        f"The AMD GPU of this computer is {', '.join(sorted(host))}, but this engine build ships "
-        f"GPU kernels only for: {', '.join(sorted(shipped))}. The engine would start and "
-        "then abort at the first matrix multiplication, so it is refused up front.\n"
-        f"If the card is a near miss of a shipped target, set {_HSA_OVERRIDE_VAR} to that "
-        f"target's version (a gfx1031 card runs the gfx1030 kernels with "
-        f"{_HSA_OVERRIDE_VAR}=10.3.0). Otherwise install lilbee's Vulkan build, which "
-        "supports AMD cards ROCm does not."
+    raise for_client(
+        ProviderError(
+            f"The AMD GPU of this computer is {', '.join(sorted(host))}, but this engine build "
+            "ships "
+            f"GPU kernels only for: {', '.join(sorted(shipped))}. The engine would start and "
+            "then abort at the first matrix multiplication, so it is refused up front.\n"
+            f"If the card is a near miss of a shipped target, set {_HSA_OVERRIDE_VAR} to that "
+            f"target's version (a gfx1031 card runs the gfx1030 kernels with "
+            f"{_HSA_OVERRIDE_VAR}=10.3.0). Otherwise install lilbee's Vulkan build, which "
+            "supports AMD cards ROCm does not."
+        )
     )
 
 
@@ -226,15 +230,19 @@ def assert_rocm_devices_usable(binary: Path, devices: list[FleetDevice], probe_o
             device_probe_diagnostic(probe_output),
         )
         return
-    raise ProviderError(
-        "The engine links the ROCm/HIP runtime and this computer has an AMD GPU, but it "
-        "enumerated no device, so GPU work would silently fall back to CPU.\n"
-        f"The engine reported: {device_probe_diagnostic(probe_output)}\n"
-        "Likely causes: the ROCm user-space version does not match the amdgpu kernel "
-        "driver; the GPU's gfx target is not supported by this ROCm build (check with "
-        "'rocminfo'); no read/write permission on /dev/kfd (the user is usually added "
-        "to the 'render' and 'video' groups); or a restrictive ROCR_VISIBLE_DEVICES or "
-        f"HIP_VISIBLE_DEVICES.{_rocm_support_facts(binary)}\n"
-        f"The engine is {binary}. To start anyway, install another engine pack (the "
-        "Vulkan or CPU build), or set n_gpu_layers to 0 to run on the CPU."
+    raise for_client(
+        ProviderError(
+            "The engine links the ROCm/HIP runtime and this computer has an AMD GPU, but it "
+            "enumerated no device, so GPU work would silently fall back to CPU.\n"
+            f"The engine reported: {device_probe_diagnostic(probe_output)}\n"
+            "Likely causes: the ROCm user-space version does not match the amdgpu kernel "
+            "driver; the GPU's gfx target is not supported by this ROCm build (check with "
+            "'rocminfo'); no read/write permission on /dev/kfd (the user is usually added "
+            "to the 'render' and 'video' groups); or a restrictive ROCR_VISIBLE_DEVICES or "
+            f"HIP_VISIBLE_DEVICES.{_rocm_support_facts(binary)}\n"
+            f"The engine is {binary}. To start anyway, install another engine pack (the "
+            "Vulkan or CPU build), or set n_gpu_layers to 0 to run on the CPU."
+        ),
+        "The engine found no GPU that it can use, so it did not start. Check the server logs for "
+        "details.",
     )

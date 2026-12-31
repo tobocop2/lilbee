@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import reset_ingest_pool_size
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
 from lilbee.data import offload
 from lilbee.providers.base import ProviderError
@@ -327,5 +328,5 @@ async def test_a_fleet_probe_bug_reaches_the_user_as_a_sync_error_frame(
     events = [event async for event in handlers.sync_stream()]
     errors = [event for event in events if event.startswith("event: error")]
     assert len(errors) == 1
-    assert "replica knob is not a number" in errors[0]
+    assert UNEXPECTED_FAILURE_MESSAGE in errors[0]
     assert not [event for event in events if event.startswith("event: done")]

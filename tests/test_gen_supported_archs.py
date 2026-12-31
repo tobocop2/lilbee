@@ -29,6 +29,27 @@ def tool() -> ModuleType:
     return _load(TOOL)
 
 
+_CORE = "mistralrs-core/src"
+_GGUF_ROUTES = {
+    f"{_CORE}/gguf/mod.rs": "pub enum GGUFArchitecture {\n    Alpha,\n}",
+    f"{_CORE}/gguf/normal_registry.rs": (
+        "impl FromStr for CanonicalGgufArchitecture {\n"
+        ' match v { "beta-moe" => Ok(a),\n _ => Err(e), } }'
+    ),
+    f"{_CORE}/gguf/multimodal_vision_registry.rs": (
+        'require_architecture(architecture, "gamma", "proj")?;\n'
+        "fn require_architecture(architecture: &str, expected: &str) {}"
+    ),
+    f"{_CORE}/gguf/qwen4exp.rs": 'pub(crate) const ARCHITECTURE: &str = "delta";',
+    f"{_CORE}/pipeline/gguf.rs": (
+        'if architecture.eq_ignore_ascii_case("epsilon") {}\n'
+        "match architecture.as_str() {\n"
+        ' "zeta" => (a),\n "eta" | "theta" => (b),\n'
+        ' architecture => { bail!("not this one") } }'
+    ),
+}
+
+
 def _loader(*arms: str) -> str:
     body = "\n".join(arms)
     return f"fn from_causal_lm_name(name: &str) {{ match name {{\n{body}\nother => bail!() }} }}"
@@ -54,13 +75,40 @@ def test_mistral_reads_every_name_of_a_match_arm(tool: ModuleType) -> None:
                 '"ThirdModel"\n| "FourthModel"\n=> Ok(c),',
             ),
             f"{folder}/embedding_loaders.rs": _loader('"EmbedModel" => Ok(d),'),
-            "mistralrs-core/src/gguf/mod.rs": "pub enum GGUFArchitecture {\n    Alpha,\n}",
+            **_GGUF_ROUTES,
         }
     )
     sets = tool.mistral_sets(source)
     vision = {"FirstModel", "SecondModel", "ThirdModel", "FourthModel"}
     assert sets["MISTRALRS_VISION_CLASSES"] == vision
     assert sets["MISTRALRS_CHAT_CLASSES"] == vision | {"OneModel"}
+
+
+def _mistral_source(tool: ModuleType, routes: dict[str, str]) -> object:
+    folder = "mistralrs-core/src/pipeline/loaders"
+    loaders = ("normal_loaders", "multimodal_loaders", "embedding_loaders")
+    files = {f"{folder}/{name}.rs": _loader('"OneModel" => Ok(a),') for name in loaders}
+    return tool.Source(files | routes)
+
+
+def test_mistral_reads_the_gguf_names_of_every_load_route(tool: ModuleType) -> None:
+    sets = tool.mistral_sets(_mistral_source(tool, _GGUF_ROUTES))
+    # "epsilon" is the direct text loader, which refuses the window flag chat gets.
+    assert sets["MISTRALRS_GGUF_ARCHS"] == {"alpha", "beta-moe", "delta"}
+    assert sets["MISTRALRS_GGUF_VISION_ARCHS"] == {"gamma", "zeta", "eta", "theta"}
+
+
+@pytest.mark.parametrize("route", sorted(_GGUF_ROUTES))
+def test_a_gguf_route_that_names_nothing_stops_the_generator(tool: ModuleType, route: str) -> None:
+    emptied = {
+        "mod.rs": "pub enum GGUFArchitecture {\n}",
+        "normal_registry.rs": "impl FromStr for CanonicalGgufArchitecture { _ => Err(e) }",
+        "multimodal_vision_registry.rs": "",
+        "qwen4exp.rs": "",
+        "gguf.rs": "match architecture.as_str() { architecture => {} }",
+    }[route.rpartition("/")[2]]
+    with pytest.raises(SystemExit, match="no architecture name"):
+        tool.mistral_sets(_mistral_source(tool, _GGUF_ROUTES | {route: emptied}))
 
 
 def test_mlx_reads_a_module_that_imports_its_model(tool: ModuleType) -> None:

@@ -46,6 +46,7 @@ _ENGINE_SETS: dict[str, tuple[str, ...]] = {
     "ik_llama.cpp": ("IK_LLAMA_ARCHS",),
     "mistral.rs": (
         "MISTRALRS_GGUF_ARCHS",
+        "MISTRALRS_GGUF_VISION_ARCHS",
         "MISTRALRS_CHAT_CLASSES",
         "MISTRALRS_EMBED_CLASSES",
     ),

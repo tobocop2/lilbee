@@ -56,7 +56,7 @@ The TUI marks an override with a pill on the setting's row: `set by you` for a `
 
 An agent changes settings over MCP on its own, with no person in between. So a setting that names a folder, a program or an address takes no change over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. `lilbee_settings_set` and `lilbee_settings_reset` refuse the whole call when it holds one of them, and the error says where a person changes it. An agent can still read the ones that `lilbee_settings_list` shows.
 
-`lilbee_init` opens the folder that an agent names. The session then takes the `config.toml` of that folder without these nine settings, and also later, when the file changes. It keeps its own values, `documents_dir` is the documents folder of the opened library, and the linked folders of the file are not opened. An environment variable that you set still applies. The `warning` of the answer names each ignored setting. If you start lilbee on that folder yourself, every setting of the file applies.
+`lilbee_init` opens the folder that an agent names. The session then takes the `.lilbee/config.toml` of that folder without these nine settings, and also later, when the file changes. It keeps its own values, `documents_dir` is the documents folder of the opened library, and the linked folders of the file are not opened. An environment variable that you set still applies. The `warning` of the answer names each ignored setting. If you start lilbee on that folder yourself, every setting of the file applies.
 
 `PATCH /api/config` and `POST /api/config/reset` refuse three of them. `llama_server_path` and `crawl_browser_extra_args` decide which program lilbee starts, so a person sets them at the computer that runs lilbee: in the TUI, with `lilbee settings set`, in the config file or in the environment. `lilbee add` and `lilbee remove` maintain `linked_roots`.
 
@@ -73,7 +73,6 @@ An agent changes settings over MCP on its own, with no person in between. So a s
 | Setting | Environment | Type | Default | TUI | MCP | HTTP | CLI | Advanced | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `chat_model` | `LILBEE_CHAT_MODEL` | `str` | *(empty)* | picker | yes | role API | `lilbee model use chat REF` | no | LLM used for chat generation (vision and reranking are separate slots). |
-| `choose_engine_on_pick` | `LILBEE_CHOOSE_ENGINE_ON_PICK` | `bool` | `true` | Engines tab | yes | yes | `lilbee settings set` | no | Ask which engine runs a model when you pick it in the model picker (off = the picked model uses its saved engine, or auto). |
 | `embedding_model` | `LILBEE_EMBEDDING_MODEL` | `str` | *(empty)* | picker | yes | role API | `lilbee use-embedder REF` | no | Model used to embed document chunks. |
 | `include_uncensored` | `LILBEE_INCLUDE_UNCENSORED` | `bool` | `false` | yes | yes | yes | `lilbee settings set` | no | Recommend safety-stripped models in Picks and Discover (browse and search always list them). |
 | `reranker_model` | `LILBEE_RERANKER_MODEL` | `str` | *(empty)* | picker | yes | role API | `lilbee model use rerank REF` | no | Cross-encoder model for result reranking (empty = off). |

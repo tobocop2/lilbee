@@ -135,9 +135,6 @@ class TestSubstituteForARole:
         with patch.object(engine_choice, "installed_engines", lambda: TEI_ONLY):
             assert _best_installed_local_ref(ModelTask.CHAT) is None
 
-    def test_an_opt_in_engine_is_no_substitute_until_the_user_chose_it(self, repo) -> None:
+    def test_the_one_engine_that_loads_a_folder_model_makes_it_a_substitute(self, repo) -> None:
         with patch.object(engine_choice, "installed_engines", lambda: TEI_ONLY):
-            assert _best_installed_local_ref(ModelTask.EMBEDDING) is None
-            saved = f'{{"{SAFETENSORS_EMBED}": "tei"}}'
-            with patch.object(cfg, "engine_choices", saved):
-                assert _best_installed_local_ref(ModelTask.EMBEDDING) == SAFETENSORS_EMBED
+            assert _best_installed_local_ref(ModelTask.EMBEDDING) == SAFETENSORS_EMBED

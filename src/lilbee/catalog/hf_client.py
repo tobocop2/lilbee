@@ -34,7 +34,7 @@ from lilbee._hub_load import HubSettingError, hub_load
 from lilbee.catalog.compat import file_header
 from lilbee.catalog.content import is_helper_model, is_safety_stripped
 from lilbee.catalog.formats import formats_from_tags, hf_listing_params, select_files
-from lilbee.catalog.header_probe import ExpertLayout, hub_address_problem, is_web_address
+from lilbee.catalog.header_probe import hub_address_problem, is_web_address
 from lilbee.catalog.models import (
     CatalogModel,
     HfGgufMeta,
@@ -56,6 +56,7 @@ from lilbee.catalog.types import (
     ReadFailure,
     read_failure_text,
 )
+from lilbee.core.client_text import split_text
 from lilbee.providers.base import is_header_safe
 from lilbee.runtime.cancellation import STOP_POLL_S
 from lilbee.runtime.daemon_call import DaemonCall
@@ -76,9 +77,6 @@ _HF_TOKEN_ENV = ("LILBEE_HF_TOKEN", "HF_TOKEN")
 # the final download failure with a clear message, so per-attempt warnings
 # are noise.
 _HUB_RESUME_TEXT = "Trying to resume download"
-# Seconds an expert layout read from a GGUF header stays cached, unreadable answers too.
-_LAYOUT_TTL_S = 600
-_LAYOUT_CACHE_SIZE = 512
 
 _HF_SUPPRESS_SUBSTRINGS = (
     "unauthenticated requests to the HF Hub",
@@ -554,9 +552,6 @@ class HfClient:
         self._cache: dict[str, tuple[float, HfPage]] = {}
         self._cache_lock = threading.Lock()
         self._arch_cache: dict[str, str] = {}
-        self._layout_cache: TTLCache[tuple[str, str], ExpertLayout] = TTLCache(
-            maxsize=_LAYOUT_CACHE_SIZE, ttl=_LAYOUT_TTL_S
-        )
         self._engine_cache: dict[str, tuple[float, list[CatalogModel]]] = {}
         self._repo_cache: dict[tuple[str, ModelFormat], tuple[float, CatalogModel | None]] = {}
         self._card_cache: TTLCache[str, CardRead] = TTLCache(
@@ -574,16 +569,6 @@ class HfClient:
     def cache_arch(self, ref: str, architecture: str) -> None:
         """Record *architecture* for *ref* in the per-instance cache."""
         self._arch_cache[ref] = architecture
-
-    def get_cached_layout(self, repo: str, filename: str) -> ExpertLayout | None:
-        """The cached expert layout of *filename* in *repo*, or None if not cached."""
-        with self._cache_lock:
-            return self._layout_cache.get((repo, filename))
-
-    def cache_layout(self, repo: str, filename: str, layout: ExpertLayout) -> None:
-        """Record the expert *layout* of *filename* in *repo* for ten minutes."""
-        with self._cache_lock:
-            self._layout_cache[(repo, filename)] = layout
 
     def fetch_models(
         self,
@@ -739,7 +724,8 @@ class HfClient:
         )
         architecture = file_header(repo, name).architecture if name else ""
         if not architecture:
-            raise HubReadError("The header of its model file could not be read.")
+            unread = "The header of its model file could not be read."
+            raise HubReadError(split_text(unread, f"{unread} Try again, or pick another model."))
         return architecture
 
     def fetch_engine_models(self, engine: ListsModels) -> list[CatalogModel]:

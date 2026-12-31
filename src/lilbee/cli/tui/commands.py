@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from textual.command import CommandInput, Hit, Hits, Provider
@@ -182,17 +181,17 @@ class LilbeeCommandProvider(Provider):
         # Route through LilbeeApp.set_active_model so model-bar / scope chip
         # / status bar subscribers (settings_changed_signal) refresh.
         # circular: commands -> model_pick -> app -> commands
-        from lilbee.cli.tui.widgets.model_pick import offer_missing_engine
+        from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 
         app = self._app
-        if offer_missing_engine(app, attr, value, partial(self._set_model, attr, value)):
-            return
-        if app.set_active_model(attr, value) is None:
-            return
-        display = display_label_for_ref(value) or "off"
-        app.notify(f"{attr}: {display}")
-        if attr == "chat_model":
-            app.title = msg.app_title(value)
+
+        def used() -> None:
+            display = display_label_for_ref(value) or "off"
+            app.notify(f"{attr}: {display}")
+            if attr == "chat_model":
+                app.title = msg.app_title(value)
+
+        apply_model_pick(app, key=attr, ref=value, on_done=used, reload_worker=False)
 
     def _action_delete_document(self) -> None:
         """Jump to Chat with /delete prefilled; Tab there completes file names."""

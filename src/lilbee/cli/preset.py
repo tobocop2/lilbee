@@ -25,6 +25,7 @@ from lilbee.app.presets import (
 from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
 from lilbee.cli.helpers import json_output
+from lilbee.core.client_text import FULL_SIDE
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
@@ -70,7 +71,7 @@ def _guard(action: Callable[[], _T]) -> _T:
 def _emit(model: BaseModel, human: Callable[[], None]) -> None:
     """Print *model* as JSON in JSON mode, else run *human*."""
     if cfg.json_mode:
-        json_output(model.model_dump(mode="json"))
+        json_output(model.model_dump(mode="json", context=FULL_SIDE))
     else:
         human()
 

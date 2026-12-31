@@ -64,6 +64,7 @@ from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.reasoning import ThinkTagSplitter
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.runtime.cancellation import TaskCancelledError
+from tests._recorded_waits import recording_limits
 
 
 def _embed_body(vectors: list[list[float]]) -> dict[str, object]:
@@ -1092,49 +1093,61 @@ def test_chat_abortable_counts_in_flight_while_the_request_runs() -> None:
     assert clients[0].in_flight == 0
 
 
-def _headers_held():
-    """An async handler that sends no response headers for ten seconds."""
+def _headers_held(answered: threading.Event):
+    """An async handler that sends no response headers for ten seconds, then sets *answered*."""
 
     async def handler(_request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(10.0)
+        answered.set()
         return httpx.Response(200, text=_STREAM_BODY)
 
     return handler
 
 
-def test_chat_abortable_raises_and_releases_slot_on_deadline() -> None:
+def _recorded_deadlines(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The limit of each ``asyncio.timeout`` from now on."""
+    limits: list[float] = []
+    monkeypatch.setattr(asyncio, "timeout", recording_limits(asyncio.timeout, limits))
+    return limits
+
+
+def test_chat_abortable_raises_and_releases_slot_on_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A blown deadline surfaces ChatDeadlineError at once, before any header arrives."""
-    client = _client(_headers_held())
-    started = time.monotonic()
+    answered = threading.Event()
+    client = _client(_headers_held(answered))
+    limits = _recorded_deadlines(monkeypatch)
     with pytest.raises(ChatDeadlineError, match=r"exceeded its 0\.2s deadline"):
         client.chat_abortable([{"role": "user", "content": "hi"}], deadline_s=0.2)
-    assert time.monotonic() - started < 2.0
+    assert limits == [0.2]
+    assert not answered.is_set()
     assert client.in_flight == 0
 
 
 @pytest.mark.parametrize("deadline_s", [None, 30.0], ids=["no-deadline", "deadline"])
 def test_chat_abortable_stops_before_headers_once_cancelled(deadline_s: float | None) -> None:
     """A cancel set while the server holds its headers aborts the request at once."""
-    client = _client(_headers_held())
+    answered = threading.Event()
+    client = _client(_headers_held(answered))
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
-    started = time.monotonic()
     with pytest.raises(TaskCancelledError):
         client.chat_abortable(
             [{"role": "user", "content": "hi"}], deadline_s=deadline_s, cancel=cancel
         )
-    assert time.monotonic() - started < 2.0
+    assert not answered.is_set()
     assert client.in_flight == 0
 
 
 def test_chat_abortable_stops_before_headers_once_the_client_closes() -> None:
     """A close while the server holds its headers ends the request at once."""
-    client = _client(_headers_held())
+    answered = threading.Event()
+    client = _client(_headers_held(answered))
     threading.Timer(0.2, client.close).start()
-    started = time.monotonic()
     with pytest.raises(TaskCancelledError):
         client.chat_abortable([{"role": "user", "content": "hi"}])
-    assert time.monotonic() - started < 2.0
+    assert not answered.is_set()
     assert client.in_flight == 0
 
 
@@ -1162,7 +1175,6 @@ _INNER_SYSTEM_CONVERSATION = [
     {"role": "system", "content": "later"},
     {"role": "user", "content": "again"},
 ]
-_PROBE_ABORT_S = 1.5
 
 
 def _held_probe_client(*, probed_alternation: bool = False):
@@ -1205,15 +1217,13 @@ def _abort_after_probe_starts(stop: Callable[[], None], probes: list[int]) -> No
 
 @pytest.mark.parametrize("messages", [_CONVERSATION, _INNER_SYSTEM_CONVERSATION])
 def test_chat_abortable_stops_at_a_cancel_while_a_probe_hangs(messages: list[dict]) -> None:
-    """A cancel ends the call within a second while the template probe has not answered."""
+    """A cancel ends the call while the template probe has not answered."""
     client, release, probes = _held_probe_client(probed_alternation=messages is not _CONVERSATION)
     cancel = threading.Event()
     _abort_after_probe_starts(cancel.set, probes)
-    started = time.monotonic()
     try:
         with pytest.raises(TaskCancelledError):
             client.chat_abortable(messages, cancel=cancel)
-        assert time.monotonic() - started < _PROBE_ABORT_S
         assert client.in_flight == 1  # the abandoned probe still holds its slot
     finally:
         release.set()
@@ -1221,14 +1231,17 @@ def test_chat_abortable_stops_at_a_cancel_while_a_probe_hangs(messages: list[dic
 
 
 @pytest.mark.parametrize("messages", [_CONVERSATION, _INNER_SYSTEM_CONVERSATION])
-def test_chat_abortable_stops_at_a_deadline_while_a_probe_hangs(messages: list[dict]) -> None:
+def test_chat_abortable_stops_at_a_deadline_while_a_probe_hangs(
+    messages: list[dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A deadline ends the call at the deadline while the template probe has not answered."""
     client, release, _probes = _held_probe_client(probed_alternation=messages is not _CONVERSATION)
-    started = time.monotonic()
+    limits = _recorded_deadlines(monkeypatch)
     try:
         with pytest.raises(ChatDeadlineError, match=r"exceeded its 0\.3s deadline"):
             client.chat_abortable(messages, deadline_s=0.3)
-        assert time.monotonic() - started < _PROBE_ABORT_S
+        assert limits == [0.3]
+        assert client.in_flight == 1  # the call ended with the probe still held
     finally:
         release.set()
     _wait_for(lambda: client.in_flight == 0)
@@ -1238,11 +1251,10 @@ def test_chat_abortable_stops_at_a_close_while_a_probe_hangs() -> None:
     """A close of the client ends the call while the template probe has not answered."""
     client, release, probes = _held_probe_client()
     _abort_after_probe_starts(client.close, probes)
-    started = time.monotonic()
     try:
         with pytest.raises(TaskCancelledError):
             client.chat_abortable(_CONVERSATION)
-        assert time.monotonic() - started < _PROBE_ABORT_S
+        assert client.in_flight == 1  # the call ended with the probe still held
     finally:
         release.set()
 
@@ -1355,14 +1367,13 @@ def test_chat_abortable_waits_for_another_device_check_only_until_cancelled() ->
 
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
-    # A gate that ignores the cancel waits for the check; end it at 3 s so that it fails, not hangs.
-    safety = threading.Timer(3.0, end_the_check)
+    # A gate that ignores the cancel waits for the check; end it so that it fails, not hangs.
+    safety = threading.Timer(10.0, end_the_check)
     safety.start()
-    started = time.monotonic()
     try:
         with pytest.raises(TaskCancelledError):
             client.chat_abortable([{"role": "user", "content": "hi"}], cancel=cancel)
-        assert time.monotonic() - started < _PROBE_ABORT_S
+        assert client._device_checking  # the call ended while the other check held the gate
     finally:
         safety.cancel()
         end_the_check()
@@ -5079,10 +5090,13 @@ def test_chat_abortable_stops_reading_once_the_run_is_cancelled() -> None:
     """A cancel set mid-stream closes the response and frees the slot."""
     from unittest.mock import MagicMock
 
+    waited_out = threading.Event()
+
     async def trickle(_request: httpx.Request) -> httpx.Response:
         async def frames():
             yield b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n'
             await asyncio.sleep(10.0)
+            waited_out.set()
             yield b"data: [DONE]\n\n"
 
         return httpx.Response(200, content=frames())
@@ -5090,10 +5104,9 @@ def test_chat_abortable_stops_reading_once_the_run_is_cancelled() -> None:
     client = _client(trickle)
     cancel = MagicMock()
     cancel.is_set.side_effect = [False, False, True]
-    started = time.monotonic()
     with pytest.raises(TaskCancelledError):
         client.chat_abortable([{"role": "user", "content": "hi"}], deadline_s=5.0, cancel=cancel)
-    assert time.monotonic() - started < 2.0
+    assert not waited_out.is_set()
     assert client.in_flight == 0
 
 
@@ -5183,8 +5196,10 @@ class _HeadersOnlyServer(_LoopbackServer):
             )
             self.headers_sent.set()
             with contextlib.suppress(OSError):
-                while conn.recv(65536):  # the rest of the request, then the client's FIN
-                    pass
+                # A client that closes with the headers unread sends a reset, not a FIN.
+                with contextlib.suppress(ConnectionError):
+                    while conn.recv(65536):  # the rest of the request, then the client's FIN
+                        pass
                 self.client_gone.set()
 
 

@@ -62,6 +62,8 @@ OVERRIDE = (None, IK, M, OV)
 
 
 def _default(host, fmt, installed):
+    if fmt in (OVF, ST):
+        return next((e for e in EngineName if e in installed and fmt in installed[e]), None)
     order = []
     if host.os is HostOS.MACOS and host.arch is HostArch.ARM64:
         order.append(M)
@@ -178,25 +180,28 @@ def test_not_installed_with_no_fallback_names_the_format() -> None:
 def test_auto_with_no_engine_returns_text_and_require_raises() -> None:
     got = _ask(fmt=ST)
     assert got.name is None
-    assert got.notice == (f"No installed engine loads the safetensors format. {LIST_HINT}")
+    assert got.notice == (
+        "No installed engine loads the safetensors format. "
+        "mistral.rs or tei loads it. Run lilbee engine install mistral.rs."
+    )
     with pytest.raises(NoEngineError, match="No installed engine loads the safetensors") as caught:
         got.require()
     assert caught.value.kind is ProviderErrorKind.BAD_REQUEST
 
 
 def test_auto_names_the_installed_engine_that_loads_a_format_the_default_skips() -> None:
-    got = _ask(fmt=ST, installed={L: LOADS[L], M: {ST}})
+    got = _ask(fmt=MX, installed={L: LOADS[L], M: LOADS[M]})
     assert got.name is None
     assert got.notice == (
-        "No engine is chosen by default for the safetensors format. "
+        "No engine is chosen by default for the mlx format. "
         "Choose mlx with lilbee engine prefer. "
         "It applies to every model without its own choice."
     )
 
 
 def test_a_choice_for_no_role_names_prefer_and_never_use() -> None:
-    both = {IK: {ST}, M: {ST}}
-    got = _ask(fmt=ST, installed=both, model="org/m#safetensors")
+    both = {IK: {MX}, M: {MX}}
+    got = _ask(fmt=MX, installed=both, model="org/m#mlx")
     assert got.name is None
     assert got.notice is not None
     assert f"Choose {IK} or {M} with lilbee engine prefer." in got.notice
@@ -204,21 +209,21 @@ def test_a_choice_for_no_role_names_prefer_and_never_use() -> None:
 
 
 def test_a_choice_for_a_role_names_use_and_prefer() -> None:
-    got = _ask(fmt=ST, installed={M: {ST}}, role=WorkerRole.EMBED, model="org/m#safetensors")
+    got = _ask(fmt=MX, installed={M: LOADS[M]}, role=WorkerRole.EMBED, model="org/m#mlx")
     assert got.notice == (
         "For embed: No engine is chosen by default "
-        "for the safetensors format of org/m#safetensors. "
-        "Choose mlx with lilbee engine use embed org/m#safetensors mlx, "
+        "for the mlx format of org/m#mlx. "
+        "Choose mlx with lilbee engine use embed org/m#mlx mlx, "
         "or with lilbee engine prefer for every model without its own choice."
     )
 
 
 def test_a_preference_that_skips_the_role_names_the_engine_that_serves_it() -> None:
-    adapter = {L: LOADS[L], M: {ST}}
-    got = _ask(fmt=ST, installed=adapter, preferred=L)
+    adapter = {L: LOADS[L], M: LOADS[M]}
+    got = _ask(fmt=MX, installed=adapter, preferred=L)
     assert got.name is None
     assert got.notice == (
-        "Engine llama.cpp cannot load the safetensors format. "
+        "Engine llama.cpp cannot load the mlx format. "
         "No engine is chosen by default. "
         "Choose mlx with lilbee engine prefer. "
         "It applies to every model without its own choice."
@@ -227,16 +232,16 @@ def test_a_preference_that_skips_the_role_names_the_engine_that_serves_it() -> N
 
 def test_a_preference_that_skips_a_role_names_use_and_prefer() -> None:
     got = _ask(
-        fmt=ST,
-        installed={L: LOADS[L], M: {ST}},
+        fmt=MX,
+        installed={L: LOADS[L], M: LOADS[M]},
         preferred=L,
         role=WorkerRole.EMBED,
-        model="org/m#safetensors",
+        model="org/m#mlx",
     )
     assert got.notice is not None
     assert got.notice.endswith(
         "No engine is chosen by default. "
-        "Choose mlx with lilbee engine use embed org/m#safetensors mlx, "
+        "Choose mlx with lilbee engine use embed org/m#mlx mlx, "
         "or with lilbee engine prefer for every model without its own choice."
     )
 

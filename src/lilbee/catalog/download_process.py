@@ -25,6 +25,7 @@ from lilbee.catalog.download import (
 from lilbee.catalog.download_progress import ProgressCallback
 from lilbee.catalog.hf_client import HfToken, hub_resumes_to
 from lilbee.catalog.models import CatalogModel
+from lilbee.core.client_text import for_client, full_text, recorded
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 if TYPE_CHECKING:
@@ -285,7 +286,7 @@ def download_in_subprocess(
                 STALL_ATTEMPTS,
                 f"Transfer of {entry.hf_repo} stalled with almost no data arriving",
             )
-    raise RuntimeError(_stalled_download_message(entry.hf_repo))
+    raise for_client(RuntimeError(_stalled_download_message(entry.hf_repo)))
 
 
 def _stalled_download_message(hf_repo: str) -> str:
@@ -417,8 +418,10 @@ def _relay_until_done(
 
 def _died_silently(entry: CatalogModel, worker: _Worker) -> RuntimeError:
     """The error for a child that exited without reporting a verdict."""
-    return RuntimeError(
-        f"Download of {entry.hf_repo} stopped: its process exited with code {worker.exitcode}."
+    return for_client(
+        RuntimeError(
+            f"Download of {entry.hf_repo} stopped: its process exited with code {worker.exitcode}."
+        )
     )
 
 
@@ -446,7 +449,8 @@ def _apply(
         return None
     if message.kind == "done":
         return Path(message.path)
-    raise _ERRORS_BY_NAME.get(message.error_type, RuntimeError)(message.message)
+    error = _ERRORS_BY_NAME.get(message.error_type, RuntimeError)(full_text(message.message))
+    raise for_client(error, str(message.message))
 
 
 def _stop_worker(worker: _Worker) -> None:
@@ -506,7 +510,7 @@ def _run_download_child(
             )
         conn.send(_Done(kind="done", path=str(path)))
     except Exception as exc:
-        conn.send(_Failed(kind="failed", error_type=type(exc).__name__, message=str(exc)))
+        conn.send(_Failed(kind="failed", error_type=type(exc).__name__, message=recorded(exc)))
 
 
 def _silence_output() -> None:

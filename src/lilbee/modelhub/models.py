@@ -16,7 +16,9 @@ from rich.text import Text
 from lilbee.catalog.refs import model_format
 from lilbee.catalog.runnable import session_host
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import full_text
 from lilbee.core.config.model import cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.added_servers import (
     added_server_ref,
@@ -122,8 +124,9 @@ def pick_default_model(ram_gb: float, *, hf_client: "HfClient") -> ModelInfo:
     catalog = _get_model_catalog(hf_client=hf_client)
     if not catalog:
         raise RuntimeError(
-            "Could not reach HuggingFace to choose a chat model. "
-            "Check your connection, or pull one explicitly with 'lilbee model pull <ref>'."
+            "Could not reach HuggingFace to choose a chat model. Check your connection, or "
+            + remedy(Step.CHOOSE_MODEL, "pull one explicitly with 'lilbee model pull <ref>'")
+            + "."
         )
     eligible = [m for m in catalog if m.min_ram_gb <= ram_gb]
     if not eligible:
@@ -172,9 +175,10 @@ def display_model_picker(
 
 
 _CHAT_SERVER_REFUSAL = "Chat model '{model}' cannot answer: {reason}."
-NO_CHAT_MODEL_GUIDANCE = (
-    "No chat model is installed. Run 'lilbee model pull <model>' to install one, "
-    "or run 'lilbee' in a terminal to pick from the model catalog."
+NO_CHAT_MODEL_GUIDANCE = "No chat model is installed. " + remedy(
+    Step.INSTALL_FIRST_MODEL,
+    "Run 'lilbee model pull <model>' to install one, "
+    "or run 'lilbee' in a terminal to pick from the model catalog.",
 )
 
 
@@ -277,7 +281,7 @@ def pull_with_progress(
                 progress.update(ptask, total=total, completed=downloaded, detail="")
 
         def _on_retry(text: str) -> None:
-            progress.update(ptask, detail=text)
+            progress.update(ptask, detail=full_text(text))
 
         manager.pull(
             model,
@@ -289,7 +293,7 @@ def pull_with_progress(
         )
     warning = join_warnings(*notices, ensure_vision_projector(model, warn_unreadable=True))
     if warning is not None:
-        console.print(f"Warning: {warning}", soft_wrap=True)
+        console.print(f"Warning: {full_text(warning)}", soft_wrap=True)
     console.print(f"Model '{model}' ready.", soft_wrap=True)
 
 
@@ -401,4 +405,4 @@ def _refuse_a_model_with_no_engine() -> None:
         outdated=outdated_engines(installed),
     )
     if choice.name is None:
-        raise RuntimeError(choice.notice)
+        raise RuntimeError(full_text(choice.notice or ""))

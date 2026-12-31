@@ -11,6 +11,7 @@ import lilbee.mcp_server as mcp_server
 from lilbee.app.presets import engines_refused_message
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
+from lilbee.core.security import FileLockUnavailableError
 
 KEY = "SENTINEL-mcp-key-9b04"
 LOCAL = "http://127.0.0.1:8000/v1"
@@ -145,10 +146,10 @@ def test_remove_missing_preset():
 
 def test_a_locked_config_file_returns_the_write_failure_text(monkeypatch):
     def locked(*args, **kwargs):
-        raise OSError("locked")
+        raise FileLockUnavailableError("another lilbee process held the lock")
 
     monkeypatch.setattr(settings, "mutate_value", locked)
-    assert "locked" in mcp_server.preset_add_tool("omlx", LOCAL, ["chat"])["error"]
+    assert "held the lock" in mcp_server.preset_add_tool("omlx", LOCAL, ["chat"])["error"]
 
 
 def test_each_write_is_refused_on_http_when_the_flag_is_off(http_mounted):

@@ -7,6 +7,8 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from lilbee.core.client_text import for_client
+
 ThinkingType = Literal["enabled", "disabled"]
 _THINKING_DISABLED = "disabled"
 _THINKING_TYPES: frozenset[str] = frozenset(get_args(ThinkingType))
@@ -154,8 +156,8 @@ class AnthropicThinking(_AnthropicModel):
         if self.type == _THINKING_DISABLED:
             object.__setattr__(self, "budget_tokens", None)
         elif self.budget_tokens is not None and self.budget_tokens < MIN_THINKING_BUDGET_TOKENS:
-            raise ValueError(
-                f"thinking.budget_tokens must be at least {MIN_THINKING_BUDGET_TOKENS}"
+            raise for_client(
+                ValueError(f"thinking.budget_tokens must be at least {MIN_THINKING_BUDGET_TOKENS}")
             )
         return self
 

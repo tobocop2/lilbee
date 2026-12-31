@@ -11,11 +11,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from lilbee.providers.base import ChatResult, FinishReason
+from tests._recorded_waits import recording_limits
 from tests.conformance.preset_check import Setup, fixture_json, recording
 from tests.conformance.record_presets import build_parser, setup_from, token_from
 from tests.conformance.request_set import JSON_ASK
@@ -511,20 +513,32 @@ class TestOverflowStep:
         assert outcome.detail == "kind=context_overflow"
 
     def test_a_step_with_no_answer_fails_at_the_cap(self, tmp_path, monkeypatch) -> None:
-        import time
-
         from tests.conformance import preset_check
 
+        release = threading.Event()
+        answered = threading.Event()
+
         class Hangs:
-            def chat(self, *args: object, **kwargs: object) -> None:
-                time.sleep(5)
+            def chat(self, *args: object, **kwargs: object) -> ChatResult:
+                release.wait(5)
+                answered.set()
+                return ChatResult("late", (), FinishReason.STOP)
 
         monkeypatch.setattr(preset_check, "create_sdk_provider", lambda: Hangs())
         monkeypatch.setattr(preset_check, "_OVERFLOW_CAP_S", 0.2)
+        limits: list[float] = []
+
+        class Recorded(threading.Thread):
+            join = recording_limits(threading.Thread.join, limits)
+
+        monkeypatch.setattr(preset_check, "threading", SimpleNamespace(Thread=Recorded))
         setup = Setup(("chat",), {"chat": "m"})
-        started = time.monotonic()
-        outcome = preset_check._overflow(setup)
-        assert time.monotonic() - started < 2
+        try:
+            outcome = preset_check._overflow(setup)
+            assert not answered.is_set()  # the cap ended the step, not the reply
+            assert limits == [0.2]
+        finally:
+            release.set()
         assert not outcome.ok
         assert outcome.detail == "no answer within the cap"
 

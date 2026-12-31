@@ -30,7 +30,9 @@ from lilbee.catalog import (
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui import _silence_stderr_log_handlers
 from lilbee.cli.tui import app as tui_app
+from lilbee.cli.tui.pick_order import PickOrder
 from lilbee.cli.tui.screens.catalog import (
+    _WORKER_FETCH_FAMILIES,
     _WORKER_FETCH_HF,
     _WORKER_FETCH_MORE_HF,
     _WORKER_FETCH_REMOTE,
@@ -2156,12 +2158,14 @@ async def test_chat_slash_set_reranker_model_with_no_value_clears_it():
 
 
 async def test_chat_slash_add_empty_args():
-    """Cover early return when /add has no args."""
+    """/add with no args shows how to use it."""
+    from lilbee.cli.tui import messages as msg
+
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         with patch.object(app.screen, "notify") as mock_notify:
             app.screen._cmd_add("")
-            mock_notify.assert_not_called()
+            mock_notify.assert_called_once_with(msg.CMD_ADD_USAGE, severity="warning")
 
 
 async def test_chat_slash_set_empty_args():
@@ -2811,7 +2815,7 @@ async def test_slash_model_typed_mid_answer_queues_the_switch():
         inp.value = "/model some/ref.gguf"
         with (
             patch.object(screen, "_reload_chat_model_worker") as mock_worker,
-            patch("lilbee.cli.tui.screens.chat.apply_active_model"),
+            patch_model_write(),
         ):
             await pilot.press("enter")
             await pilot.pause()
@@ -6043,6 +6047,7 @@ async def test_chat_stream_response_worker(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -6203,6 +6208,7 @@ async def test_chat_stream_response_reasoning_worker(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -6338,6 +6344,7 @@ async def test_chat_cancel_stream_with_streaming_workers(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -6402,6 +6409,7 @@ async def test_chat_cancel_with_active_worker(mock_svc):
     class FakeToken:
         content: str
         is_reasoning: bool = False
+        canned: bool = False
 
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
@@ -13204,17 +13212,18 @@ async def test_chat_turn_end_stays_quiet_when_the_embedder_is_not_ready():
 async def test_chat_turn_end_checks_embedding_readiness_off_the_ui_thread():
     """A held engine reply at turn end costs the UI thread nothing: the probe runs on a worker."""
     import threading
-    import time
     from unittest.mock import MagicMock
 
     from lilbee.core.config import cfg
 
     callers: list[int] = []
     release = threading.Event()
+    answered = threading.Event()
 
     def held_probe() -> bool:
         callers.append(threading.get_ident())
         release.wait(5.0)
+        answered.set()
         return True
 
     cfg.chat_mode = "search"
@@ -13229,9 +13238,8 @@ async def test_chat_turn_end_checks_embedding_readiness_off_the_ui_thread():
                 patch.object(screen, "_embedding_ready", side_effect=held_probe),
                 patch.object(screen, "_notify_no_results") as mock_notify,
             ):
-                started = time.monotonic()
                 _end_turn(screen, turn)
-                assert time.monotonic() - started < 1.0
+                assert not answered.is_set()  # the turn ended with the probe still held
                 await wait_until(_pilot, lambda: bool(callers))
                 assert callers[0] != threading.get_ident()
                 mock_notify.assert_not_called()
@@ -14319,10 +14327,12 @@ async def test_catalog_search_submit_never_installs_a_model():
             await _pilot.pause()
             screen._active_tab_id_cache = "chat"
             screen._activation_settled = True
-            for _ in range(3):
-                await _pilot.pause()
-            grids = [g for g in screen.query("#grid-chat ModelGrid") if g.rows]
-            assert grids, "chat grid should mount at least one populated ModelGrid"
+            landed = await wait_until(
+                _pilot,
+                lambda: any(g.rows for g in screen.query("#grid-chat ModelGrid")),
+                timeout=10,
+            )
+            assert landed, "chat grid should mount at least one populated ModelGrid"
 
             with (
                 patch.object(screen, "_select_row") as install,
@@ -14355,6 +14365,9 @@ async def test_catalog_search_submit_never_installs_in_list_view():
             screen._refresh_view = lambda: None  # type: ignore[method-assign]
             screen._activation_settled = True
             screen._grid_view = False
+            for worker in [w for w in screen.workers if w.name == _WORKER_FETCH_FAMILIES]:
+                await worker.wait()
+            await _pilot.pause()
             screen._refresh_list()
             await _pilot.pause()
             assert screen._list_widget.option_count, "need rows to prove nothing installs"
@@ -15184,6 +15197,9 @@ class _SyncWorkerApp:
 
     is_running = True
 
+    def __init__(self) -> None:
+        self.model_picks = PickOrder()
+
     def notify(self, *_args, **_kwargs) -> None:
         pass
 
@@ -15438,6 +15454,7 @@ def test_catalog_on_screen_resume_re_arms_only_when_loading():
     screen = CatalogScreen()
     screen._loading_more = False
     screen._search_in_flight = False
+    screen._resume_fits = lambda: None  # no app runs, so no worker can
     with patch.object(screen, "_sync_loading_spinner") as sync:
         screen.on_screen_resume()
         sync.assert_not_called()

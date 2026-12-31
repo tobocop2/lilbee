@@ -16,6 +16,7 @@ from typing import Any
 
 from lilbee.app.ingest import remove_sources_and_forget_in_wiki
 from lilbee.app.services import get_services
+from lilbee.core.client_text import for_client, recorded
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.core.crawl_patterns import exclude_patterns_refusal
@@ -45,6 +46,7 @@ from lilbee.crawler.models import (
 )
 from lilbee.crawler.save import CrawlRecord
 from lilbee.crawler.url_filter import validate_crawl_url, without_userinfo
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.progress import (
     CrawlDoneEvent,
     CrawlPageEvent,
@@ -79,7 +81,7 @@ def _resolve_depth(value: int | None, cfg_ceiling: int | None) -> int | None:
     if effective is None:
         return None
     if effective < 0:
-        raise ValueError("crawl depth must be 0 (seed only) or a positive int")
+        raise for_client(ValueError("crawl depth must be 0 (seed only) or a positive int"))
     return effective
 
 
@@ -104,7 +106,7 @@ def _resolve_page_limit(max_pages: int | None) -> int | None:
 def _require_crawler_extra() -> None:
     """Raise :class:`CrawlerBackendError` when the crawler extra is not installed."""
     if not availability.crawler_available():
-        raise bootstrap.CrawlerBackendError(availability.crawler_unavailable_message())
+        raise for_client(bootstrap.CrawlerBackendError(availability.crawler_unavailable_message()))
 
 
 async def _fetch_single_page(
@@ -128,7 +130,7 @@ async def _fetch_single_page(
     except Exception as exc:
         shown = without_userinfo(url)
         log.warning("Failed to crawl %s: %s", shown, exc)
-        return CrawlResult(url=shown, success=False, error=str(exc))
+        return CrawlResult(url=shown, success=False, error=recorded(exc))
 
 
 async def crawl_single(
@@ -206,7 +208,7 @@ async def crawl_recursive(
 
     # HTTP mode needs no browser, so the guard only applies to browser-mode crawls.
     if render_mode is CrawlRenderMode.BROWSER and not bootstrap.chromium_installed():
-        raise ChromiumMissingError(CHROMIUM_MISSING_MESSAGE)
+        raise for_client(ChromiumMissingError(CHROMIUM_MISSING_MESSAGE))
 
     # Best-effort sitemap lookup so the TUI / CLI can render a real page-count
     # denominator instead of [n/-1]. Falls back to CRAWL_TOTAL_UNKNOWN on any
@@ -320,7 +322,7 @@ def _require_valid_exclude_patterns() -> None:
     """Raise :class:`CrawlEngineRefusedError` naming each exclude pattern crawlberg refuses."""
     refusal = exclude_patterns_refusal(cfg.crawl_exclude_patterns)
     if refusal is not None:
-        raise CrawlEngineRefusedError(refusal)
+        raise for_client(CrawlEngineRefusedError(refusal))
 
 
 async def _ensure_crawler_ready(
@@ -372,7 +374,7 @@ async def _run_crawl(
         )
         try:
             await flush_page(result)
-        except OSError:
+        except (OSError, LibraryRefusedError):
             log.exception("Flush failed for %s", result.url)
         if on_progress:
             shown = without_userinfo(url)

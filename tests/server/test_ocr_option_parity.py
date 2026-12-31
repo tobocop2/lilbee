@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from litestar.testing import AsyncTestClient
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import validate_ocr_options
 from lilbee.core.config.enums import OcrMode
 from lilbee.mcp_server import add, sync
@@ -16,7 +17,7 @@ _REFUSAL = "ocr options refused by the shared check"
 
 
 def _refuse(*_args: object, **_kwargs: object) -> None:
-    raise ValueError(_REFUSAL)
+    raise for_client(ValueError(_REFUSAL))
 
 
 def _auth_headers() -> dict[str, str]:

@@ -20,7 +20,9 @@ from pydantic import Field, ValidationError, ValidationInfo, field_validator, mo
 from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lilbee.core.client_text import for_client
 from lilbee.core.provider_rules import installed
+from lilbee.core.remedy import engine_command
 from lilbee.core.system import scaled_chat_ctx_target_default
 from lilbee.core.toml_read import load_toml
 
@@ -141,6 +143,8 @@ _NOT_SETTINGS: dict[str, str] = {
     # llama-server reads it only under split mode none, which no fleet launch uses.
     "main_gpu": "choose the cards with gpu_devices or placement",
     "token_sizing": "chunk_size always counts the embedding model's tokens",
+    "choose_engine_on_pick": "change the engine of a model with "
+    + engine_command("use", quote="`"),
 }
 
 # A field no environment string parses into, by name, and what to use instead.
@@ -166,7 +170,7 @@ def _as_int(item: Any) -> int:
     # bool is an int subclass; True is not a page number.
     if isinstance(item, int) and not isinstance(item, bool):
         return item
-    raise ValueError(f"force_ocr_pages: {item!r} is not a page number")
+    raise for_client(ValueError(f"force_ocr_pages: {item!r} is not a page number"))
 
 
 def _split_page_item(item: Any) -> list[Any]:
@@ -180,7 +184,7 @@ def _page_number(item: Any) -> int:
     """One force_ocr_pages entry as a 1-indexed page."""
     page = _as_int(item)
     if page < 1:
-        raise ValueError(f"force_ocr_pages: page numbers start at 1 (got {page})")
+        raise for_client(ValueError(f"force_ocr_pages: page numbers start at 1 (got {page})"))
     return page
 
 
@@ -623,7 +627,7 @@ class Config(BaseSettings):
             return FtsLanguage(str(value).strip().title())
         except ValueError as exc:
             valid = ", ".join(member.value for member in FtsLanguage)
-            raise ValueError(f"fts_language must be one of: {valid}") from exc
+            raise for_client(ValueError(f"fts_language must be one of: {valid}")) from exc
 
     # Prefix each chunk's document title to its embedding input (the stored
     # chunk text is unchanged). Changes the embedding space: toggling it needs
@@ -1161,15 +1165,6 @@ class Config(BaseSettings):
         ),
     )
 
-    choose_engine_on_pick: bool = ConfigField(
-        default=True,
-        writable=True,
-        description=(
-            "Ask which engine runs a model when you pick it in the model picker. "
-            "Off means the picked model uses its saved engine, or auto"
-        ),
-    )
-
     # The per-model engine override, a JSON scalar {model_ref: engine_name}, stored as placement is.
     engine_choices: str | None = ConfigField(
         default=None,
@@ -1449,7 +1444,7 @@ class Config(BaseSettings):
         annotation = cls.model_fields[info.field_name].annotation
         parts = [a for a in (get_args(annotation) or (annotation,)) if a is not type(None)]
         if parts and all(a in (int, float) for a in parts):
-            raise ValueError("use a number, not true or false")
+            raise for_client(ValueError("use a number, not true or false"))
         return v
 
     @field_validator("chat_mode", mode="before")
@@ -1463,7 +1458,9 @@ class Config(BaseSettings):
             return ChatMode(candidate)
         except ValueError as exc:
             valid = ", ".join(repr(m.value) for m in ChatMode)
-            raise ValueError(f"chat_mode must be one of {{{valid}}}, got {v!r}") from exc
+            raise for_client(
+                ValueError(f"chat_mode must be one of {{{valid}}}, got {v!r}")
+            ) from exc
 
     @field_validator("ocr_language", mode="before")
     @classmethod
@@ -1481,16 +1478,20 @@ class Config(BaseSettings):
             v = v.replace("+", ",").replace("\n", ",").split(",")
         items = [] if v is None else v
         if not isinstance(items, (list, tuple)) or not all(isinstance(s, str) for s in items):
-            raise ValueError(
-                f"ocr_language: {v!r} is not a list of Tesseract language codes "
-                "(examples: eng, deu, chi_sim, jpn_vert)"
+            raise for_client(
+                ValueError(
+                    f"ocr_language: {v!r} is not a list of Tesseract language codes "
+                    "(examples: eng, deu, chi_sim, jpn_vert)"
+                )
             )
         langs = [s.strip() for s in items if s.strip()]
         for lang in langs:
             if not _TESSERACT_LANGUAGE_CODE.fullmatch(lang):
-                raise ValueError(
-                    f"ocr_language: {lang!r} is not a Tesseract language code "
-                    "(examples: eng, deu, chi_sim, jpn_vert)"
+                raise for_client(
+                    ValueError(
+                        f"ocr_language: {lang!r} is not a Tesseract language code "
+                        "(examples: eng, deu, chi_sim, jpn_vert)"
+                    )
                 )
         return langs or ["eng"]
 
@@ -1518,8 +1519,8 @@ class Config(BaseSettings):
             try:
                 return parse_tristate_bool(v)
             except ValueError:
-                raise ValueError("use true, false or auto") from None
-        raise ValueError("use true, false or auto")
+                raise for_client(ValueError("use true, false or auto")) from None
+        raise for_client(ValueError("use true, false or auto"))
 
     @field_validator("n_gpu_layers", mode="before")
     @classmethod
@@ -1531,12 +1532,12 @@ class Config(BaseSettings):
             try:
                 return parse_optional_int(v, aliases={"cpu": 0})
             except ValueError:
-                raise ValueError("use a whole number, cpu or auto") from None
+                raise for_client(ValueError("use a whole number, cpu or auto")) from None
         if isinstance(v, int) and not isinstance(v, bool):
             return v
         if isinstance(v, float) and v.is_integer():
             return int(v)
-        raise ValueError("use a whole number, cpu or auto")
+        raise for_client(ValueError("use a whole number, cpu or auto"))
 
     @field_validator("gpu_devices", mode="before")
     @classmethod
@@ -1548,10 +1549,12 @@ class Config(BaseSettings):
             try:
                 return parse_gpu_device_list(v)
             except ValueError:
-                raise ValueError("use GPU indexes separated by commas, or auto") from None
+                raise for_client(
+                    ValueError("use GPU indexes separated by commas, or auto")
+                ) from None
         if isinstance(v, int) and not isinstance(v, bool):
             return str(v)
-        raise ValueError("use GPU indexes separated by commas, or auto")
+        raise for_client(ValueError("use GPU indexes separated by commas, or auto"))
 
     @field_validator("server_presets", mode="before")
     @classmethod
@@ -1581,10 +1584,10 @@ class Config(BaseSettings):
             try:
                 return parse_bool(v)
             except ValueError:
-                raise ValueError("use true or false") from None
+                raise for_client(ValueError("use true or false")) from None
         if v is None:
             return False
-        raise ValueError("use true or false")
+        raise for_client(ValueError("use true or false"))
 
     @field_validator(
         "chat_model", "embedding_model", "vision_model", "reranker_model", mode="after"
@@ -1598,7 +1601,7 @@ class Config(BaseSettings):
         ref = rules.canonical_model_ref(v)
         refusal = rules.model_field_refusal(info.field_name or "", ref)
         if refusal is not None:
-            raise ValueError(refusal)
+            raise for_client(ValueError(refusal))
         return ref
 
     @field_validator("ollama_base_url", "lm_studio_base_url", mode="after")
@@ -1618,9 +1621,11 @@ class Config(BaseSettings):
             httpx.Request("GET", v)
         except (httpx.InvalidURL, ValueError):
             example = installed().local_server_example_url(info.field_name or "")
-            raise ValueError(
-                "The address is not a valid web address. "
-                f"Write it with a scheme and a host, for example {example}"
+            raise for_client(
+                ValueError(
+                    "The address is not a valid web address. "
+                    f"Write it with a scheme and a host, for example {example}"
+                )
             ) from None
         return v.rstrip("/")
 
@@ -1651,7 +1656,7 @@ class Config(BaseSettings):
         """The user agent without surrounding whitespace; a control character is refused."""
         user_agent = v.strip()
         if CONTROL_CHARACTER.search(user_agent):
-            raise ValueError("crawl_user_agent holds a control character")
+            raise for_client(ValueError("crawl_user_agent holds a control character"))
         return user_agent
 
     @field_validator("crawl_login_host", mode="after")
@@ -1680,9 +1685,9 @@ class Config(BaseSettings):
             return DEFAULT_IGNORE_DIRS | extra
         if isinstance(v, (set, frozenset, list)):
             if not all(isinstance(name, str) for name in v):
-                raise ValueError("ignore_dirs: every entry must be a directory name")
+                raise for_client(ValueError("ignore_dirs: every entry must be a directory name"))
             return DEFAULT_IGNORE_DIRS | frozenset(v)
-        raise ValueError("ignore_dirs: use a list of directory names")
+        raise for_client(ValueError("ignore_dirs: use a list of directory names"))
 
     @field_validator("concept_allowed_ent_types", mode="before")
     @classmethod
@@ -1699,10 +1704,10 @@ class Config(BaseSettings):
             return parts or DEFAULT_ALLOWED_NER_LABELS
         if isinstance(v, (set, frozenset, list)):
             if not all(isinstance(x, str) for x in v):
-                raise ValueError("use a list of entity type names")
+                raise for_client(ValueError("use a list of entity type names"))
             parts = frozenset(x.upper() for x in v)
             return parts or DEFAULT_ALLOWED_NER_LABELS
-        raise ValueError("use entity type names, separated by commas")
+        raise for_client(ValueError("use entity type names, separated by commas"))
 
     @model_validator(mode="before")
     @classmethod
@@ -1816,14 +1821,14 @@ def _variable(settings_cls: type[BaseSettings], field_name: str) -> str:
 
 def _not_a_setting(name: str, key: str) -> str:
     """The warning for *name*, which sets *key* although *key* is not a setting."""
-    return f"{name} is not a setting and is ignored; {(_NOT_SETTINGS | _NOT_FROM_ENV)[key]}"
+    return f"{name} is not a setting and is ignored; " + (_NOT_SETTINGS | _NOT_FROM_ENV)[key]
 
 
 def ignore_not_settings(label: str, keys: Iterable[str]) -> set[str]:
     """The keys in *keys* that are not settings, each reported under *label* as ignored."""
     found = _NOT_SETTINGS.keys() & set(keys)
     for key in sorted(found):
-        warn_on_load(f"{label}: {_not_a_setting(key, key)}")
+        warn_on_load(f"{label}: " + _not_a_setting(key, key))
     return found
 
 
@@ -1961,7 +1966,7 @@ class _TomlSource:
             if self._only not in (None, key):
                 continue
             if f"{CONFIG_FILE_NAME}: {_not_a_setting(key, key)}" not in self._reported:
-                self._warn(f"{self._label}: {_not_a_setting(key, key)}")
+                self._warn(f"{self._label}: " + _not_a_setting(key, key))
 
     def report_unreadable(self) -> None:
         """Report, once, that the file does not open or parse."""
@@ -2057,7 +2062,7 @@ def checked_write(key: str, value: Any) -> Any:
     if key in _TAKES_DEFAULT_WHEN_REFUSED and isinstance(value, str):
         reason = _refusals(Config, {key: value}).get(key)
         if reason is not None:
-            raise ValueError(f"{key} = {value!r} {reason}")
+            raise for_client(ValueError(f"{key} = {value!r} {reason}"))
     return value
 
 
@@ -2113,10 +2118,10 @@ def _build_cfg() -> tuple[Config, tuple[str, ...]]:
 class ConfigPin:
     """The Config one scope reads: a library call's own, or the one a request started with.
 
-    A request pin *follows_writes*: a write the request makes moves the pin to the
-    Config that write published, so the request reads its own write. The pin is a
-    mutable cell, so a thread the request starts (it copies the context) moves the
-    request's pin too.
+    A request pin *follows_writes*: it takes each field the request writes, and no
+    other, so the request reads its own write and keeps every other setting it
+    started with. The pin is a mutable cell, so a thread the request starts (it
+    copies the context) writes to the request's pin too.
     """
 
     __slots__ = ("config", "follows_writes")
@@ -2203,12 +2208,14 @@ def commit_config(change: Callable[[Config], _T]) -> _T:
     a field another thread wrote meanwhile keeps its new value, and a field the
     validator re-derived to an equal value keeps its object. A field assigned for the
     first time counts as set on the published Config even when its value did not move.
-    A request pin moves to the new Config, or to the published one when the write changed
-    nothing, so the request reads its own write either way. ``model_copy`` is shallow, so *change*
-    must assign a field and never mutate a mutable value in place.
+    A request pin takes each field *change* assigned or moved, with the value of the copy,
+    also when the published Config held that value already. ``model_copy`` is shallow, so
+    *change* must assign a field and never mutate a mutable value in place. The copy counts
+    no field as set while *change* runs, so *change* must not read which fields are set.
     """
     source = published_config()
     draft = source.model_copy()
+    draft.__pydantic_fields_set__.clear()
     result = change(draft)
     before = source.__dict__
     moved = {
@@ -2216,39 +2223,43 @@ def commit_config(change: Callable[[Config], _T]) -> _T:
         for key, value in draft.__dict__.items()
         if value is not before[key] and value != before[key]
     }
+    written = {key: draft.__dict__[key] for key in draft.model_fields_set | moved.keys()}
     assigned = draft.model_fields_set - source.model_fields_set
-    if not moved and not assigned:
-        _move_pin(published_config())
-        return result
-    with _publish_lock:
-        published = published_config().model_copy()
-        published.__dict__.update(moved)
-        published.__pydantic_fields_set__.update(moved, assigned)
-        object.__setattr__(_live, "_live_published", published)
-    _move_pin(published)
+    if moved or assigned:
+        with _publish_lock:
+            published = published_config().model_copy()
+            published.__dict__.update(moved)
+            published.__pydantic_fields_set__.update(moved, assigned)
+            object.__setattr__(_live, "_live_published", published)
+    if written:
+        _write_to_pin(lambda own: _take_written(own, written))
     return result
 
 
 def forget_set_fields(names: Set[str]) -> None:
-    """Publish a Config that does not count any of *names* as set."""
+    """Stop counting each of *names* as set, on the published Config and on a request pin."""
     with _publish_lock:
-        if published_config().model_fields_set.isdisjoint(names):
-            return
-        published = published_config().model_copy()
-        published.__pydantic_fields_set__.difference_update(names)
-        object.__setattr__(_live, "_live_published", published)
-    _move_pin(published)
+        if not published_config().model_fields_set.isdisjoint(names):
+            published = published_config().model_copy()
+            published.__pydantic_fields_set__.difference_update(names)
+            object.__setattr__(_live, "_live_published", published)
+    _write_to_pin(lambda own: own.__pydantic_fields_set__.difference_update(names))
 
 
-def follow_published_config() -> None:
-    """Move a request's pin to the Config published last: the request reads the newest."""
-    _move_pin(published_config())
+def _take_written(own: Config, written: Mapping[str, Any]) -> None:
+    own.__dict__.update(written)
+    own.__pydantic_fields_set__.update(written)
 
 
-def _move_pin(config: Config) -> None:
+def _write_to_pin(write: Callable[[Config], None]) -> None:
+    """Run *write* on a copy of the Config a request pin holds, and pin the copy."""
     pin = active_pin.get()
-    if pin is not None and pin.follows_writes:
-        pin.config = config
+    if pin is None or not pin.follows_writes:
+        return
+    with _publish_lock:
+        own = pin.config.model_copy()
+        write(own)
+        pin.config = own
 
 
 # Once, at import on the main thread: a later warning stays in this process, because

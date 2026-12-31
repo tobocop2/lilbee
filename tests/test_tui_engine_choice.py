@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -44,15 +45,20 @@ from lilbee.cli.tui.widgets.model_bar import (
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
+from lilbee.core.remedy import engine_command
 from lilbee.data.store.canary import CanaryState
 from lilbee.providers.fleet.engines import choice
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval import canary_probe
-from tests._async_wait import subtree_mounted, wait_until
+from tests._async_wait import subtree_mounted
+from tests._async_wait import wait_until as _wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
 from tests._toasts import posted_toasts
 from tests.conformance.fake_adapter import BundledFakeAdapter
+
+# A save runs in a worker thread, so its wait needs seconds, not only pauses.
+wait_until = partial(_wait_until, timeout=30.0)
 
 GGUF_REF = "org/repo/file.gguf"
 EMBED_REF = "org/repo/embed.gguf"
@@ -226,7 +232,7 @@ async def test_the_key_e_opens_the_picker_and_saves_the_pick(size: tuple[int, in
         options = app.screen.query_one(OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
         assert labels == [
-            "auto (now llama.cpp)",
+            "default (llama.cpp)",
             "■ llama.cpp (now)  bundled · metal",
             "■ openvino  bundled",
         ]
@@ -512,6 +518,17 @@ async def test_space_on_a_focused_mode_pill_picks_the_mode_and_does_not_type(
         assert chat.focused is pill
 
 
+async def test_the_engine_notice_names_the_slash_command() -> None:
+    cfg.engine_choices = json.dumps({GGUF_REF: "lemonade"})
+    app = _ChatApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        chat = await await_chat(app, pilot)
+        assert isinstance(chat, ChatScreen)
+        notice = _text(chat, "#model-bar-engine-notice")
+        assert "Run /engine list" in notice
+        assert "lilbee engine" not in notice
+
+
 @pytest.mark.parametrize("size", [(80, 24), (120, 40)])
 async def test_the_slash_command_repaints_the_chips_and_clears_the_notice(
     size: tuple[int, int],
@@ -777,7 +794,7 @@ def _offer_openvino_for_download(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         engine_service,
         "engine_options",
-        lambda _model, role=None: [
+        lambda _model, role=None, declared=None: [
             engine_service.EngineOption("auto", auto_now="llama.cpp"),
             engine_service.EngineOption("llama.cpp", bundled=True, backend="metal"),
             engine_service.EngineOption(
@@ -809,7 +826,7 @@ async def test_the_picker_rows_show_state_and_backend_and_the_size_of_a_missing_
         options = app.screen.query_one(OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
         assert labels == [
-            "auto (now llama.cpp)",
+            "default (llama.cpp)",
             "■ llama.cpp (now)  bundled · metal",
             "■ openvino  download 180 MB · cpu",
         ]
@@ -902,7 +919,7 @@ def _offer_engines_with_no_download(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         engine_service,
         "engine_options",
-        lambda _model, role=None: [
+        lambda _model, role=None, declared=None: [
             engine_service.EngineOption("auto", auto_now="llama.cpp"),
             engine_service.EngineOption("llama.cpp", bundled=True, backend="metal"),
             engine_service.EngineOption("mlx", bundled=True, backend="metal"),
@@ -1622,3 +1639,16 @@ async def test_the_picker_disables_a_row_that_is_not_installed_and_has_no_downlo
             "ik_llama.cpp": True,
             "mistral.rs": False,
         }
+
+
+@pytest.mark.parametrize("app_type", [_BarApp, _FleetApp])
+async def test_an_engine_notice_shows_the_words_of_the_app(
+    monkeypatch: pytest.MonkeyPatch, app_type: type[LilbeeAppHost]
+) -> None:
+    views = _role_views("llama.cpp", "llama.cpp", notice="Run " + engine_command("list") + ".")
+    monkeypatch.setattr(engine_service, "roles", lambda: views)
+    app = app_type()
+    selector = "#model-bar-engine-notice" if app_type is _BarApp else "#placement-engines"
+    async with app.run_test(size=(120, 40)) as pilot:
+        assert await wait_until(pilot, lambda: "Run /engine list." in _text(app, selector))
+        assert "lilbee engine list" not in _text(app, selector)

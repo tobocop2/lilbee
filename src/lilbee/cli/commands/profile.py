@@ -13,6 +13,7 @@ from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
 from lilbee.cli.commands._shared import REBUILD_HINT, emit, line, run_or_fail, shown_value
 from lilbee.cli.helpers import json_output, print_prefixed
+from lilbee.core.client_text import FULL_SIDE, full_text
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import ProfileFolder, ProfileStore, profile_key
 
@@ -70,7 +71,7 @@ def _about(entry: ProfileEntryResponse) -> list[str]:
     tested_on = profiles.tested_on_line(entry.tested_on, "Tested on {text}")
     lines = [entry.description, entry.credit, tested_on]
     if entry.error:
-        lines.append(f"Broken: {entry.error}")
+        lines.append(f"Broken: {full_text(entry.error)}")
     if entry.shadowed_by is not None:
         lines.append(f"Hidden by the {entry.shadowed_by.value} profile with this name")
     return [text for text in lines if text]
@@ -245,7 +246,7 @@ def _rebuild_json(
     reindex_failed: int,
 ) -> dict[str, Any]:
     payload = {
-        **result.model_dump(mode="json"),
+        **result.model_dump(mode="json", context=FULL_SIDE),
         "reindexed": reindexed,
         "reindex_failed": reindex_failed,
     }
@@ -512,7 +513,7 @@ def _render_validation(result: ProfileValidationResponse) -> None:
         return
     line(f"{result.name} is not a valid profile:", theme.ERROR)
     for problem in result.problems:
-        line(f"  {problem}")
+        line(f"  {full_text(problem)}")
 
 
 @profile_app.command(name="validate")

@@ -18,6 +18,7 @@ import httpx
 import pytest
 from pytest_httpserver import HTTPServer
 
+from lilbee.core.client_text import client_text
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet import client as client_mod
 from lilbee.providers.fleet import provider as prov_mod
@@ -448,6 +449,7 @@ class TestPortList:
             self._pick()
         assert failed.value.kind is ProviderErrorKind.SERVER
         assert "10080" in str(failed.value)
+        assert client_text(failed.value) == str(failed.value)
         assert sm._reserved_ports == set()
 
     def test_a_failed_pick_gives_the_ports_it_took_back(

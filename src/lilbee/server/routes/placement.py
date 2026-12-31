@@ -21,8 +21,13 @@ from litestar import delete, get, post, put
 from litestar.exceptions import HTTPException
 from litestar.response import Stream
 
-from lilbee.app.placement import PLACEMENT_READ_ERRORS, PlacementConfigWriteError
-from lilbee.app.settings import config_write_failure_message
+from lilbee.app.placement import (
+    PLACEMENT_READ_ERRORS,
+    PROBE_FAILED_MESSAGE,
+    PlacementConfigWriteError,
+)
+from lilbee.app.settings import client_config_failure_message
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.core.settings import ConfigReadFailedError, ReadOnlyConfigError
@@ -42,10 +47,6 @@ _HTTP_UNAVAILABLE = 503
 # probe could not run (no nvidia-smi on PATH, no permission on the device node,
 # a failed spawn), which is a host fault and not something the caller's spec can fix.
 _INPUT_ERRORS = (PlacementError, ValueError)
-_PROBE_FAILED_DETAIL = (
-    "Could not probe the GPUs. Check that the vendor tool (nvidia-smi or "
-    "rocm-smi) is installed and this process may read the device."
-)
 _MISSING_SPEC_DETAIL = (
     "spec is required to apply placement; send DELETE to /api/placement to clear it."
 )
@@ -62,18 +63,25 @@ def _placement_errors() -> Iterator[None]:
     try:
         yield
     except ProviderError as exc:
-        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=client_text(exc)) from exc
     except (FileLockUnavailableError, ReadOnlyConfigError):
         raise  # the app's handlers answer these; they are not probe failures
     except (ConfigReadFailedError, PlacementConfigWriteError) as exc:
         raise HTTPException(
-            status_code=_HTTP_UNAVAILABLE, detail=config_write_failure_message(exc)
+            status_code=_HTTP_UNAVAILABLE, detail=client_config_failure_message(exc)
         ) from exc
     except OSError as exc:
-        log.exception("GPU probe failed")
-        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=_PROBE_FAILED_DETAIL) from exc
+        raise _read_failure(exc) from exc
     except _INPUT_ERRORS as exc:
-        raise HTTPException(status_code=_HTTP_UNPROCESSABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=_HTTP_UNPROCESSABLE, detail=client_text(exc)) from exc
+
+
+def _read_failure(exc: Exception) -> HTTPException:
+    """The 503 for a placement that could not be read."""
+    if isinstance(exc, OSError) and not isinstance(exc, ConfigReadFailedError):
+        log.error("GPU probe failed", exc_info=exc)
+        return HTTPException(status_code=_HTTP_UNAVAILABLE, detail=PROBE_FAILED_MESSAGE)
+    return HTTPException(status_code=_HTTP_UNAVAILABLE, detail=client_text(exc))
 
 
 def _refused() -> HTTPException:
@@ -88,7 +96,7 @@ async def placement_route() -> PlacementResponse:
     try:
         return await handlers.placement()
     except PLACEMENT_READ_ERRORS as exc:
-        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=str(exc)) from exc
+        raise _read_failure(exc) from exc
 
 
 @post("/api/placement/preview", status_code=200)
@@ -125,7 +133,7 @@ async def gpus_route() -> GpusResponse:
     try:
         return await handlers.gpus()
     except PLACEMENT_READ_ERRORS as exc:
-        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=str(exc)) from exc
+        raise _read_failure(exc) from exc
 
 
 @get("/api/gpus/stream", media_type=SSE_MEDIA_TYPE, opt={NO_LIBRARY_KEY: True})
@@ -139,5 +147,5 @@ async def gpu_stats_stream_route() -> Stream:
         # offload so the probe never blocks the event loop.
         view = await asyncio.to_thread(get_planned_placement)
     except PLACEMENT_READ_ERRORS as exc:
-        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=str(exc)) from exc
+        raise _read_failure(exc) from exc
     return Stream(handlers.gpu_stats_stream(view.gpus), media_type=SSE_MEDIA_TYPE)

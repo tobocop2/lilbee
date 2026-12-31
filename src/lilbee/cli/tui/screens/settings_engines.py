@@ -10,7 +10,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.content import Content
-from textual.widgets import Checkbox, DataTable, Select, Static
+from textual.widgets import DataTable, Select, Static
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineOption, EngineRow, EngineState
@@ -27,6 +27,7 @@ from lilbee.cli.tui.mount_guard import GuardedSelect, MountWhenAttached
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.config_meta import MODEL_ROLE_FIELDS
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 
@@ -36,8 +37,6 @@ if TYPE_CHECKING:
 ENGINES_PANE_ID = "settings-tab-engines"
 TABLE_ID = "engines-table"
 PREFERRED_ID = "engines-preferred"
-CHOOSE_ID = "engines-choose-on-pick"
-CHOOSE_KEY = "choose_engine_on_pick"
 
 _COLUMNS = (
     msg.ENGINES_COL_ENGINE,
@@ -112,9 +111,6 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         # The stored value is the one option until the engine list is read.
         stored = cfg.preferred_engine.value
         yield GuardedSelect([(stored, stored)], value=stored, allow_blank=False, id=PREFERRED_ID)
-        yield Checkbox(
-            msg.ENGINES_CHOOSE_ON_PICK_LABEL, value=cfg.choose_engine_on_pick, id=CHOOSE_ID
-        )
         yield Static(msg.ENGINES_TABLE_TITLE, id="engines-title", markup=False)
         table: DataTable[Text] = DataTable(id=TABLE_ID, cursor_type="row")
         table.add_columns(*_COLUMNS)
@@ -155,18 +151,18 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         if build is not None and build.message:
             notes.append(build.message)
         if listed.notice:
-            notes.append(listed.notice)
+            notes.append(full_text(listed.notice))
         return rows, offered, notes
 
     def _show(self, rows: list[EngineRow], offered: list[str], notes: list[str]) -> None:
-        self.query_one("#engines-hint", Static).update("\n".join([*notes, msg.ENGINES_HINT]))
+        hint = "\n".join(map(msg.in_app, [*notes, msg.ENGINES_HINT]))
+        self.query_one("#engines-hint", Static).update(hint)
         self._rows = {_row_key(row): row for row in rows}
         table = self.query_one(f"#{TABLE_ID}", DataTable)
         table.clear()
         for row in rows:
             table.add_row(*self._cells(row), key=_row_key(row))
         self._show_preferred(offered)
-        self._show_choose()
 
     def _cells(self, row: EngineRow) -> list[Text]:
         used = msg.ENGINES_USED_BY.format(roles=", ".join(row.roles)) if row.roles else ""
@@ -197,19 +193,6 @@ class EnginesPane(MountWhenAttached, VerticalScroll):
         with self.prevent(Select.Changed):
             select.set_options((name, name) for name in names)
             select.value = current
-
-    def _show_choose(self) -> None:
-        """Show the stored value of the setting without saving it again."""
-        box = self.query_one(f"#{CHOOSE_ID}", Checkbox)
-        with self.prevent(Checkbox.Changed):
-            box.value = cfg.choose_engine_on_pick
-
-    @on(Checkbox.Changed, f"#{CHOOSE_ID}")
-    def _on_choose_changed(self, event: Checkbox.Changed) -> None:
-        """Save the setting; a refused write puts the box back to the stored value."""
-        event.stop()
-        if not self.app.set_setting(CHOOSE_KEY, event.value, ask_rebuild=False):
-            self._show_choose()
 
     @on(Select.Changed, f"#{PREFERRED_ID}")
     def _on_preferred_changed(self, event: Select.Changed) -> None:

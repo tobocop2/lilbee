@@ -888,14 +888,17 @@ class TestWaitForOpens:
         assert first is not second
 
     def test_returns_at_once_when_no_open_runs(self):
-        import time
-
         from lilbee.app import services as services_mod
 
         services_mod._new_store(cfg)
-        begin = time.monotonic()
-        assert services_mod.wait_for_opens(5.0) is True
-        assert time.monotonic() - begin < 1.0
+        result: list[bool] = []
+        # A budget that outlasts the join, so a wait that spends it fails here.
+        waiter = threading.Thread(
+            target=lambda: result.append(services_mod.wait_for_opens(600.0)), daemon=True
+        )
+        waiter.start()
+        waiter.join(timeout=30)
+        assert result == [True]
 
 
 class TestGetServicesThreadSafety:

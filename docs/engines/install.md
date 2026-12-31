@@ -245,7 +245,7 @@ Windows, use the archive: the Windows installer has no `lemond`. lilbee finds
 installed.
 
 On a Linux computer with no XDNA2 NPU, `lemond` runs your GGUF models on the GPU or CPU through the
-`llamacpp` recipe. `auto` never chooses Lemonade, so choose it by name.
+`llamacpp` recipe. `auto` never chooses Lemonade for a `gguf` model, so choose it by name.
 
 On the first load of an NPU model, Lemonade downloads FastFlowLM for the `flm` recipe. The NPU kernels
 of FastFlowLM are not open source. They are free only for non-commercial use and for companies
@@ -327,7 +327,7 @@ cleanup of old builds shows a warning with the folder.
 ## Install and remove engines in Settings
 
 The Engines tab in Settings sits after the Models tab. It holds the preferred
-engine, the `choose_engine_on_pick` setting and a table with one row per engine: the
+engine and a table with one row per engine: the
 version, the backend, the size, the state, and the roles that use it. Move to a row
 and press Enter to install the engine, or to remove an installed build. Remove asks
 first, and names the roles when a role uses the engine. An install runs as a task in

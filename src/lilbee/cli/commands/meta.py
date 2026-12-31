@@ -7,6 +7,7 @@ from pathlib import Path
 import typer
 from rich.text import Text
 
+from lilbee.app.local_root import create_local_root, refresh_gitignore
 from lilbee.app.reset import perform_reset
 from lilbee.app.services import reset_store
 from lilbee.app.status import gather_status
@@ -20,7 +21,9 @@ from lilbee.cli.app import (
 )
 from lilbee.cli.commands.analyze import print_tip_if_shown
 from lilbee.cli.helpers import json_output, print_prefixed, print_source_listing, render_status
+from lilbee.core.client_text import FULL_SIDE
 from lilbee.core.config import cfg
+from lilbee.core.security import write_text_atomically
 from lilbee.core.system import LOCAL_ROOT_DIRNAME
 from lilbee.data.ingest.ignore import IGNORE_FILENAME, IGNORE_TEMPLATE
 from lilbee.runtime.lock import ResetRefusedError
@@ -92,7 +95,7 @@ def status(
         print_source_listing()
         return
     if cfg.json_mode:
-        json_output(gather_status().model_dump(exclude_none=True))
+        json_output(gather_status().model_dump(exclude_none=True, context=FULL_SIDE))
         return
     render_status(console)
 
@@ -151,6 +154,7 @@ def init() -> None:
     """Initialize a local .lilbee/ knowledge base in the current directory."""
     root = Path.cwd() / LOCAL_ROOT_DIRNAME
     if root.is_dir():
+        refresh_gitignore(root)
         if cfg.json_mode:
             json_output({"command": "init", "path": str(root), "created": False})
             return
@@ -158,12 +162,8 @@ def init() -> None:
         print_tip_if_shown(root)
         return
 
-    docs = root / "documents"
-    data = root / "data"
-    docs.mkdir(parents=True)
-    data.mkdir(parents=True)
-    (root / ".gitignore").write_text("data/\n", encoding="utf-8")
-    (root / IGNORE_FILENAME).write_text(IGNORE_TEMPLATE, encoding="utf-8")
+    create_local_root(root)
+    write_text_atomically(root / IGNORE_FILENAME, IGNORE_TEMPLATE)
 
     if cfg.json_mode:
         json_output({"command": "init", "path": str(root), "created": True})

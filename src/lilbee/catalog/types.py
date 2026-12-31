@@ -6,9 +6,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from lilbee._hub_load import hub_load
+from lilbee.core.client_text import ClientChoice, ClientFacing, for_client
 
 
-class ModelTask(StrEnum):
+class ModelTask(ClientChoice):
     """Task classification for models."""
 
     CHAT = "chat"
@@ -27,7 +28,7 @@ class ModelFormat(StrEnum):
     XDNA = "xdna"
 
 
-class ModelSource(StrEnum):
+class ModelSource(ClientChoice):
     """Where a model is stored.
 
     StrEnum (not Enum) so ``ModelSource.NATIVE == "native"`` is True at
@@ -55,7 +56,9 @@ class ModelSource(StrEnum):
             return cls(value)
         except ValueError as exc:
             valid = ", ".join(s.value for s in cls)
-            raise ValueError(f"invalid source {value!r}; expected one of: {valid}") from exc
+            raise for_client(
+                ValueError(f"invalid source {value!r}; expected one of: {valid}")
+            ) from exc
 
 
 class KeyStatus(StrEnum):
@@ -66,7 +69,7 @@ class KeyStatus(StrEnum):
     INVALID_KEY = "invalid_key"
 
 
-class CatalogSize(StrEnum):
+class CatalogSize(ClientChoice):
     """Size bucket for catalog filtering, keyed on parameter count.
 
     Not named ``FRONTIER`` at the top end: ``CatalogRowKind.FRONTIER`` already
@@ -79,7 +82,7 @@ class CatalogSize(StrEnum):
     HUGE = "huge"
 
 
-class CatalogSort(StrEnum):
+class CatalogSort(ClientChoice):
     """Sort key for catalog browse results."""
 
     FEATURED = "featured"
@@ -110,7 +113,7 @@ def read_failure_text(failure: ReadFailure) -> str:
     return READ_FAILURE_TEXT[failure]
 
 
-class HubReadError(RuntimeError):
+class HubReadError(ClientFacing, RuntimeError):
     """A catalog page has no rows because the HuggingFace read failed."""
 
 
@@ -179,3 +182,11 @@ class DescriptionState(StrEnum):
     OFFLINE = "offline"
     ACCOUNT_NEEDED = "account_needed"
     TOO_SLOW = "too_slow"
+
+
+class LoadAnswer(StrEnum):
+    """Whether the engine loads one model file."""
+
+    ACCEPTED = "accepted"
+    REFUSED = "refused"
+    NO_ANSWER = "no_answer"

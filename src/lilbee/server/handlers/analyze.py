@@ -9,8 +9,9 @@ from litestar.exceptions import HTTPException
 from litestar.status_codes import HTTP_503_SERVICE_UNAVAILABLE
 
 from lilbee.app.analyze import AnalyzeReport, AnalyzeRequest, hide_tip, run_analysis, tip_state
-from lilbee.app.profiles import file_failure_message
+from lilbee.app.profiles import client_file_failure_message
 from lilbee.app.services import get_services
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.server.handlers.sse import SseStream
 from lilbee.server.models import AnalyzeResponse, AnalyzeStateResponse
@@ -23,7 +24,7 @@ async def _run(sse: SseStream, request: AnalyzeRequest) -> AnalyzeReport:
             get_services().profile_store, request, on_progress=sse.callback, cancel=sse.cancel
         )
     except OSError as exc:
-        raise RuntimeError(file_failure_message(exc)) from exc
+        raise for_client(RuntimeError(client_file_failure_message(exc))) from exc
 
 
 def _done_payload(report: AnalyzeReport) -> dict[str, object]:
@@ -52,6 +53,6 @@ async def dismiss_tip() -> AnalyzeStateResponse:
         await asyncio.to_thread(hide_tip, cfg.data_root)
     except OSError as exc:
         raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=file_failure_message(exc)
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=client_file_failure_message(exc)
         ) from exc
     return await analyze_state()

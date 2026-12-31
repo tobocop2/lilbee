@@ -119,32 +119,27 @@ then focus the button and press `e`.
 ## Pick the engine with the model
 
 The model picker shows each model with its engine, for example
-`engine: llama.cpp (auto)`. `(auto)` means lilbee chose the engine. A model in
-two formats shows its format after the name.
+`engine: llama.cpp (default)`. `(default)` means the model runs the engine it
+gets with no saved engine. `(your pick)` means it runs another engine, the one
+you saved for it.
+A model in two formats shows its format after the name.
 
-Press Enter on a model to open the engine picker for it. The saved engine of
-the model is highlighted, or `auto` when none is saved, so Enter and Enter
-again keep the choice. Press Esc to return to the model list. If fewer than two
-engines can run the model, the picker does not open. Enter then returns the
-model and saves no engine.
-
-If the engine you pick is not installed, the picker closes and asks to
-download it. The role keeps its old model while the engine installs, and the
-switch happens when the install ends. If the install fails, the role keeps its
-old model and the task center shows the error. If you pick another model for
-the role while the engine installs, the role keeps that newer model.
+Press Enter on a model to use it. lilbee does not ask which engine runs it. If
+no installed engine loads the model and lilbee can download one, it asks to
+download that engine. The role keeps its old model while the engine installs,
+and the switch happens when the install ends. If the install fails, the role
+keeps its old model and the task center shows the error. If you pick another
+model for the role while the engine installs, the role keeps that newer model.
 
 Press `e` on a model, or `ctrl+l` anywhere in the picker, to change the engine
 without picking the model. The same rule as the model bar decides whether the
-picker opens. After you start to type a search, `e` is a letter
-of the search: a letter typed on the list goes on into the search field. The
-`choose_engine_on_pick` setting, on the Engines tab, turns the engine step on
-Enter off. It is on by default.
+picker opens. After you start to type a search, `e` is a letter of the search:
+a letter typed on the list goes on into the search field.
 
 ## Choose in Settings
 
 The Engines tab in Settings sits after the Models tab. It holds the preferred
-engine and the `choose_engine_on_pick` setting. Its table is in [Install, list and
+engine. Its table is in [Install, list and
 remove engine builds](install.md#install-and-remove-engines-in-settings).
 
 ## A running server
@@ -160,16 +155,16 @@ choice was not saved.
 
 A pull of a model in a format other than GGUF needs no engine. The download
 finishes and lilbee records the model as installed. The engine is needed when
-the model loads or when you assign it to a role. If no engine is chosen for the
+the model loads or when you assign it to a role. If no engine can run the
 format, the pull prints a warning after the download. For the reference
 `org/repo#openvino`, with no installed engine that loads it:
 
 ```
-Warning: No installed engine loads the openvino format of org/repo#openvino. Run lilbee engine list to see the installed engines.
+Warning: No installed engine loads the openvino format of org/repo#openvino. openvino or ovms loads it. Run lilbee engine install openvino.
 ```
 
-If an installed engine loads the format but is not chosen, the warning names
-`lilbee engine prefer`. `lilbee use-embedder` prints the same warning after it
+If an installed engine loads a `gguf` or `mlx` model but is not a default, the warning
+names `lilbee engine prefer`. `lilbee use-embedder` prints the same warning after it
 downloads the model.
 
 Until an engine loads it, the model does not appear in the chat model pickers.

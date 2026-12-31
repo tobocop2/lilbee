@@ -13,6 +13,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import inspect
+import logging
 import select
 import signal
 import socket
@@ -31,6 +32,10 @@ from lilbee.runtime.cancellation import (
 )
 
 T = TypeVar("T")
+LoopWatch = Callable[[asyncio.AbstractEventLoop], contextlib.AbstractContextManager[object]]
+"""Makes a block in which the signals of the process leave from the loop."""
+
+log = logging.getLogger(__name__)
 
 # concurrent.futures raises this exact RuntimeError message when submitting to
 # a shutdown executor (Python 3.11+). There is no dedicated exception class to
@@ -40,6 +45,8 @@ T = TypeVar("T")
 _EXECUTOR_SHUTDOWN_MSG = "cannot schedule new futures after shutdown"
 # Seconds the pending tasks get to unwind when the loop shuts down.
 _DRAIN_BUDGET_S = 10.0
+# Seconds the tasks of a run that a stop ended get to end after their cancel.
+_STOPPED_TASKS_S = 2.0
 # Python writes one byte for each signal; what a read leaves wakes the loop again.
 _WAKEUP_READ_BYTES = 4096
 
@@ -436,34 +443,100 @@ def _refuse_nested_run(coro: Awaitable[Any]) -> None:
     raise RuntimeError("A run cannot start inside a running event loop; await it there instead.")
 
 
+async def _end_tasks() -> None:
+    """Cancel the other tasks of the loop, and wait for them within a bound; name each left."""
+    tasks = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        _, left = await asyncio.wait(tasks, timeout=_STOPPED_TASKS_S)
+        for task in left:
+            log.warning("The stop did not end the task %r", task)
+    closing = asyncio.ensure_future(asyncio.get_running_loop().shutdown_asyncgens())
+    await asyncio.wait({closing}, timeout=_STOPPED_TASKS_S)
+
+
+def _close_current(loop: asyncio.AbstractEventLoop) -> None:
+    """Close *loop*, and leave no current loop on this thread; a closed loop stays closed."""
+    asyncio.set_event_loop(None)
+    loop.close()
+
+
 class _MainRun:
     """The exit of a signal that the main thread holds back, and the run of its main task."""
 
     def __init__(self) -> None:
         self.task: asyncio.Task[Any] | None = None
         self.held: SystemExit | None = None
-        self.starting = False
+        self.watch: LoopWatch = contextlib.nullcontext
+        self._holding = False
 
-    def run(self, main: Coroutine[Any, Any, T]) -> T:
+    def run(self, main: Coroutine[Any, Any, T], *, watched: bool) -> T:
+        """Run *main* on a new loop; no exit leaves inside the build or the teardown of it."""
         _refuse_nested_run(main)
         if threading.current_thread() is not threading.main_thread():
             return asyncio.run(main)
-        # The wakeup ends after the runner's close, so a signal during the close's join of
-        # the worker threads still wakes the loop that waits for them. The outer closing
-        # closes the runner too when the wakeup cannot start.
-        with (
-            contextlib.closing(asyncio.Runner()) as runner,
-            _signals_wake(runner.get_loop()),
-            runner,
-        ):
+        undo = contextlib.ExitStack()
+        try:
             try:
-                return runner.run(self.as_main(main))
-            finally:
-                # Cleared first: from here on a signal raises its exit at once, so
-                # one during the runner's close still cuts its join of the workers.
-                held = self.release()
-                if held is not None:
-                    raise held
+                runner = self._build(undo, watched)
+            except BaseException:
+                main.close()
+                raise
+            return self._run_and_close(runner, main)
+        finally:
+            with self.holding():
+                undo.close()
+
+    def _build(self, undo: contextlib.ExitStack, watched: bool) -> asyncio.Runner:
+        """A runner with its loop, wakeup and watch; *undo* ends them after the runner's close.
+
+        So a signal during the runner's join of the worker threads still wakes the loop.
+        """
+        with self.holding():
+            runner = asyncio.Runner()
+            loop = runner.get_loop()
+            undo.callback(_close_current, loop)
+            undo.enter_context(_signals_wake(loop))
+            if watched:
+                undo.enter_context(self.watch(loop))
+            return runner
+
+    def _run_and_close(self, runner: asyncio.Runner, main: Coroutine[Any, Any, T]) -> T:
+        """Run *main*, then end what it left; a stopped run joins no worker thread."""
+        try:
+            result = self._run_main_task(runner, main)
+        except SystemExit:
+            runner.get_loop().run_until_complete(_end_tasks())
+            raise
+        except BaseException:
+            runner.close()
+            raise
+        runner.close()
+        return result
+
+    def _run_main_task(self, runner: asyncio.Runner, main: Coroutine[Any, Any, T]) -> T:
+        try:
+            return runner.run(self.as_main(main))
+        finally:
+            # Cleared first: from here on a signal raises its exit at once, so
+            # one during the runner's close still cuts its join of the workers.
+            held = self.release()
+            if held is not None:
+                raise held
+
+    @contextlib.contextmanager
+    def holding(self) -> Iterator[None]:
+        """Hold an exit for the block, and raise it at the end of the outermost one."""
+        outer, self._holding = self._holding, True
+        try:
+            yield
+        finally:
+            self._holding = outer
+            # A finished main task keeps the exit for the end of its run.
+            if not outer and self.held is not None and not self._main_task_done():
+                held, self.held = self.held, None
+                raise held
 
     def release(self) -> SystemExit | None:
         """End the record of the run and return the exit held for its end."""
@@ -479,19 +552,8 @@ class _MainRun:
     def _main_task_done(self) -> bool:
         return self.task is not None and self.task.done()
 
-    def start(self, thread: threading.Thread) -> None:
-        self.starting = True
-        try:
-            thread.start()
-        finally:
-            self.starting = False
-            # A finished main task keeps the exit for the end of its run.
-            if self.held is not None and not self._main_task_done():
-                held, self.held = self.held, None
-                raise held
-
     def hold(self, stop: SystemExit) -> bool:
-        if not self.starting and not self._main_task_done():
+        if not self._holding and not self._main_task_done():
             return False
         self.held = stop
         return True
@@ -511,22 +573,35 @@ def start_thread(thread: threading.Thread) -> None:
     if threading.current_thread() is not threading.main_thread():
         thread.start()
         return
-    _main_run.start(thread)
+    with _main_run.holding():
+        thread.start()
 
 
-def run_main(main: Coroutine[Any, Any, T]) -> T:
-    """Run *main* as ``asyncio.run`` does; an exit that ``hold_exit`` kept is raised after it.
+def watch_main_runs(watch: LoopWatch) -> None:
+    """Make each later ``run_main`` on the main thread run inside *watch* of its loop."""
+    _main_run.watch = watch
+
+
+def run_main(main: Coroutine[Any, Any, T], *, watched: bool = True) -> T:
+    """Run *main* as ``asyncio.run`` does; a stop signal ends it from between two steps.
 
     A finished *main* queues the stop of its run. An exit raised by a signal handler
     before that stop runs leaves it queued, the shutdown of the runner ends on it, and
     its RuntimeError replaces the exit. So on the main thread, the handler asks
     ``hold_exit`` first, and the exit leaves once the run of *main* has returned.
+
+    An exit cancels the tasks of the run, waits for them within a bound, and joins no
+    worker thread. *watched* False leaves the signals to the handlers that are set.
     """
-    return _main_run.run(main)
+    return _main_run.run(main, watched=watched)
 
 
 def hold_exit(stop: SystemExit) -> bool:
-    """Keep *stop* during ``start_thread``, or after ``run_main``'s main task; True when kept."""
+    """Keep *stop* where a raise would break the main thread's run; True when kept.
+
+    That is in a thread start, in the build and the teardown of a ``run_main``, and
+    after its main task.
+    """
     return _main_run.hold(stop)
 
 

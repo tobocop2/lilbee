@@ -813,6 +813,16 @@ class TestOcrFromConfigToml:
             "chunk_size always counts the embedding model's tokens"
         ]
 
+    def test_a_removed_choose_engine_key_is_ignored_with_a_warning(self, tmp_path, caplog):
+        with caplog.at_level("WARNING", logger="lilbee.core.config.load_warnings"):
+            loaded = self._load(tmp_path, "choose_engine_on_pick = false\ntop_k = 7\n")
+        assert loaded.top_k == 7
+        assert not hasattr(loaded, "choose_engine_on_pick")
+        assert [r.getMessage() for r in caplog.records] == [
+            "config.toml: choose_engine_on_pick is not a setting and is ignored; "
+            "change the engine of a model with `lilbee engine use`"
+        ]
+
 
 class TestFlashAttentionConfig:
     def test_default_is_none(self, tmp_path) -> None:

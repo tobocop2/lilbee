@@ -292,17 +292,19 @@ def probe_devices(binary: Path, *, timeout_s: float = _LIST_DEVICES_TIMEOUT_S) -
     offered = [d for d in parsed if d.backend in _BACKEND_RANK]
     answered = _DEVICE_LIST_HEADER in output
     if returncode == STATUS_DLL_NOT_FOUND and not answered:
-        raise EngineDllMissingError(
+        message = (
             f"{DLL_MISSING_LEAD} (status "
             f"0x{STATUS_DLL_NOT_FOUND:X}). The usual cause is a missing Microsoft "
-            f"Visual C++ runtime. Install it from {VC_REDIST_URL}.",
-            kind=ProviderErrorKind.SERVER,
+            f"Visual C++ runtime. Install it from {VC_REDIST_URL}."
         )
+        raise EngineDllMissingError(message, kind=ProviderErrorKind.SERVER, public_message=message)
     if returncode in _ILLEGAL_INSTRUCTION_STATUSES and not answered:
-        raise EngineIllegalInstructionError(
+        message = (
             f"The engine {binary.name} stopped on an instruction this CPU does not have "
-            f"(exit {returncode}). Install a build for an older CPU, or pick another engine.",
-            kind=ProviderErrorKind.CPU_UNSUPPORTED,
+            f"(exit {returncode}). Install a build for an older CPU, or pick another engine."
+        )
+        raise EngineIllegalInstructionError(
+            message, kind=ProviderErrorKind.CPU_UNSUPPORTED, public_message=message
         )
     if returncode < 0 and not answered:
         reason = (
@@ -690,11 +692,11 @@ def _compose_visible(indices: list[int], var: str, parent_value: str | None) -> 
             # violation; emitting a bare ``str(i)`` would pin an absolute integer
             # into a possibly UUID-namespaced list, silently selecting the wrong
             # GPU. Fail loudly instead.
-            raise ProviderError(
+            message = (
                 f"Card index {i} is outside {var}={parent_value!r}. "
-                f"Edit {var}{_pin_source(parent_value)} so that it lists that card.",
-                kind=ProviderErrorKind.SERVER,
+                f"Edit {var}{_pin_source(parent_value)} so that it lists that card."
             )
+            raise ProviderError(message, kind=ProviderErrorKind.SERVER, public_message=message)
         out.append(entries[i])
     return ",".join(out)
 

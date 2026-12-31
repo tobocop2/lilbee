@@ -17,9 +17,12 @@ from lilbee.app.engine_choice import (
     CHOICES_KEY,
     add_pick_choices,
     choices_with,
+    choosable_names,
+    default_engine,
     engine_a_pick_saves,
     engine_for_format,
     listing_names,
+    refusal_for,
     resolve_engines,
     stored_choices,
 )
@@ -34,8 +37,15 @@ from lilbee.catalog.refs import ModelRef, canonical_ref, model_format, parse_mod
 from lilbee.catalog.runnable import refresh_session_host
 from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.core import settings
+from lilbee.core.client_text import (
+    ClientFacing,
+    for_client,
+    joined,
+    without_period,
+)
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting
+from lilbee.core.remedy import engine_command
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import ProviderError
 from lilbee.providers.engine_params import resolve_model_path
@@ -108,15 +118,9 @@ STORE_REFUSALS = (
     StorePathError,
 )
 NO_BUILDS = "No engine builds are installed."
-_CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. {reason}"
+_CANNOT_RUN_HERE = "{build} is installed but cannot run on this computer. "
 DIFFERS_FROM_PIN_TEXT = "differs from the pin"
 """The words for a build on disk that is not the build the pin names; every surface shows them."""
-_RUNNING_PACK_DIFFERS = (
-    "The installed {name} {version} ({backend}) build "
-    + DIFFERS_FROM_PIN_TEXT
-    + " and still runs. "
-    "Run lilbee engine install {name} to replace it."
-)
 FOLDER_LINE = (
     "Engines folder: {folder} (shared by every data directory; LILBEE_MODELS_DIR moves it)"
 )
@@ -125,7 +129,7 @@ PREFERRED_KEY = "preferred_engine"
 NOT_APPLIED_CODE = "engine_not_applied"
 
 
-class EngineRefusedError(ValueError):
+class EngineRefusedError(ClientFacing, ValueError):
     """The engine service refuses a write; the text names the problem and the fix."""
 
 
@@ -133,15 +137,15 @@ class EngineInstallRefusedError(EngineRefusedError):
     """The install of a named engine is refused; every surface sends the same code."""
 
 
-class EngineNotAppliedError(Exception):
+class EngineNotAppliedError(ProviderError):
     """The choice is saved but the running server could not apply it; a fault, not a refusal."""
 
 
-class EngineNotSavedError(Exception):
+class EngineNotSavedError(ClientFacing, Exception):
     """The choice could not be written to the settings file; the text holds no path."""
 
 
-class EmbedConfirmRequiredError(Exception):
+class EmbedConfirmRequiredError(ClientFacing, Exception):
     """The change can make vectors the index cannot use; the caller confirms or drops it."""
 
     def __init__(self, library: str, documents: int) -> None:
@@ -246,10 +250,9 @@ def _require_installed(name: EngineName, installed: InstalledEngines) -> None:
     refusal = choice.host_answer(name, runnable.session_host) if has_build else _install_gate(name)
     if not refusal.ok:
         state = "installed, but" if has_build else "not installed, and"
-        raise EngineRefusedError(
-            f"Engine {name} is {state} this computer cannot run it. {refusal.reason}".rstrip()
-        )
-    raise EngineRefusedError(f"Engine {name} is not installed. {LIST_HINT}")
+        head = f"Engine {name} is {state} this computer cannot run it."
+        raise EngineRefusedError(joined(*filter(None, (head, refusal.reason)), separator=" "))
+    raise EngineRefusedError(f"Engine {name} is not installed. " + LIST_HINT)
 
 
 def _store(
@@ -284,9 +287,10 @@ def _apply_to_running() -> None:
         services.provider.replan_fleet(wait=True)
     except (ProviderError, OSError) as exc:
         log.warning("The running server did not apply the engine choice: %s", exc)
-        raise EngineNotAppliedError(
-            "The engine choice is saved, but the running server could not apply it: "
-            f"{str(exc).rstrip('.')}. Restart lilbee to use the choice."
+        raise EngineNotAppliedError.around(
+            "The engine choice is saved, but the running server could not apply it: ",
+            exc,
+            ". Restart lilbee to use the choice.",
         ) from exc
 
 
@@ -412,7 +416,7 @@ class EngineListView:
             found.setdefault(name, {}).update(dict.fromkeys(experimental_devices(name)))
         return {engine: list(devices) for engine, devices in found.items() if devices}
 
-    def payload(self) -> dict[str, Any]:
+    def payload(self, damaged_text: Callable[[BaseException], str] = str) -> dict[str, Any]:
         """The list as plain data, the same on the CLI, REST and MCP."""
         return {
             "builds": [
@@ -425,7 +429,7 @@ class EngineListView:
                 }
                 for b in self.builds
             ],
-            "damaged": [{"folder": str(e.folder), "error": str(e)} for e in self.damaged],
+            "damaged": [{"folder": str(e.folder), "error": damaged_text(e)} for e in self.damaged],
             "not_installed": self.not_installed,
             "experimental": self.experimental(),
             "engines_folder": str(self.folder),
@@ -443,19 +447,26 @@ def _upgrade_notice(
     lines = [choice.outdated_advice(EngineName(name), host()) for name in old]
     if _runs_another_pack(store):
         lock = choice.host_lock(LLAMA.pack_pin(), host())
-        lines.append(
-            _RUNNING_PACK_DIFFERS.format(
-                name=EngineName.LLAMA, version=lock.version, backend=lock.backend
-            )
-        )
-    return " ".join(lines) or None
+        lines.append(_running_pack_differs(lock.version, lock.backend))
+    return joined(*lines, separator=" ") or None
+
+
+def _running_pack_differs(version: str, backend: str) -> str:
+    """The note for a running llama.cpp pack that is not the pinned one."""
+    return (
+        f"The installed {EngineName.LLAMA} {version} ({backend}) build "
+        f"{DIFFERS_FROM_PIN_TEXT} and still runs. Run "
+        + engine_command(f"install {EngineName.LLAMA}")
+        + " to replace it."
+    )
 
 
 def _unrunnable_builds(store: EngineStore) -> list[str]:
     """The sentence for each build on disk that the host cannot run, with the reason."""
     return [
-        _CANNOT_RUN_HERE.format(
-            build=BuildView(b.engine, b.version, b.backend).plain_label, reason=gate.reason
+        joined(
+            _CANNOT_RUN_HERE.format(build=BuildView(b.engine, b.version, b.backend).plain_label),
+            gate.reason,
         )
         for b in store.installed()
         if not (gate := choice.host_answer(b.engine, runnable.session_host)).ok
@@ -472,7 +483,7 @@ def _list_notice(
     refusal = configured_server_refusal()
     library = None if refusal else _missing_library_line()
     lines = (refusal, library, _upgrade_notice(builds, absent, store), *unrunnable)
-    return " ".join(filter(None, lines)) or None
+    return joined(*filter(None, lines), separator=" ") or None
 
 
 def _missing_library_line() -> str | None:
@@ -732,10 +743,18 @@ def read_engines() -> EngineReads:
     return EngineReads(installed, _host_runnable(installed), backends, notes)
 
 
-def _auto_now(model: str, reads: EngineReads) -> str | None:
+def _auto_now(
+    model: str,
+    reads: EngineReads,
+    role: WorkerRole | None = None,
+    declared: DeclaredArch | None = None,
+) -> str | None:
     """The engine that ``auto`` picks for *model* now, or None when no engine loads it."""
+    fmt = model_format(model)
+    if fmt in choice.INSTALL_DEPENDENT_FORMATS:
+        return default_engine(cfg, model, role, reads.installed, declared)
     try:
-        return engine_for_format(model_format(model), cfg, reads.installed).name
+        return engine_for_format(fmt, cfg, reads.installed).name
     except choice.NoEngineError:
         return None
 
@@ -772,18 +791,22 @@ def _bundled_backend(name: EngineName) -> str:
 
 
 def engine_options(
-    model: str, reads: EngineReads | None = None, role: WorkerRole | None = None
+    model: str,
+    reads: EngineReads | None = None,
+    role: WorkerRole | None = None,
+    declared: DeclaredArch | None = None,
 ) -> list[EngineOption]:
     """The rows a surface shows to choose the engine of *model*: ``auto``, then each engine.
 
     An engine row appears for an engine that loads the format of *model* and that the host
     gate lets this host run, whether or not a build of it is installed. With *role*, only an
-    engine that can serve the role appears. A caller that asks for many models passes one
-    ``read_engines()`` result, so the store is read once.
+    engine that can serve the role appears. An engine that does not list the architecture of
+    the model has no row; *declared* states it for a model that is not on disk. A caller that
+    asks for many models passes one ``read_engines()`` result, so the store is read once.
     """
     fmt = model_format(model)
     reads = reads or read_engines()
-    auto_now = _auto_now(model, reads)
+    auto_now = _auto_now(model, reads, role)
     if role is not None and auto_now is not None and not choice.offers_role(auto_now, role, fmt):
         auto_now = None
     rows = [EngineOption(AUTO, auto_now=auto_now)]
@@ -797,7 +820,9 @@ def engine_options(
             rows.append(EngineOption(str(name), bundled=adapter.bundled, backend=backend))
         elif _install_gate(name).ok:
             rows.append(_missing_option(name, adapter))
-    return rows
+    names = [row.name for row in rows if row.name != AUTO]
+    able = choosable_names(cfg, model, names, role, reads.offered, declared)
+    return [row for row in rows if row.name == AUTO or row.name in able]
 
 
 @dataclass(frozen=True)
@@ -824,8 +849,11 @@ def format_engine(
     With *role*, only an engine that serves the role counts. An engine that lists the
     architecture of the model wins over one that does not.
     """
+    reads = reads or read_engines()
     auto, *options = engine_options(ref, reads)
     auto_now = auto.auto_now
+    if model_format(ref) in choice.INSTALL_DEPENDENT_FORMATS:
+        auto_now = _auto_now(ref, reads, role, declared)
     if role is not None:
         serving = choice.serving_engines(model_format(ref), role)
         options = [o for o in options if o.name in serving]
@@ -868,12 +896,17 @@ def pull_declared(model: CatalogModel) -> DeclaredArch:
     """
     if model.declared.stated or model.format is ModelFormat.GGUF:
         return model.declared
-    model_type, classes = config_identifiers(read_model_config(model.hf_repo))
-    return DeclaredArch(model.format, model_type=model_type, classes=classes)
+    return hub_declared(model.hf_repo, model.format)
+
+
+def hub_declared(hf_repo: str, fmt: ModelFormat) -> DeclaredArch:
+    """The architecture the Hub states for a folder model; blocks on the network."""
+    model_type, classes = config_identifiers(read_model_config(hf_repo))
+    return DeclaredArch(fmt, model_type=model_type, classes=classes)
 
 
 def save_pick(ref: str, role: WorkerRole, declared: DeclaredArch | None = None) -> None:
-    """Store the engine that a pick of *ref* needs when no default engine runs it.
+    """Store the engine that a pick of *ref* keeps.
 
     Raises ``EngineNotSavedError`` or ``EngineNotAppliedError``.
     """
@@ -1149,7 +1182,7 @@ def _missing_library_note(adapter: EngineAdapter, built: InstalledBuild) -> Inst
         f"This computer does not have the {noun} {', '.join(missing)}, which the engine needs."
         f"{library_package_step(missing)}"
     )
-    return replace(built, note=f"{built.note} {sentence}".lstrip())
+    return replace(built, note=joined(*filter(None, (built.note, sentence)), separator=" "))
 
 
 def _install_adapter(
@@ -1175,7 +1208,11 @@ def _install_adapter(
         if not gate.known:
             raise EngineRefusedError(gate.reason)
         raise EngineRefusedError(
-            f"Engine {name} cannot run on this computer. {gate.reason} {LLAMA.name} stays in use."
+            joined(
+                f"Engine {name} cannot run on this computer. ",
+                gate.reason,
+                f" {LLAMA.name} stays in use.",
+            )
         )
     try:
         lock = choice.pin_lock(adapter.pin_record())
@@ -1232,10 +1269,10 @@ def _install_tools(
             )
         except TOOL_REFUSALS as exc:
             raise EngineRefusedError(
-                f"Engine {name} is installed, but {pinned.label} is not. {exc}"
+                f"Engine {name} is installed, but {pinned.label} is not. " + str(exc)
             ) from exc
         except TaskCancelledError as exc:
-            raise ToolCancelledError(built) from exc
+            raise for_client(ToolCancelledError(built)) from exc
 
 
 def _no_pack_reason(name: str) -> str:
@@ -1244,10 +1281,10 @@ def _no_pack_reason(name: str) -> str:
     refusal = configured_server_refusal()
     if refusal is None:
         return ships
-    remedy = f"{refusal.rstrip('.')}. Correct or clear it"
+    remedy = joined(without_period(refusal), ". Correct or clear it")
     if wheel_supplies_server():
-        return f"{remedy}. {ships}"
-    return f"{remedy}, then install {name} again."
+        return joined(remedy, f". {ships}")
+    return joined(remedy, f", then install {name} again.")
 
 
 def _install_llama_pack(
@@ -1306,7 +1343,7 @@ def use_for_role(
         )
     if name != AUTO:
         _require_serves(_engine_name(name), role, model)
-    return use(model, name, confirmed)
+    return use(model, name, confirmed, role)
 
 
 def _require_serves(name: EngineName, role: WorkerRole, model: str) -> None:
@@ -1352,7 +1389,7 @@ def _placed_target(role: WorkerRole) -> RoleTarget:
     return entry.device_target
 
 
-def use(model: str, name: str, confirmed: bool = False) -> str:
+def use(model: str, name: str, confirmed: bool = False, role: WorkerRole | None = None) -> str:
     """Store the engine for *model*; ``auto`` removes it. Refuses an engine that cannot run it."""
     if not model.strip():
         raise EngineRefusedError("Give the model to choose an engine for.")
@@ -1366,6 +1403,8 @@ def use(model: str, name: str, confirmed: bool = False) -> str:
                 f"Engine {name} cannot load the {fmt} format of {model}. "
                 f"Choose an engine that loads {fmt}."
             )
+        if refusal := refusal_for(cfg, model, engine, role, installed):
+            raise EngineRefusedError(refusal)
 
     candidate = cfg.model_copy(
         update={"engine_choices": choices_with(cfg.engine_choices, model, name)}

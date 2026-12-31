@@ -6,7 +6,8 @@ import json
 import logging
 import threading
 from dataclasses import replace
-from unittest.mock import ANY, AsyncMock, MagicMock, patch
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -14,15 +15,14 @@ import lilbee.app.services as svc_mod
 from conftest import PICKS_CHAT, PICKS_EMBEDDING, PICKS_RERANK
 from lilbee.app.ingest import RegisterResult
 from lilbee.app.services import set_services
-from lilbee.catalog.header_probe import ExpertLayout
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode, OcrMode
 from lilbee.data.ingest import SyncResult
 from lilbee.data.store import FailedPage, SearchChunk, SourceType
 from lilbee.providers.base import ProviderError, ProviderErrorKind, ReasoningDelta
-from lilbee.retrieval.query.searcher import RagContext, SearchReport
+from lilbee.retrieval.query.searcher import AskResult, RagContext, SearchReport
 from lilbee.retrieval.reasoning import REASONING_EXHAUSTED_NOTICE, StreamToken
-from lilbee.runtime.hardware import FitBudget
 from lilbee.runtime.progress import OcrBackendUsed, SseErrorCode
 from lilbee.server import handlers
 from lilbee.server.chat_dispatch.canonical import CanonicalChatRequest, CanonicalMessage
@@ -37,6 +37,7 @@ from lilbee.server.handlers import (
 )
 from lilbee.server.route_names import name_routes
 from tests._held import held_kinds, hold_failed
+from tests._kept_fits import fits_in, judge_with, nothing_kept
 from tests._part_stream import part_stream as _part_stream
 from tests.conftest import install_fake_model
 
@@ -52,18 +53,6 @@ _SAMPLE_CHUNK = SearchChunk(
     chunk_index=0,
     vector=[0.1],
 )
-
-
-def _budget(gib: int) -> FitBudget:
-    """A host whose every card together and whose largest card are both *gib* GiB."""
-    return FitBudget(fleet_bytes=gib * 1024**3, card_bytes=gib * 1024**3)
-
-
-def _offload_budget() -> FitBudget:
-    """An 8 GiB card with 16 GiB of room that expert offload adds."""
-    return FitBudget(
-        fleet_bytes=8 * 1024**3, card_bytes=8 * 1024**3, offload_headroom_bytes=16 * 1024**3
-    )
 
 
 def _rag_return(chunks: list[SearchChunk] | None = None):
@@ -96,7 +85,7 @@ def mock_svc():
 
     searcher = MagicMock()
     searcher.search_report.return_value = SearchReport([])
-    searcher.ask_raw.return_value = MagicMock(answer="", sources=[])
+    searcher.ask_raw.return_value = AskResult(answer="", sources=[])
     searcher.build_rag_context.return_value = RagContext([], [], refused=True)
     # Default to the grounded retrieval path; mode/embedder tests flip these.
     searcher.skip_retrieval.return_value = False
@@ -1143,10 +1132,12 @@ class TestAskStream:
         # A ProviderError already carries a user-facing message (rate limit,
         # bad key, ...); it must reach the client, not collapse to "Internal error".
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        mock_svc.provider.chat.side_effect = ProviderError(
-            "gemini/m is rate-limited or out of quota. That's a limit on your "
-            "provider API key, not a lilbee problem.",
-            kind=ProviderErrorKind.RATE_LIMIT,
+        mock_svc.provider.chat.side_effect = for_client(
+            ProviderError(
+                "gemini/m is rate-limited or out of quota. That's a limit on your "
+                "provider API key, not a lilbee problem.",
+                kind=ProviderErrorKind.RATE_LIMIT,
+            )
         )
         events = [e async for e in handlers.ask_stream("question")]
 
@@ -1162,8 +1153,8 @@ class TestAskStream:
     async def test_a_missing_engine_reaches_the_stream_client_with_its_own_code(self, mock_svc):
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
         text = "llama-server binary not found. Install it with lilbee engine install."
-        mock_svc.provider.chat.side_effect = ProviderError(
-            text, kind=ProviderErrorKind.ENGINE_MISSING
+        mock_svc.provider.chat.side_effect = for_client(
+            ProviderError(text, kind=ProviderErrorKind.ENGINE_MISSING)
         )
         events = [e async for e in handlers.ask_stream("question")]
 
@@ -1176,7 +1167,7 @@ class TestAskStream:
     async def test_unclassified_provider_error_has_message_but_no_code(self, mock_svc):
         # An UNKNOWN-kind ProviderError still surfaces its message, with no code.
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        mock_svc.provider.chat.side_effect = ProviderError("Chat failed: something odd")
+        mock_svc.provider.chat.side_effect = for_client(ProviderError("Chat failed: something odd"))
         events = [e async for e in handlers.ask_stream("question")]
 
         error_events = [e for e in events if e and e.startswith("event: error")]
@@ -1187,9 +1178,11 @@ class TestAskStream:
 
     async def test_oom_load_error_yields_structured_code(self, mock_svc):
         mock_svc.searcher.build_rag_context.return_value = _rag_return()
-        mock_svc.provider.chat.side_effect = ValueError(
-            "Failed to load Qwen3-4B (2.4 GB) with n_ctx=4096. "
-            "Host has 1.2 GB free RAM. Try a smaller model."
+        mock_svc.provider.chat.side_effect = for_client(
+            ValueError(
+                "Failed to load Qwen3-4B (2.4 GB) with n_ctx=4096. "
+                "Host has 1.2 GB free RAM. Try a smaller model."
+            )
         )
         events = [e async for e in handlers.ask_stream("question")]
 
@@ -2037,9 +2030,11 @@ class TestChatStream:
 
         def _erroring_stream(_req):
             async def _gen():
-                raise ProviderError(
-                    "gemini/m rejected your API key.",
-                    kind=ProviderErrorKind.AUTH,
+                raise for_client(
+                    ProviderError(
+                        "gemini/m rejected your API key.",
+                        kind=ProviderErrorKind.AUTH,
+                    )
                 )
                 yield  # pragma: no cover
 
@@ -2480,7 +2475,7 @@ class TestAddFiles:
         error_events = [e for e in events if e.startswith("event: error")]
         done_events = [e for e in events if e.startswith("event: done")]
         assert len(error_events) == 1
-        assert "sync blew up" in error_events[0]
+        assert UNEXPECTED_FAILURE_MESSAGE in error_events[0]
         # No done event when the task failed.
         assert done_events == []
 
@@ -2648,7 +2643,7 @@ class TestSyncStreamDoneDelivery:
         error_events = [e for e in events if e.startswith("event: error")]
         done_events = [e for e in events if e.startswith("event: done")]
         assert len(error_events) == 1
-        assert "boom" in error_events[0]
+        assert UNEXPECTED_FAILURE_MESSAGE in error_events[0]
         # No done frame should be emitted when sync failed.
         assert done_events == []
 
@@ -2656,9 +2651,11 @@ class TestSyncStreamDoneDelivery:
         """A ProviderError from the rebuild reaches the stream as an error frame with its text."""
         from lilbee.providers.base import ProviderError, ProviderErrorKind
 
-        refused = ProviderError(
-            "The embedding model is not available. Nothing was rebuilt.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        refused = for_client(
+            ProviderError(
+                "The embedding model is not available. Nothing was rebuilt.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         with patch("lilbee.data.ingest.sync", new_callable=AsyncMock, side_effect=refused):
             events = [e async for e in handlers.sync_stream(force_rebuild=True)]
@@ -3211,10 +3208,18 @@ class TestSetChatModel:
 
     async def test_accepts_ollama_prefixed_ref(self, tmp_path, mock_svc):
         """``ollama/<name>:tag`` is accepted verbatim when the backend reports it."""
-        mock_svc.provider.list_models.return_value = ["ollama/qwen3:0.6b"]
+        mock_svc.provider.list_models.return_value = ["qwen3:0.6b"]
         result = await handlers.set_chat_model("ollama/qwen3:0.6b")
         assert result.model == "ollama/qwen3:0.6b"
         assert cfg.chat_model == "ollama/qwen3:0.6b"
+
+    async def test_accepts_an_ollama_model_whose_namespace_is_ollama(self, tmp_path, mock_svc):
+        mock_svc.provider.list_models.return_value = ["ollama/dup:v1"]
+        result = await handlers.set_chat_model("ollama/ollama/dup:v1")
+        assert result.model == "ollama/ollama/dup:v1"
+        assert cfg.chat_model == "ollama/ollama/dup:v1"
+        with pytest.raises(ValueError, match="not available"):
+            await handlers.set_chat_model("ollama/dup:v1")
 
     async def test_resolves_bare_repo_to_installed_quant(self, tmp_path, mock_svc):
         """Bare ``hf_repo`` resolves to whichever quant of that repo is installed."""
@@ -3894,7 +3899,6 @@ class TestModelsCatalog:
             installed=True,
             featured=True,
             fit_filter=None,
-            warm_fit=ANY,
             sort=CatalogSort.DOWNLOADS,
             limit=10,
             offset=5,
@@ -4034,7 +4038,10 @@ class TestModelsCatalog:
         assert by_repo["Qwen/Qwen3-8B-GGUF"].installed is True
         assert by_repo["TheBloke/Mistral-7B-GGUF"].installed is False
 
-    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(16))
+    @patch(
+        "lilbee.server.handlers.models.fit_judge",
+        return_value=judge_with(fits_in(16.0)),
+    )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_installed_row(self, mock_get_catalog, _mock_mem, mock_svc):
         """A native row with a known footprint gets a server-computed fit level."""
@@ -4065,8 +4072,8 @@ class TestModelsCatalog:
         assert result.models[0].fit is FitLevel.FITS
 
     @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_the_fit_budget_is_read_off_the_event_loop(self, mock_get_catalog, mock_svc):
-        """The budget reads the preset store from disk, so the handler runs it in a thread."""
+    async def test_the_kept_answers_are_read_off_the_event_loop(self, mock_get_catalog, mock_svc):
+        """The answers and the memory are read from the host, so a thread reads them."""
         import threading
 
         from lilbee.catalog import CatalogResult
@@ -4075,16 +4082,20 @@ class TestModelsCatalog:
         mock_svc.registry.list_installed.return_value = []
         threads: list[int] = []
 
-        def _budget_here() -> object:
+        def _kept_here() -> object:
             threads.append(threading.get_ident())
-            return _budget(16)
+            return fits_in(16.0)
 
-        with patch("lilbee.server.handlers.models.fit_budget", _budget_here):
+        judge = MagicMock(kept=_kept_here)
+        with patch("lilbee.server.handlers.models.fit_judge", return_value=judge):
             await handlers.models_catalog()
         assert threads
         assert threads[0] != threading.get_ident()
 
-    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(4))
+    @patch(
+        "lilbee.server.handlers.models.fit_judge",
+        return_value=judge_with(fits_in(4.0)),
+    )
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_fit_set_for_native_not_installed_row(
         self, mock_get_catalog, _mock_mem, mock_svc
@@ -4115,152 +4126,9 @@ class TestModelsCatalog:
         assert result.models[0].installed is False
         assert result.models[0].fit is FitLevel.WONT_RUN
 
-    @staticmethod
-    def _big_row(filename: str = "Big-Q4_K_M.gguf"):
-        from lilbee.catalog import CatalogModel, CatalogResult
-
-        return CatalogResult(
-            total=1,
-            limit=20,
-            offset=0,
-            models=[
-                CatalogModel(
-                    hf_repo="acme/Big-GGUF",
-                    gguf_filename=filename,
-                    size_gb=20.0,
-                    min_ram_gb=24.0,
-                    description="",
-                    featured=True,
-                    downloads=0,
-                    task="chat",
-                )
-            ],
-        )
-
     @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_server_dense_gets_no_offload_credit(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        """A dense 20 GiB row does not run on an 8 GiB card whatever the offload headroom."""
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-        from lilbee.runtime.hardware import FitLevel
-
-        monkeypatch.setattr(compat, "probe_header", lambda _u: GgufHeader("qwen3", "model"))
-        mock_get_catalog.return_value = self._big_row()
-        mock_svc.registry.list_installed.return_value = []
-        result = await handlers.models_catalog()
-        assert result.models[0].fit is FitLevel.WONT_RUN
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_server_sparse_keeps_offload_credit(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-        from lilbee.runtime.hardware import FitLevel
-
-        header = GgufHeader("qwen3moe", "model", 128)
-        monkeypatch.setattr(compat, "probe_header", lambda _u: header)
-        mock_get_catalog.return_value = self._big_row()
-        mock_svc.registry.list_installed.return_value = []
-        result = await handlers.models_catalog()
-        assert result.models[0].fit is FitLevel.FITS
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_server_reads_headers_off_the_event_loop(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        """The filter and the row build run in worker threads, so no header read blocks the loop."""
-        import asyncio
-
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-
-        on_loop: dict[str, bool] = {}
-
-        def runs_on_the_loop() -> bool:
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                return False
-            return True
-
-        real_build = handlers.models._build_native_entries
-
-        def build(*args, **kwargs):
-            on_loop["build"] = runs_on_the_loop()
-            return real_build(*args, **kwargs)
-
-        def listing(*args, **kwargs):
-            on_loop["listing"] = runs_on_the_loop()
-            return self._big_row()
-
-        monkeypatch.setattr(handlers.models, "_build_native_entries", build)
-        monkeypatch.setattr(compat, "probe_header", lambda _u: GgufHeader("qwen3moe", "model", 128))
-        mock_get_catalog.side_effect = listing
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog(max_fit="fits")
-        assert on_loop == {"listing": False, "build": False}
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_server_row_without_a_concrete_file_reads_no_header(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-        from lilbee.runtime.hardware import FitLevel
-
-        reads: list[str] = []
-
-        def probe(url: str) -> GgufHeader:
-            reads.append(url)
-            return GgufHeader("qwen3moe", "model", 128)
-
-        monkeypatch.setattr(compat, "probe_header", probe)
-        mock_get_catalog.return_value = self._big_row("*Q4_K_M.gguf")
-        mock_svc.registry.list_installed.return_value = []
-        result = await handlers.models_catalog()
-        assert (result.models[0].fit, reads) == (FitLevel.WONT_RUN, [])
-
-    @staticmethod
-    def _band_rows(count: int):
-        from lilbee.catalog import CatalogModel, CatalogResult
-
-        models = [
-            CatalogModel(
-                hf_repo=f"acme/m{i}-GGUF",
-                gguf_filename=f"m{i}-Q4_K_M.gguf",
-                size_gb=20.0,
-                min_ram_gb=24.0,
-                description="",
-                featured=False,
-                downloads=0,
-                task="chat",
-            )
-            for i in range(count)
-        ]
-        return CatalogResult(total=count, limit=count, offset=0, models=models)
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_budget(8),
+        "lilbee.server.handlers.models.fit_judge",
+        return_value=judge_with(fits_in(8.0)),
     )
     async def test_hidden_list_follows_the_max_fit_filter(self, _mock_mem, mock_svc, monkeypatch):
         """A hidden row that the fit filter drops is not reported; one that passes it is."""
@@ -4285,126 +4153,14 @@ class TestModelsCatalog:
         assert kept.hidden_summary.startswith("1 hidden")
 
     @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
+        "lilbee.server.handlers.models.fit_judge",
+        return_value=judge_with(nothing_kept()),
     )
     @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_a_request_reads_at_most_24_headers(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-
-        reads: list[str] = []
-        monkeypatch.setattr(
-            compat, "probe_header", lambda url: reads.append(url) or GgufHeader("qwen3", "model")
-        )
-        mock_get_catalog.return_value = self._band_rows(30)
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog()
-        assert len(reads) == 24
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_no_header_read_starts_after_10_seconds(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        """A fake clock that moves 4 s a call lets the reads at 4 s and 8 s start, not 12 s."""
-        import itertools
-        from types import SimpleNamespace
-
-        from lilbee.catalog import compat
-        from lilbee.catalog.header_probe import GgufHeader
-
-        ticks = itertools.count(0, 4)
-        monkeypatch.setattr(compat, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-        reads: list[str] = []
-        monkeypatch.setattr(
-            compat, "probe_header", lambda url: reads.append(url) or GgufHeader("qwen3", "model")
-        )
-        mock_get_catalog.return_value = self._band_rows(5)
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog()
-        assert len(reads) == 2
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_server_prefetches_the_layout_of_each_row_that_needs_it(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog import compat
-
-        asked: list[list[tuple[str, str]]] = []
-        monkeypatch.setattr(
-            compat.LayoutProbes, "prefetch", lambda self, files: asked.append(list(files))
-        )
-        mock_get_catalog.return_value = self._big_row()
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog()
-        assert asked == [[("acme/Big-GGUF", "Big-Q4_K_M.gguf")]]
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_max_fit_filter_reads_the_layout_of_each_row(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        """The filter keeps the sparse 20 GiB row and drops the dense one."""
-        from lilbee.catalog import CatalogResult, compat
-        from lilbee.catalog.header_probe import GgufHeader
-        from tests.conftest import make_test_catalog_model
-
-        def probe(url: str) -> GgufHeader:
-            return GgufHeader("qwen3moe", "model", 128 if "moe" in url else 0)
-
-        monkeypatch.setattr(compat, "probe_header", probe)
-        mock_get_catalog.return_value = CatalogResult(total=0, limit=20, offset=0, models=[])
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog(max_fit="fits")
-        keep = mock_get_catalog.call_args.kwargs["fit_filter"]
-        moe = make_test_catalog_model(
-            hf_repo="acme/moe-GGUF", gguf_filename="moe-Q4_K_M.gguf", size_gb=20.0
-        )
-        dense = make_test_catalog_model(
-            hf_repo="acme/dense-GGUF", gguf_filename="dense-Q4_K_M.gguf", size_gb=20.0
-        )
-        assert (keep(moe), keep(dense)) == (True, False)
-
-    @patch(
-        "lilbee.server.handlers.models.fit_budget",
-        return_value=_offload_budget(),
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_max_fit_filter_gets_a_warmup_that_reads_the_batch_at_once(
-        self, mock_get_catalog, _mock_mem, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog import CatalogResult, compat
-        from lilbee.catalog.header_probe import GgufHeader
-
-        reads: list[str] = []
-        monkeypatch.setattr(
-            compat, "probe_header", lambda url: reads.append(url) or GgufHeader("qwen3", "model")
-        )
-        mock_get_catalog.return_value = CatalogResult(total=0, limit=20, offset=0, models=[])
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog(max_fit="fits")
-        mock_get_catalog.call_args.kwargs["warm_fit"](self._band_rows(5).models)
-        assert len(reads) == 5
-
-    @patch("lilbee.server.handlers.models.fit_budget", return_value=None)
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_fit_none_when_memory_probe_unavailable(
+    async def test_a_row_that_was_not_judged_carries_a_null_fit(
         self, mock_get_catalog, _mock_mem, mock_svc
     ):
-        """When the host probe fails, every row degrades to fit=None instead of guessing."""
+        """Null says that nobody judged the model; wont_run says that it does not run."""
         from lilbee.catalog import CatalogModel, CatalogResult
 
         mock_get_catalog.return_value = CatalogResult(
@@ -4427,49 +4183,6 @@ class TestModelsCatalog:
         mock_svc.registry.list_installed.return_value = []
         result = await handlers.models_catalog()
         assert result.models[0].fit is None
-
-    @pytest.mark.parametrize("task", ["chat", "embedding"])
-    @pytest.mark.parametrize(
-        ("layout", "fit"),
-        [(ExpertLayout.DENSE, "wont_run"), (ExpertLayout.SPARSE, "fits")],
-    )
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_an_encoder_row_gets_offload_headroom_only_with_experts(
-        self, mock_get_catalog, mock_svc, monkeypatch, layout, fit, task
-    ):
-        """An 8.5 GiB model on a 6 GiB card: the GGUF header decides the headroom."""
-        from lilbee.catalog import CatalogModel, CatalogResult
-
-        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
-        monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
-        asked: list[tuple[str, str]] = []
-
-        def read(_self, repo: str, filename: str) -> ExpertLayout:
-            asked.append((repo, filename))
-            return layout
-
-        monkeypatch.setattr("lilbee.catalog.compat.LayoutProbes.layout", read)
-        mock_get_catalog.return_value = CatalogResult(
-            total=1,
-            limit=20,
-            offset=0,
-            models=[
-                CatalogModel(
-                    hf_repo="acme/embed-GGUF",
-                    gguf_filename="embed-Q8_0.gguf",
-                    size_gb=8.5,
-                    min_ram_gb=8.0,
-                    description="",
-                    featured=True,
-                    downloads=0,
-                    task=task,
-                )
-            ],
-        )
-        mock_svc.registry.list_installed.return_value = []
-        result = await handlers.models_catalog()
-        assert result.models[0].fit == fit
-        assert set(asked) == {("acme/embed-GGUF", "embed-Q8_0.gguf")}
 
     @patch("lilbee.server.handlers.models.get_catalog")
     async def test_the_rows_are_built_off_the_event_loop(
@@ -4511,53 +4224,10 @@ class TestModelsCatalog:
         await handlers.models_catalog()
         assert on_loop == [False]
 
-    def test_the_native_rows_are_warmed_in_one_batch_before_they_are_built(self):
-        """The headers a page needs are read together by the warm step, not one row at a time."""
-        from lilbee.catalog import CatalogModel, CatalogResult, enrich_catalog
-        from lilbee.catalog.compat import LayoutProbes
-        from lilbee.server.handlers.models import _build_native_entries
-
-        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
-        sizes = {"in-window": 8.5, "small": 0.5, "huge": 60.0}
-        models = [
-            CatalogModel(
-                hf_repo=f"acme/{name}",
-                gguf_filename=f"{name}.gguf",
-                size_gb=size,
-                min_ram_gb=1.0,
-                description="",
-                featured=True,
-                downloads=0,
-                task="chat",
-            )
-            for name, size in sizes.items()
-        ]
-        enriched = enrich_catalog(
-            CatalogResult(total=3, limit=20, offset=0, models=models, has_more=False), set()
-        )
-        warmed: list[tuple[str, str]] = []
-        probes = MagicMock(spec=LayoutProbes)
-        probes.prefetch.side_effect = lambda files: warmed.extend(files)
-        probes.layout.return_value = ExpertLayout.SPARSE
-        _build_native_entries(enriched, budget=offload, probes=probes, families_by_repo={})
-        assert warmed == [("acme/in-window", "in-window.gguf")]
-
-    @patch("lilbee.server.handlers.models.get_catalog")
-    async def test_a_max_fit_request_hands_the_catalog_a_filter_and_its_warm_step(
-        self, mock_get_catalog, mock_svc, monkeypatch
-    ):
-        from lilbee.catalog import CatalogResult
-
-        offload = FitBudget(6 * 1024**3, 6 * 1024**3, offload_headroom_bytes=24 * 1024**3)
-        monkeypatch.setattr("lilbee.server.handlers.models.fit_budget", lambda: offload)
-        mock_get_catalog.return_value = CatalogResult(total=0, limit=20, offset=0, models=[])
-        mock_svc.registry.list_installed.return_value = []
-        await handlers.models_catalog(max_fit="fits")
-        kwargs = mock_get_catalog.call_args.kwargs
-        assert callable(kwargs["fit_filter"])
-        assert callable(kwargs["warm_fit"])
-
-    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(8))
+    @patch(
+        "lilbee.server.handlers.models.fit_judge",
+        return_value=judge_with(fits_in(8.0)),
+    )
     async def test_max_fit_returns_a_full_page_of_rows_that_run_here(self, _mock_mem, mock_svc):
         """The filter runs before the page window, so a limited request is not short."""
         from lilbee.runtime.hardware import FitLevel
@@ -4570,7 +4240,10 @@ class TestModelsCatalog:
         assert result.total == 3
         assert all(m.fit is FitLevel.FITS for m in result.models)
 
-    @patch("lilbee.server.handlers.models.fit_budget", return_value=_budget(8))
+    @patch(
+        "lilbee.server.handlers.models.fit_judge",
+        return_value=judge_with(fits_in(8.0)),
+    )
     async def test_max_fit_tight_keeps_the_rows_that_only_just_fit(self, _mock_mem, mock_svc):
         mock_svc.registry.list_installed.return_value = []
         result = await handlers.models_catalog(
@@ -5366,9 +5039,11 @@ class TestModelsDelete:
         with (
             patch(
                 "lilbee.app.models.remove_model_data",
-                side_effect=ValueError(
-                    "lilbee runs Ollama models but doesn't remove them. "
-                    "Manage them in Ollama instead."
+                side_effect=for_client(
+                    ValueError(
+                        "lilbee runs Ollama models but doesn't remove them. "
+                        "Manage them in Ollama instead."
+                    )
                 ),
             ),
             pytest.raises(HTTPException) as exc_info,
@@ -6209,7 +5884,7 @@ class TestCrawlStream:
         events = []
         async for event in handlers.crawl_stream("https://example.com"):
             events.append(event)
-        assert any("error" in e and "network fail" in e for e in events)
+        assert any("error" in e and UNEXPECTED_FAILURE_MESSAGE in e for e in events)
 
     @patch("lilbee.crawler.crawl_and_save")
     async def test_cancel_stops_crawl(self, mock_crawl, caplog):
@@ -6337,9 +6012,11 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError(
-            "Prompt of 9000 tokens exceeds 4096-token window of 'm'.",
-            kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+        exc = for_client(
+            ProviderError(
+                "Prompt of 9000 tokens exceeds 4096-token window of 'm'.",
+                kind=ProviderErrorKind.CONTEXT_OVERFLOW,
+            )
         )
         code, msg = _classify_stream_error(exc)
         assert code == "context_length_exceeded"
@@ -6375,10 +6052,12 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError(
-            "Model 'nomic-ai/embed/embed.gguf' is not installed. "
-            "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
-            kind=ProviderErrorKind.NOT_FOUND,
+        exc = for_client(
+            ProviderError(
+                "Model 'nomic-ai/embed/embed.gguf' is not installed. "
+                "Run 'lilbee model pull nomic-ai/embed/embed.gguf' to download it.",
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
         code, msg = _classify_stream_error(exc)
         assert code == "model_not_found"
@@ -6389,7 +6068,9 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError("backend rejected your API key.", kind=ProviderErrorKind.AUTH)
+        exc = for_client(
+            ProviderError("backend rejected your API key.", kind=ProviderErrorKind.AUTH)
+        )
         code, msg = _classify_stream_error(exc)
         assert code == "auth"
         assert "rejected your API key" in msg
@@ -6414,7 +6095,9 @@ class TestClassifyStreamError:
         from lilbee.providers.base import ProviderError, ProviderErrorKind
         from lilbee.server.handlers.rag import _classify_stream_error
 
-        exc = ProviderError("backend is out of quota.", kind=ProviderErrorKind.RATE_LIMIT)
+        exc = for_client(
+            ProviderError("backend is out of quota.", kind=ProviderErrorKind.RATE_LIMIT)
+        )
         code, msg = _classify_stream_error(exc)
         assert code == "rate_limit"
         assert "out of quota" in msg
@@ -7654,6 +7337,9 @@ def _error_frames(events: list[str]) -> list[dict]:
     return [json.loads(frame.split("data: ", 1)[1]) for frame in frames]
 
 
+_CLIENT_LOCK = Path("<data folder>") / "sync.lock"
+
+
 class TestASyncLockThatCannotBeOpened:
     """Each stream that starts a sync ends with one error frame that holds the refusal."""
 
@@ -7672,8 +7358,7 @@ class TestASyncLockThatCannotBeOpened:
         assert _error_frames(events) == [
             {
                 "message": (
-                    f"Cannot change the library: {cfg.data_root / 'sync.lock'} "
-                    f"cannot be locked {self._NO_HANDLES}"
+                    f"Cannot change the library: {_CLIENT_LOCK} cannot be locked {self._NO_HANDLES}"
                 )
             }
         ]
@@ -7694,9 +7379,9 @@ class TestASyncLockThatCannotBeOpened:
         assert _error_frames(events) == [
             {
                 "message": (
-                    f"Cannot change the library: {lock_file} cannot be locked "
+                    f"Cannot change the library: {_CLIENT_LOCK} cannot be locked "
                     f"(file is not a database). "
-                    f"Stop every lilbee process, delete {lock_file}, and try again."
+                    f"Stop every lilbee process, delete {_CLIENT_LOCK}, and try again."
                 )
             }
         ]
@@ -7715,9 +7400,9 @@ class TestASyncLockThatCannotBeOpened:
         assert _error_frames(events) == [
             {
                 "message": (
-                    f"Cannot change the library: {lock_file} cannot be locked "
+                    f"Cannot change the library: {_CLIENT_LOCK} cannot be locked "
                     f"(file is not a database). "
-                    f"Stop every lilbee process, delete {lock_file}, and try again."
+                    f"Stop every lilbee process, delete {_CLIENT_LOCK}, and try again."
                 )
             }
         ]

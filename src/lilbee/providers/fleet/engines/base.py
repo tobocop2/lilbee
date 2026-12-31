@@ -412,6 +412,8 @@ def engine_label(engine: EngineAdapter) -> str:
 class SplitRefusedError(ProviderError):
     """An engine's launch refuses a tensor split; the message names the rule."""
 
+    written_for_client = True
+
 
 @runtime_checkable
 class SplitChecked(Protocol):
@@ -466,15 +468,6 @@ def gates(name: str, role: WorkerRole) -> bool:
 def serves(adapter: EngineAdapter, role: WorkerRole) -> bool:
     """True when *adapter* serves *role* outright or through the canary."""
     return role in adapter.served_roles or gates(adapter.name, role)
-
-
-def runs_on_one_card(engine: EngineAdapter) -> bool:
-    """Whether *engine* places a model on one card and never splits it over several.
-
-    An encoder engine sizes a model as one figure with no per-device share, and
-    placement accepts a split only when the estimate gives one share per card.
-    """
-    return isinstance(engine, EncoderPullSized)
 
 
 @runtime_checkable

@@ -10,6 +10,7 @@ import pytest
 
 from lilbee.cli.tui.screens import startup_gate
 from lilbee.cli.tui.screens.startup_gate import StartupGate, startup_collector_leash
+from tests.conftest import collector_restore_timers, end_collector_restore_timers
 
 
 @pytest.fixture
@@ -50,6 +51,41 @@ def test_the_restore_timer_waits_the_set_time_and_never_blocks_exit() -> None:
     assert timer_class.return_value.daemon is True
     timer_class.return_value.start.assert_called_once_with()
     assert args == (700, 10, 10)
+
+
+def test_the_clean_up_of_a_test_ends_a_restore_timer_that_still_waits() -> None:
+    with startup_collector_leash():
+        pass
+    assert len(collector_restore_timers()) == 1
+    end_collector_restore_timers()
+    assert collector_restore_timers() == []
+
+
+def test_the_clean_up_of_a_test_ends_a_restore_timer_that_is_just_starting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timer = threading.Timer(0.0, gc.set_threshold, (1, 1, 1))
+    timer.daemon = True
+    thresholds = gc.get_threshold()
+    with monkeypatch.context() as patched:
+        patched.setattr(threading, "enumerate", lambda: [timer])
+        end_collector_restore_timers()
+    timer.start()
+    timer.join()
+    assert gc.get_threshold() == thresholds
+
+
+class TestTheFixtureOfEachTest:
+    @pytest.fixture(scope="class", autouse=True)
+    def no_timer_is_left(self):
+        """Look for restore timers once the fixtures of the test have ended."""
+        yield
+        assert collector_restore_timers() == []
+
+    def test_a_restore_timer_that_still_waits_ends_with_its_test(self) -> None:
+        with startup_collector_leash():
+            pass
+        assert len(collector_restore_timers()) == 1
 
 
 def test_a_boot_inside_the_restore_window_keeps_the_real_setting() -> None:

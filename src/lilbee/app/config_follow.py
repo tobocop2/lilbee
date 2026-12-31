@@ -15,9 +15,9 @@ from lilbee.app.settings import (
     start_config_reading,
 )
 from lilbee.core import settings as persistent_settings
+from lilbee.core.client_text import full_text
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.context import published_config_scope
-from lilbee.core.config.model import follow_published_config
 from lilbee.providers.reload_keys import ENGINE_TUNING_KEYS, FLEET_RELOAD_KEYS
 
 log = logging.getLogger(__name__)
@@ -149,7 +149,7 @@ class ConfigFileFollower:
         """Take the changes another process made to config.toml, and log what was taken.
 
         The check compares against the published Config and publishes a new one. It
-        leaves every pin as it is; ``refresh_now`` also moves its caller's pin.
+        leaves every pin as it is, so work that runs keeps the settings it started with.
         """
         _changed, result = self.check()
         if result is None:
@@ -160,15 +160,6 @@ class ConfigFileFollower:
                 "config.toml changed a setting the library was built with; run lilbee rebuild."
             )
         for warning in result.warnings:
-            log.warning("%s", warning)
+            log.warning("%s", full_text(warning))
         if self._on_taken is not None:
             self._on_taken(result)
-
-    def refresh_now(self) -> None:
-        """Take the changes in config.toml, then move the caller's pin to the published Config.
-
-        The engine's retry runs this through the services: its caller (the fleet's last
-        retry) asks for the newest settings, also inside a request.
-        """
-        self.take_now()
-        follow_published_config()

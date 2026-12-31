@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import shutil
 import stat
 import sys
 from collections.abc import Callable, Iterator
@@ -14,6 +15,7 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.file_replace import replace_past_sharing_refusal
 
 log = logging.getLogger(__name__)
@@ -24,7 +26,7 @@ OWNER_ONLY_DIR_MODE = 0o700
 _Opener = Callable[[str, int], int]
 
 
-class FileLockUnavailableError(OSError):
+class FileLockUnavailableError(ClientFacing, OSError):
     """Raised when a file lock cannot be taken; the guarded file is untouched."""
 
 
@@ -97,7 +99,7 @@ def validate_path_within(path: str | Path, root: Path) -> Path:
     candidate = Path(path)
     resolved = (candidate if candidate.is_absolute() else root_resolved / candidate).resolve()
     if not resolved.is_relative_to(root_resolved):
-        raise PathTraversalError(f"Path escapes allowed directory: {path}")
+        raise for_client(PathTraversalError(f"Path escapes allowed directory: {path}"))
     return resolved
 
 
@@ -121,6 +123,20 @@ def write_text_atomically(path: Path, text: str) -> None:
     _write_atomically(path, text, None, "\n")
 
 
+def rewrite_text_atomically(path: Path, text: str) -> None:
+    """Write *text* over the file at *path* atomically and keep its mode; read-only raises.
+
+    A link at *path* is replaced, not followed, and gets the mode of a new file.
+    """
+    if path.is_symlink():
+        write_text_atomically(path, text)
+        return
+    # The rename alone would replace a read-only file, so ask the file first.
+    with path.open("r+b"):
+        pass
+    _write_atomically(path, text, None, "\n", mode_of=path)
+
+
 def sibling_temp_path(path: Path) -> Path:
     """Return a new hidden name beside *path* for a temporary file, random per call.
 
@@ -130,7 +146,9 @@ def sibling_temp_path(path: Path) -> Path:
     return path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
 
 
-def _write_atomically(path: Path, text: str, opener: _Opener | None, newline: str) -> None:
+def _write_atomically(
+    path: Path, text: str, opener: _Opener | None, newline: str, mode_of: Path | None = None
+) -> None:
     """Write a temp file beside *path*, fsync it, then ``os.replace`` it onto *path*.
 
     The data is fsynced before the rename, so a crash cannot leave the target empty.
@@ -144,6 +162,8 @@ def _write_atomically(path: Path, text: str, opener: _Opener | None, newline: st
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
+        if mode_of is not None:
+            shutil.copymode(mode_of, tmp)
         replace_past_sharing_refusal(tmp, path)
     except BaseException as exc:
         # A failed exclusive open created nothing: a taken name is another writer's file.

@@ -139,9 +139,7 @@ def builders() -> dict[type, Callable[[], Screen[Any]]]:
             "Gemma", [FormatRow(ModelFormat.GGUF, True, None, None, None)]
         ),
         ModelInfoModal: _info_dialog,
-        ModelPickerModal: lambda: ModelPickerModal(
-            scope="chat", options=_picker_rows(6), pick_later=lambda ref: None
-        ),
+        ModelPickerModal: lambda: ModelPickerModal(scope="chat", options=_picker_rows(6)),
         NoticeDialog: lambda: NoticeDialog("Heads up", "A short notice."),
         ProfileLibrary: lambda: ProfileLibrary(on_change=lambda: None),
         ProfilePathDialog: lambda: ProfilePathDialog(

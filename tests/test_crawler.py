@@ -17,6 +17,7 @@ import pytest
 from filelock import FileLock, Timeout
 
 from lilbee.app.services import get_services, reset_services, set_services
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.core.config.model import published_config
@@ -576,7 +577,7 @@ class TestNoUserinfoReachesWhatTheCrawlKeeps:
 
         def on_progress(event_type: EventType, data: object) -> None:
             if event_type == EventType.CRAWL_PAGE_FAILED:
-                failed.append(f"{data.url}: {data.reason}")  # type: ignore[attr-defined]
+                failed.append(f"{data.url}: {full_text(data.reason)}")  # type: ignore[attr-defined]
 
         reason = "not_found: HTTP 404 for " + SHOWN_SEED
         stub = cb.StubCrawlberg([cb.error(SHOWN_SEED, reason), cb.complete(0)])
@@ -595,7 +596,7 @@ class TestNoUserinfoReachesWhatTheCrawlKeeps:
             single = await crawl_single(CREDENTIALED_SEED)
             await crawl_recursive(CREDENTIALED_SEED, max_depth=1, render_mode=CrawlRenderMode.HTTP)
         assert single.url == SHOWN_SEED
-        assert "timeout" in single.error
+        assert "timeout" in full_text(single.error)
         assert f"Recursive crawl of {SHOWN_SEED} failed" in caplog.text
         assert SEED_PASSWORD not in caplog.text
 
@@ -996,7 +997,7 @@ class TestCrawlSingle:
         with cb.StubCrawlberg([cb.error(SEED, "Connection refused")]).installed():
             result = await crawl_single(SEED)
         assert not result.success
-        assert result.error == "Connection refused"
+        assert full_text(result.error) == "Connection refused"
 
     async def test_browser_warm_up_is_bracketed_by_setup_events(self):
         events: list[tuple[EventType, object]] = []
@@ -1021,7 +1022,7 @@ class TestCrawlSingle:
         with cb.StubCrawlberg(_failing_stream("timeout")).installed():
             result = await crawl_single(SEED)
         assert not result.success
-        assert "timeout" in result.error
+        assert "timeout" in full_text(result.error)
 
     async def test_bootstraps_and_retries_when_chromium_missing(self, monkeypatch, tmp_path):
         """A headless shell missing at launch is installed once, then the fetch retries."""
@@ -1057,7 +1058,7 @@ class TestCrawlSingle:
         with cb.StubCrawlberg(_failing_stream("still broken after bootstrap")).installed():
             result = await crawl_single(SEED)
         assert not result.success
-        assert "still broken after bootstrap" in result.error
+        assert "still broken after bootstrap" in full_text(result.error)
 
     async def test_missing_chromium_raises_crawler_browser_missing(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1482,7 +1483,7 @@ class TestBootstrapChromium:
         assert final[0] == EventType.SETUP_DONE
         assert isinstance(final[1], SetupDoneEvent)
         assert final[1].success is False
-        assert "network unreachable" in (final[1].error or "")
+        assert "network unreachable" in full_text(final[1].error or "")
 
 
 class TestResolvePlaywrightRunner:
@@ -2810,6 +2811,13 @@ REFUSED_BY_HTTP = pytest.mark.parametrize(
 )
 
 
+def _reply_to_a_client(message: str) -> str:
+    """*message* with crawlberg's own words replaced, as a client reads it."""
+    for reason in (REFUSED_FLAG_REASON, REWORDED_REASON):
+        message = message.replace(reason, "Check the server logs for details.")
+    return message
+
+
 def _refusing_stub() -> cb.StubCrawlberg:
     return cb.StubCrawlberg([cb.page(SEED, "# Page", depth=0)], refuse=_refuse_like_crawlberg)
 
@@ -3074,7 +3082,7 @@ class TestRefusedEngineOnEachEntryPoint:
         warm_up = ["event: setup_start"] if render_mode is BROWSER else []
         assert names == ["event: crawl_start", *warm_up, "event: error"]
         payload = frames[-1].split("data: ", 1)[1]
-        assert json.loads(payload)["message"] == message
+        assert json.loads(payload)["message"] == _reply_to_a_client(message)
 
     @BAD_PATTERN
     def test_cli_add_names_the_bad_pattern_setting(
@@ -3140,7 +3148,7 @@ class TestRefusedEngineOnEachEntryPoint:
             await asyncio.wait_for(task._async_task, timeout=10)
         status = crawl_status(started["task_id"])
         assert status["status"] == "failed"
-        assert status["error"] == message
+        assert status["error"] == _reply_to_a_client(message)
         assert status["pages_crawled"] == 0
 
     @pytest.mark.parametrize(
@@ -3156,7 +3164,7 @@ class TestRefusedEngineOnEachEntryPoint:
         configure()
         with _refusing_stub().installed():
             result = await add(paths=[SEED], render_mode=BROWSER)
-        assert result["error"] == f"add indexed nothing. {SEED}: {message}"
+        assert result["error"] == f"add indexed nothing. {SEED}: {_reply_to_a_client(message)}"
         assert _saved_pages(isolated_env) == []
 
 
@@ -3910,6 +3918,31 @@ class TestStreamingFlush:
             "yield-3",
             "flush-p3",
         ]
+
+    @pytest.mark.parametrize(("depth", "pages"), [(0, 1), (2, 2)], ids=["single-page", "recursive"])
+    async def test_a_library_that_refuses_a_page_does_not_end_the_crawl(
+        self, isolated_env, caplog, depth, pages
+    ):
+        from lilbee.runtime.lock import LibraryUnlockableError
+
+        found = [cb.page(f"https://example.com/p{i}", f"# P{i}") for i in range(1, pages + 1)]
+        stub = cb.StubCrawlberg([*found, cb.complete(pages)])
+        seen: list[EventType] = []
+        refused = LibraryUnlockableError("Cannot write to the library")
+        with (
+            stub.installed(),
+            patch("lilbee.crawler.save.save_page", side_effect=refused) as save,
+        ):
+            paths = await crawl_and_save(
+                "https://example.com/p1",
+                depth=depth,
+                on_progress=lambda event, _data: seen.append(event),
+            )
+
+        assert paths == []
+        assert save.call_count == pages
+        assert EventType.CRAWL_DONE in seen
+        assert "Cannot write to the library" in caplog.text
 
     async def test_skips_unchanged_per_page(self, isolated_env):
         """Per-page flush skips URLs whose hash matches the page record."""

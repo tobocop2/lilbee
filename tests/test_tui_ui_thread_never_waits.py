@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from unittest import mock
 
 from textual.app import ComposeResult
@@ -24,7 +23,6 @@ from tests._async_wait import comes, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
 HELD_ENGINE_TIMEOUT_S = 5.0
-UI_BUDGET_S = 1.0  # a held reply costs the full HELD_ENGINE_TIMEOUT_S when the UI thread waits
 
 
 class _TaskBarApp(LilbeeAppHost):
@@ -48,12 +46,14 @@ class _Engine:
 
     def __init__(self, *, ready: bool = False) -> None:
         self.release = threading.Event()
+        self.answered = threading.Event()
         self.ready = ready
         self.callers: list[int] = []
 
     def role_ready(self, _role: object) -> bool:
         self.callers.append(threading.get_ident())
         self.release.wait(HELD_ENGINE_TIMEOUT_S)
+        self.answered.set()
         return self.ready
 
 
@@ -72,13 +72,11 @@ async def test_task_bar_tick_returns_while_the_engine_holds_its_reply() -> None:
     try:
         async with app.run_test(size=(100, 20)) as pilot:
             bar = app.query_one(TaskBar)
-            started = time.monotonic()
             for _ in range(3):
                 bar._tick()
-            elapsed = time.monotonic() - started
+            assert not engine.answered.is_set()  # the ticks returned with the reply held
             await wait_until(pilot, lambda: bool(engine.callers))
             engine.release.set()
-            assert elapsed < UI_BUDGET_S
     finally:
         engine.release.set()
         set_services(None)
@@ -160,10 +158,12 @@ async def test_mode_toggle_lists_models_on_a_worker(monkeypatch) -> None:
     """The embedding readiness check can list models over the network; it runs off the UI thread."""
     callers: list[int] = []
     release = threading.Event()
+    listed = threading.Event()
 
     def held_listing(_model: str, _provider: object) -> bool:
         callers.append(threading.get_ident())
         release.wait(HELD_ENGINE_TIMEOUT_S)
+        listed.set()
         return True
 
     monkeypatch.setattr(cfg, "embedding_model", "ollama/nomic-embed-text:latest")
@@ -173,9 +173,8 @@ async def test_mode_toggle_lists_models_on_a_worker(monkeypatch) -> None:
     try:
         async with app.run_test(size=(120, 40)) as pilot:
             toggle = app.query_one(ChatModeToggle)
-            started = time.monotonic()
             toggle.refresh_state()
-            assert time.monotonic() - started < UI_BUDGET_S
+            assert not listed.is_set()  # the refresh returned with the listing held
             await wait_until(pilot, lambda: bool(callers))
             assert callers[0] != threading.get_ident()
             assert "-disabled" not in toggle.classes  # no verdict yet: not painted "not ready"

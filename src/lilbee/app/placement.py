@@ -13,9 +13,11 @@ from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import Services, peek_services
 from lilbee.app.settings import role_command
 from lilbee.core import settings
+from lilbee.core.client_text import full_text, joined, recorded
 from lilbee.core.config import cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import FileLockUnavailableError
-from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.engines.base import EngineAdapter, EngineName
 from lilbee.providers.fleet.gpu_backends.process_memory import HeldMemory
@@ -55,7 +57,13 @@ PLACEMENT_READ_ERRORS = (PlacementError, ProviderError, OSError)
 
 _PLACEMENT_KEY = "placement"
 
-CLEAR_INSTRUCTION = "run 'lilbee placement clear' or set a new one"
+PROBE_FAILED_MESSAGE = (
+    "Could not probe the GPUs. Check that the vendor tool (nvidia-smi or "
+    "rocm-smi) is installed and this process may read the device."
+)
+"""What a client reads when the device probe did not run; the log holds the error."""
+
+CLEAR_INSTRUCTION = remedy(Step.CLEAR_PLACEMENT, "run 'lilbee placement clear' or set a new one")
 """The next step shown after a refusal of a saved spec; the CLI and the TUI drawer share it."""
 
 
@@ -431,15 +439,16 @@ def _view(
         rejected_spec_json=rejected_spec_json,
         engine_backend=resolved.engine_backend,
         unanswered_engine=resolved.unanswered_engine,
-        refusal=" ".join(
-            filter(
+        refusal=joined(
+            *filter(
                 None,
                 (
                     refusal,
                     *resolved.unlaunched_roles.values(),
                     *resolved.unplaceable_reasons.values(),
                 ),
-            )
+            ),
+            separator=" ",
         )
         or None,
         refusal_kind=refusal_kind,
@@ -510,7 +519,7 @@ def _preview_needs_a_model(roles: list[WorkerRole]) -> str:
     noun = "role" if len(roles) == 1 else "roles"
     return (
         f"This placement would not be used: no model is chosen for the {names} {noun}. "
-        f"Run {commands} to choose one."
+        "Run " + remedy(Step.USE_ROLE_MODEL, commands) + " to choose one."
     )
 
 
@@ -587,7 +596,7 @@ def _read_placement(reading: BookReading) -> PlacementView:
             manual=False,
             spec_json=None,
             rejected_spec_json=cfg.placement,
-            refusal=str(exc),
+            refusal=recorded(exc),
             refusal_kind=PlacementRefusal.UNREADABLE,
         )
     engines = reading.adapters
@@ -611,7 +620,7 @@ def _read_placement(reading: BookReading) -> PlacementView:
             manual=False,
             spec_json=None,
             rejected_spec_json=spec.to_json(),
-            refusal=" ".join(resolved.refused_roles.values()),
+            refusal=joined(*resolved.refused_roles.values(), separator=" "),
             refusal_kind=PlacementRefusal.REFUSED,
         )
     return _spec_view(resolved, engines, spec)
@@ -701,10 +710,10 @@ def _apply_to_running(services: Services) -> None:
         services.provider.replan_fleet(wait=True)
     except (ProviderError, OSError) as exc:
         log.warning("The running server did not apply the placement: %s", exc)
-        raise ProviderError(
-            "The placement is saved, but the running server could not apply it: "
-            f"{str(exc).rstrip('.')}. Restart lilbee to use the placement.",
-            kind=exc.kind if isinstance(exc, ProviderError) else ProviderErrorKind.UNKNOWN,
+        raise ProviderError.around(
+            "The placement is saved, but the running server could not apply it: ",
+            exc,
+            ". Restart lilbee to use the placement.",
         ) from exc
 
 
@@ -798,7 +807,7 @@ def _no_engine_view(
     try:
         spec = _active_spec()
     except PlacementError as exc:
-        rejected_spec_json, refusal = cfg.placement, str(exc)
+        rejected_spec_json, refusal = cfg.placement, recorded(exc)
         refusal_kind = PlacementRefusal.UNREADABLE
     else:
         if spec is not None:
@@ -921,11 +930,11 @@ def chat_warm_in_flight() -> bool:
 
 
 def chat_warm_error() -> str | None:
-    """The failed chat warm's error text, or None when no failure is on record."""
+    """The failed chat warm's full error text for the terminal, or None with no failure."""
     services = peek_services()
     if services is None:
         return None
     snapshot = services.provider.warm_progress()
     if snapshot is not None and snapshot.phase is WarmPhase.ERROR:
-        return snapshot.error or ""
+        return full_text(snapshot.error or "")
     return None

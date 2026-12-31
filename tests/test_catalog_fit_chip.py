@@ -1,39 +1,43 @@
-"""Tests for the per-card hardware-fit chip rendering."""
+"""Tests for the hardware-fit chip of a card and of the detail drawer."""
 
 from __future__ import annotations
 
-from lilbee.cli.tui.widgets.catalog_card_shared import _FIT_LEVEL_BACKGROUND, _render_fit_pill
+import pytest
+
+from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.widgets.catalog_card_shared import (
+    _FIT_LEVEL_BACKGROUND,
+    _render_fit_line,
+    _unchecked_pill,
+)
 from lilbee.runtime.hardware import FitChip, FitLevel
 
 
-def test_fits_chip_uses_success_background() -> None:
-    assert _FIT_LEVEL_BACKGROUND[FitLevel.FITS] == "$success"
+@pytest.mark.parametrize(
+    ("level", "background"),
+    [
+        (FitLevel.FITS, "$success"),
+        (FitLevel.TIGHT, "$warning"),
+        (FitLevel.WONT_RUN, "$error"),
+    ],
+)
+def test_each_level_has_its_background(level: FitLevel, background: str) -> None:
+    assert _FIT_LEVEL_BACKGROUND[level] == background
 
 
-def test_tight_chip_uses_warning_background() -> None:
-    assert _FIT_LEVEL_BACKGROUND[FitLevel.TIGHT] == "$warning"
+@pytest.mark.parametrize(("level", "text"), [(FitLevel.FITS, "fits"), (FitLevel.TIGHT, "tight")])
+def test_the_line_of_a_model_that_runs_is_its_chip(level: FitLevel, text: str) -> None:
+    line = _render_fit_line(FitChip(level)).plain
+
+    assert line.strip() == text
 
 
-def test_wont_run_chip_uses_error_background() -> None:
-    assert _FIT_LEVEL_BACKGROUND[FitLevel.WONT_RUN] == "$error"
+def test_the_line_of_a_model_that_does_not_run_gives_the_reason() -> None:
+    line = _render_fit_line(FitChip(FitLevel.WONT_RUN, "It needs 9 GB.")).plain
+
+    assert "won't run" in line
+    assert line.endswith("It needs 9 GB.")
 
 
-def test_fits_pill_renders_positive_headroom() -> None:
-    chip = FitChip(level=FitLevel.FITS, headroom_gb=8.3)
-    pill_content = _render_fit_pill(chip)
-    assert "fits +8.3 GB" in pill_content.plain
-
-
-def test_tight_pill_clamps_headroom_at_zero_for_display() -> None:
-    """Tight at exact 0 GB headroom shows '+0.0 GB', not negative; the
-    headroom math may produce -0.0 from float arithmetic but the chip
-    still reads as nonnegative."""
-    chip = FitChip(level=FitLevel.TIGHT, headroom_gb=0.0)
-    pill_content = _render_fit_pill(chip)
-    assert "tight +0.0 GB" in pill_content.plain
-
-
-def test_wont_run_pill_shows_negative_headroom() -> None:
-    chip = FitChip(level=FitLevel.WONT_RUN, headroom_gb=-2.0)
-    pill_content = _render_fit_pill(chip)
-    assert "won't run, short by 2.0 GB" in pill_content.plain
+def test_a_model_that_was_not_judged_says_so() -> None:
+    assert msg.CATALOG_NOT_CHECKED in _unchecked_pill().plain

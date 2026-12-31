@@ -208,9 +208,10 @@ def test_a_preference_that_does_not_list_the_model_is_skipped() -> None:
 
 
 def test_a_skipped_preference_with_no_default_says_why_there_is_no_engine() -> None:
-    choice = _choose(frozenset(), preferred=EngineName.IK_LLAMA.value)
+    only_ik = frozenset({EngineName.IK_LLAMA})
+    choice = _choose(only_ik, preferred=EngineName.LLAMA.value)
     assert choice.name is None
-    assert choice.notice == _choose(frozenset()).notice
+    assert choice.notice == _choose(only_ik).notice
 
 
 def _installed(monkeypatch: pytest.MonkeyPatch, path: Path | None) -> None:
@@ -679,7 +680,7 @@ def test_an_installed_folder_keeps_its_classes(monkeypatch, tmp_path) -> None:
 def test_the_engine_of_a_role_is_listed_for_that_role(monkeypatch) -> None:
     roles: list[object] = []
     monkeypatch.setattr(
-        engine_choice, "_listing_engines", lambda _c, _r, _i, role: roles.append(role)
+        engine_choice, "_listing_engines", lambda _c, _r, _i, role, _d: roles.append(role)
     )
     engine_choice._choice_for(cfg, "org/repo/m.gguf", BOTH, WorkerRole.EMBED)
     assert roles == [WorkerRole.EMBED]
@@ -745,7 +746,7 @@ def test_an_installed_model_is_listed_only_by_engines_of_its_role(
     assert engine_choice._listing_engines(cfg, "org/repo/m.gguf", installed, role) == expected
 
 
-@pytest.mark.parametrize(("host", "expected"), [(CUDA, {EngineName.TEI}), (LINUX, None)])
+@pytest.mark.parametrize(("host", "expected"), [(CUDA, {EngineName.TEI}), (LINUX, frozenset())])
 def test_an_installed_model_is_listed_by_the_set_of_this_host(
     monkeypatch, tmp_path, host, expected
 ) -> None:

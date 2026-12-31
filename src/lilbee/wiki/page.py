@@ -19,7 +19,9 @@ from typing import Any
 
 from lilbee.app.services import get_services
 from lilbee.core.atomic_write import atomic_write_text
+from lilbee.core.client_text import recorded
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
+from lilbee.core.config.context import one_config_scope
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN, TextWeight, measure_text
 from lilbee.data.extract.chunk import chunk_text
 from lilbee.data.store import (
@@ -344,6 +346,7 @@ def indexable_chunks(content: str) -> list[str]:
     return chunk_text(body, mime_type="text/markdown", use_semantic=True) if body else []
 
 
+@one_config_scope()
 def index_wiki_page(
     content: str,
     wiki_source: str,
@@ -428,11 +431,11 @@ def request_wiki_text(
         response = provider.chat(messages, stream=False, options=options, internal=True)
     except StructuredOutputRefusedError as exc:
         log.info("Structured output refused for %s: %s", label, exc)
-        stats.record_model_call(str(exc), error_type=type(exc).__name__)
+        stats.record_model_call(recorded(exc), error_type=type(exc).__name__)
         raise
     except Exception as exc:
         log.warning("Model call failed for %s: %s", label, exc)
-        stats.record_model_call(str(exc), error_type=type(exc).__name__)
+        stats.record_model_call(recorded(exc), error_type=type(exc).__name__)
         return None
     text = response.text.strip()
     if not text:

@@ -44,7 +44,8 @@ _UPSTREAM_LLAMA = "ggml-org/llama.cpp"
 _ARCH_ENTRY_RE = re.compile(r'\{\s*LLM_ARCH_[A-Z0-9_]+\s*,\s*"([^"]+)"\s*\}')
 # LLM_ARCH_UNKNOWN's name. A sentinel for "not recognised", never a loadable model.
 _UNKNOWN_ARCH = "(unknown)"
-_MISTRAL_LOADERS = "mistralrs-core/src/pipeline/loaders"
+_MISTRAL_CORE = "mistralrs-core/src"
+_MISTRAL_LOADERS = f"{_MISTRAL_CORE}/pipeline/loaders"
 _TEI_BACKEND = "backends/candle/src/lib.rs"
 _GENAI_TABLES = "site/docs/supported-models/_components"
 _SERDE_NAME_RE = re.compile(r'#\[serde\((?:rename\(deserialize = |rename = |alias = )"([^"]+)"')
@@ -166,15 +167,59 @@ def _causal_names(source: Source, loader: str) -> frozenset[str]:
     return frozenset(name for arm in arms for name in re.findall(r'"([^"]+)"', arm))
 
 
+def _between(text: str, start: str, end: str) -> str:
+    begin = text.index(start) + len(start)
+    return text[begin : text.index(end, begin)]
+
+
+def _route_names(routes: Mapping[str, list[str]]) -> frozenset[str]:
+    """The names of all *routes*; a route that parses to nothing stops the generator."""
+    for route, names in routes.items():
+        if not names:
+            raise SystemExit(f"no architecture name parsed from {route} of mistral.rs")
+    return frozenset(name for names in routes.values() for name in names)
+
+
+def _mistral_text_names(source: Source) -> frozenset[str]:
+    """Every ``general.architecture`` string that mistral.rs loads from a GGUF file alone.
+
+    The direct gemma3 text loader is left out: it refuses the window flag chat always gets.
+    """
+    enum = source.read(f"{_MISTRAL_CORE}/gguf/mod.rs")
+    registry = source.read(f"{_MISTRAL_CORE}/gguf/normal_registry.rs")
+    qwen4 = source.read(f"{_MISTRAL_CORE}/gguf/qwen4exp.rs")
+    body = _between(enum[enum.index("pub enum GGUFArchitecture") :], "{", "}")
+    from_str = _between(registry, "impl FromStr for CanonicalGgufArchitecture", "_ =>")
+    return _route_names(
+        {
+            "the loader enum": [v.lower() for v in re.findall(r"^\s*(\w+),", body, re.M)],
+            "the text registry": re.findall(r'"([^"]+)"\s*=>', from_str),
+            "the qwen4exp loader": re.findall(r'const ARCHITECTURE: &str = "([^"]+)"', qwen4),
+        }
+    )
+
+
+def _mistral_projector_names(source: Source) -> frozenset[str]:
+    """Every ``general.architecture`` string that mistral.rs loads with a projector."""
+    projectors = source.read(f"{_MISTRAL_CORE}/gguf/multimodal_vision_registry.rs")
+    pipeline = source.read(f"{_MISTRAL_CORE}/pipeline/gguf.rs")
+    arms = _between(pipeline, "match architecture.as_str() {", "architecture => {")
+    return _route_names(
+        {
+            "the projector pairs": re.findall(
+                r'require_architecture\(architecture, "([^"]+)"', projectors
+            ),
+            "the multimodal loader": re.findall(r'"([^"]+)"', arms),
+        }
+    )
+
+
 def mistral_sets(source: Source) -> dict[str, frozenset[str]]:
     """The classes of each mistral.rs loader table and the GGUF names it reads."""
     vision = _causal_names(source, "multimodal_loaders")
-    text = source.read("mistralrs-core/src/gguf/mod.rs")
-    body = text[text.index("pub enum GGUFArchitecture") :]
-    body = body[body.index("{") + 1 : body.index("}")]
-    variants = re.findall(r"^\s*([A-Za-z0-9]+),", body, re.M)
     return {
-        "MISTRALRS_GGUF_ARCHS": frozenset(v.lower() for v in variants),
+        "MISTRALRS_GGUF_ARCHS": _mistral_text_names(source),
+        "MISTRALRS_GGUF_VISION_ARCHS": _mistral_projector_names(source),
         "MISTRALRS_CHAT_CLASSES": _causal_names(source, "normal_loaders") | vision,
         "MISTRALRS_VISION_CLASSES": vision,
         "MISTRALRS_EMBED_CLASSES": _causal_names(source, "embedding_loaders"),
@@ -387,7 +432,11 @@ def readme_rows(sets: Sets, names: Names) -> dict[str, list[str]]:
         ("ik_llama.cpp", sets["IK_LLAMA_ARCHS"]),
         (
             "mistral.rs",
-            {*sets["MISTRALRS_GGUF_ARCHS"], *(names.of_class(c) for c in mistral_classes)},
+            {
+                *sets["MISTRALRS_GGUF_ARCHS"],
+                *sets["MISTRALRS_GGUF_VISION_ARCHS"],
+                *(names.of_class(c) for c in mistral_classes),
+            },
         ),
         ("TEI", {names.of_model_type(t) for t in sets["TEI_CUDA_MODEL_TYPES"]}),
         ("MLX", {names.of_model_type(t) for t in sets["MLX_MODEL_TYPES"]}),
@@ -474,7 +523,12 @@ def read_engines() -> tuple[dict[str, str], Sets, Names]:
         raise SystemExit(f"nothing parsed for {', '.join(empty)}")
     transformers = fetch(_TRANSFORMERS_REPO, f"v{transformers_version(_MLX_REQUIREMENTS)}")
     names = Names(
-        gguf=sets["LLAMA_CPP_ARCHS"] | sets["IK_LLAMA_ARCHS"] | sets["MISTRALRS_GGUF_ARCHS"],
+        gguf=frozenset().union(
+            sets["LLAMA_CPP_ARCHS"],
+            sets["IK_LLAMA_ARCHS"],
+            sets["MISTRALRS_GGUF_ARCHS"],
+            sets["MISTRALRS_GGUF_VISION_ARCHS"],
+        ),
         converter=converter_map(llama),
         model_types=auto_model_types(transformers),
     )

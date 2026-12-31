@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.text import make_slug
 from lilbee.data.store import ChunkType, CitationRecord, SearchChunk, SourceType, Store
@@ -1049,7 +1050,7 @@ class TestGenerateSynthesisPage:
             stats=stats,
         )
         assert result is None
-        assert (stats.pages_failed, stats.last_model_failure) == (1, "down")
+        assert (stats.pages_failed, full_text(stats.last_model_failure)) == (1, "down")
 
     def test_no_valid_citations_returns_none(self, tmp_path: Path):
         chunks_by_source = {"a.md": [_make_chunk("real text", source="a.md")]}

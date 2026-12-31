@@ -21,6 +21,7 @@ from lilbee.data.extract.code_chunker import is_code_file
 from lilbee.data.ingest.ignore import IgnoreRules
 from lilbee.data.store.types import CitationRecord, SourceType
 from lilbee.data.types import CODE_CONTENT_TYPE, IMAGE_CONTENT_TYPE, PDF_CONTENT_TYPE, ShardId
+from lilbee.runtime.engine_lock import machine_engine_dir
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
@@ -388,7 +389,7 @@ def _walk_root(
 
     A refused format is yielded with its reason; an unknown format is left out.
     A path in *claimed* is another registered root: its own entry walks it, so
-    no file has two keys.
+    no file has two keys. The folders where lilbee keeps its own files are left out.
 
     Symlinks are not followed (``followlinks=False``): each root is walked as the
     real tree it names, so there is no traversal loop and no path can escape the
@@ -398,6 +399,7 @@ def _walk_root(
     file, so an excluded tree costs nothing to skip and no pattern beneath it can
     re-include a file -- git's rule, holding here because the walk never descends.
     """
+    claimed = claimed | _own_folders(base)
     walk = os.walk(base, topdown=True, onerror=progress.could_not_open, followlinks=False)
     for root, dirs, filenames in walk:
         here = Path(root)
@@ -430,9 +432,11 @@ def walk_reaches(base: Path, target: Path, rules: IgnoreRules) -> bool:
     """Whether the walk of *base* reaches *target*, a file or a directory below it.
 
     Applies the checks ``_walk_root`` makes on the way down: a pruned directory
-    name, a dot-file, and what ``.lilbeeignore`` excludes. A path that does not
-    exist is read as a directory.
+    name, a dot-file, a folder of lilbee's own files, and what ``.lilbeeignore``
+    excludes. A path that does not exist is read as a directory.
     """
+    if any(target.is_relative_to(own) for own in _own_folders(base)):
+        return False
     ignore_dirs = active_config().ignore_dirs
     is_file = target.is_file()
     parts = target.relative_to(base).parts
@@ -444,6 +448,11 @@ def walk_reaches(base: Path, target: Path, rules: IgnoreRules) -> bool:
         if hidden or rules.excludes_entry(current, base=base, is_dir=is_dir):
             return False
     return True
+
+
+def _own_folders(base: Path) -> frozenset[Path]:
+    """The folders below *base* that hold lilbee's index, session token and engine keys."""
+    return _roots_below(base, (str(active_config().data_dir), str(machine_engine_dir())))
 
 
 def _roots_below(base: Path, roots: Iterable[str]) -> frozenset[Path]:

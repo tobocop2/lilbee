@@ -7,10 +7,11 @@ from typing import Any
 
 import pytest
 
-from lilbee.app import engine_service
+from lilbee.app import engine_choice, engine_service
 from lilbee.catalog import runnable
-from lilbee.catalog.types import ModelFormat
+from lilbee.catalog.types import DeclaredArch, ModelFormat
 from lilbee.cli.commands.setup import _with_repair_command
+from lilbee.core.client_text import split_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet import engine_manifest
 from lilbee.providers.fleet.engines import choice
@@ -94,6 +95,31 @@ def test_the_self_check_repair_names_no_command_where_none_installs(
         "No engine. No engine for this model can be installed on this computer. "
     )
     assert "lilbee engine" not in repair
+
+
+def test_the_self_check_prints_the_whole_reason_that_no_engine_installs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _computer(monkeypatch, "linux-x86")
+    reason = split_text("The pin record /srv/pins is broken.", "The pin record is broken.")
+    monkeypatch.setattr(choice, "install_advice", lambda *_a: reason)
+    repair = _with_repair_command(WorkerRole.CHAT, "org/repo#safetensors", "No engine.")
+    assert repair == "No engine. The pin record /srv/pins is broken."
+
+
+def test_the_self_check_repair_names_an_engine_that_lists_the_model_for_the_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """mistral.rs comes first and lists the class for chat only."""
+    _computer(monkeypatch, "linux-x86")
+    arch = DeclaredArch(ModelFormat.SAFETENSORS, model_type="qwen3", classes=("LlamaForCausalLM",))
+    monkeypatch.setattr(engine_choice, "_installed_arch", lambda _config, _ref: arch)
+    embed, chat = (
+        _with_repair_command(role, "org/repo#safetensors", "No engine.")
+        for role in (WorkerRole.EMBED, WorkerRole.CHAT)
+    )
+    assert embed == "No engine. Run lilbee engine install tei."
+    assert chat == "No engine. Run lilbee engine install mistral.rs."
 
 
 def test_the_advice_skips_a_server_that_this_computer_refuses(

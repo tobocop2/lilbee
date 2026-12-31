@@ -7,6 +7,7 @@ import lancedb
 import numpy as np
 import pyarrow as pa
 import pytest
+from lancedb.db import LanceDBConnection
 
 from lilbee.core.config import META_TABLE, cfg
 from lilbee.core.health_warnings import WarningCode
@@ -28,6 +29,7 @@ from lilbee.data.store.schema import _meta_schema
 from lilbee.data.store.types import META_SCHEMA_VERSION, ChunkWrite
 from lilbee.providers.base import ProviderError
 from lilbee.runtime.lock import write_lock
+from tests._silent_embedder import SilentEmbedder
 from tests.test_store import _make_records
 
 DIM = 16
@@ -197,6 +199,190 @@ class TestBaseline:
         assert down.canary_state() is None
 
 
+def _batch(records):
+    return [ChunkWrite("a.md", "h", records, needs_cleanup=False)]
+
+
+FIRST_WRITES = {
+    "add_chunks": lambda store: store.add_chunks(_make_records()),
+    "replace_chunks": lambda store: store.replace_chunks("doc0.md", "raw", _records_of("doc0.md")),
+    "write_chunks_batch": lambda store: store.write_chunks_batch(_batch(_records_of("a.md"))),
+    "add_memory": lambda store: store.add_memory(_memory(store._config)),
+}
+
+
+class TestFirstWrite:
+    """The write that makes the meta row embeds the canaries after it released the lock."""
+
+    @pytest.mark.parametrize("write", FIRST_WRITES.values(), ids=FIRST_WRITES)
+    def test_an_exit_does_not_wait_for_an_embedder_that_never_answers(self, test_config, write):
+        silent = SilentEmbedder()
+        store = Store(test_config, canary_probe=CanaryProbe(embed=silent, trigger=lambda: "A"))
+
+        assert silent.exit_ends_during(lambda: write(store))
+        assert store.get_meta()["embedding_model"] == test_config.embedding_model
+        assert store.canary_state() is None
+
+    def test_an_exit_does_not_wait_for_the_stamp_of_an_old_library(self, test_config):
+        plain = Store(test_config)
+        plain.add_chunks(_make_records())
+        plain.get_db().drop_table(META_TABLE)
+        silent = SilentEmbedder()
+        store = Store(test_config, canary_probe=CanaryProbe(embed=silent, trigger=lambda: "A"))
+
+        assert silent.exit_ends_during(store.initialize_meta_if_legacy)
+        assert store.get_meta()["embedding_model"] == test_config.embedding_model
+        assert store.canary_state() is None
+
+    def test_the_stamp_of_an_old_library_stores_an_unverified_baseline(self, test_config, engine):
+        plain = Store(test_config)
+        plain.add_chunks(_make_records())
+        plain.get_db().drop_table(META_TABLE)
+        store = _reopen(test_config, engine)
+
+        assert store.initialize_meta_if_legacy() is True
+        assert store.canary_state().verified is False
+
+    @pytest.mark.parametrize("write", FIRST_WRITES.values(), ids=FIRST_WRITES)
+    def test_the_canaries_are_embedded_once(self, store, engine, write):
+        write(store)
+        engine.trigger_name = "B"
+        write(store)
+
+        assert store.canary_state().verified is True
+        # One call for the baseline, one for the check of the changed trigger.
+        assert engine.calls == 2
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda store: store.add_chunks([]),
+            lambda store: store.replace_chunks("doc0.md", "raw", []),
+            lambda store: store.write_chunks_batch(_batch([])),
+        ],
+        ids=["add_chunks", "replace_chunks", "write_chunks_batch"],
+    )
+    def test_a_write_of_no_chunks_embeds_no_canary(self, store, engine, write):
+        write(store)
+
+        assert engine.calls == 0
+        assert store.get_meta() is None
+
+    def test_an_embedder_with_no_trigger_makes_a_row_without_a_baseline(self, store, engine):
+        engine.trigger_name = None
+
+        store.add_chunks(_make_records())
+
+        assert engine.calls == 0
+        assert store.get_meta() is not None
+        assert store.canary_state() is None
+
+    def test_a_model_change_while_the_canaries_embed_leaves_the_row_without_a_baseline(
+        self, test_config, engine
+    ):
+        """The row names the model of its rows, and the next check of that model adds a baseline."""
+        first = test_config.embedding_model
+
+        def embed(texts):
+            if engine.calls == 0:
+                test_config.embedding_model = "acme/other-GGUF/other.gguf"
+            return engine.embed(texts)
+
+        store = Store(test_config, canary_probe=CanaryProbe(embed=embed, trigger=engine.trigger))
+        store.add_chunks(_make_records())
+
+        assert engine.calls == 1
+        assert store.get_meta()["embedding_model"] == first
+        assert store.canary_state() is None
+
+        test_config.embedding_model = first
+        assert store.canary_mismatch() is None
+        assert store.canary_state().trigger == "A"
+
+    @pytest.mark.parametrize("failure", [OSError("refused"), ValueError("bad reply")], ids=repr)
+    def test_a_baseline_that_fails_does_not_fail_the_write(self, store, engine, failure):
+        engine.failure = failure
+
+        store.add_chunks(_make_records())
+
+        assert store.has_chunks()
+        assert store.get_meta() is not None
+        assert store.canary_state() is None
+
+    def test_a_baseline_that_cannot_be_stored_does_not_fail_the_write(self, store, caplog):
+        with mock.patch.object(store, "_takes_baseline", side_effect=OSError("disk full")):
+            store.add_chunks(_make_records())
+
+        assert store.has_chunks()
+        assert store.canary_state() is None
+        assert "No canary baseline was stored" in caplog.text
+
+    def test_a_library_that_is_reset_while_the_canaries_embed_gets_no_row(
+        self, test_config, engine
+    ):
+        def embed(texts):
+            Store(test_config).drop_all()
+            return engine.embed(texts)
+
+        store = Store(test_config, canary_probe=CanaryProbe(embed=embed, trigger=engine.trigger))
+        store.add_chunks(_make_records())
+
+        assert store.get_meta() is None
+
+    def test_a_library_that_another_model_took_meanwhile_keeps_its_row(self, test_config, engine):
+        other_config = test_config.model_copy(
+            update={"embedding_model": "acme/other-GGUF/other.gguf"}
+        )
+
+        def embed(texts):
+            other = Store(other_config)
+            other.drop_all()
+            other.add_chunks(_make_records())
+            return engine.embed(texts)
+
+        store = Store(test_config, canary_probe=CanaryProbe(embed=embed, trigger=engine.trigger))
+        store.add_chunks(_make_records())
+
+        assert store.get_meta()["embedding_model"] == other_config.embedding_model
+        assert store.canary_state() is None
+
+    def test_a_baseline_that_another_writer_stored_meanwhile_stays(self, test_config, engine):
+        other = _reopen(test_config, Engine(trigger="other"))
+
+        def embed(texts):
+            other.add_chunks(_make_records())
+            return engine.embed(texts)
+
+        store = Store(test_config, canary_probe=CanaryProbe(embed=embed, trigger=engine.trigger))
+        store.add_chunks(_make_records())
+
+        assert engine.calls == 1
+        assert store.canary_state().trigger == "other"
+
+    def test_an_unverified_baseline_of_the_same_embedder_gives_way(self, test_config, engine):
+        checker = _reopen(test_config, Engine(trigger="A"))
+
+        def embed(texts):
+            checker.canary_mismatch()
+            assert checker.canary_state().verified is False
+            return engine.embed(texts)
+
+        store = Store(test_config, canary_probe=CanaryProbe(embed=embed, trigger=engine.trigger))
+        store.add_chunks(_make_records())
+
+        assert store.canary_state().trigger == "A"
+        assert store.canary_state().verified is True
+
+    def test_a_model_change_before_the_canaries_asks_no_embedder(self, store, engine):
+        store.add_chunks([])
+        store._write_meta_unlocked(embedding_model="acme/old-GGUF/old.gguf", embedding_dim=8)
+
+        store._add_baseline(store.get_meta(), verified=True)
+
+        assert engine.calls == 0
+        assert store.canary_state() is None
+
+
 class TestChangedEmbedder:
     def test_a_far_embedder_stops_search(self, store, engine):
         store.add_chunks(_make_records())
@@ -233,6 +419,25 @@ class TestChangedEmbedder:
 
         assert _reopen(test_config, engine).canary_mismatch() is None
         assert engine.calls == 0
+
+    @pytest.mark.parametrize(
+        "refusal", [PermissionError(13, "denied"), RuntimeError("No space left on device")]
+    )
+    def test_a_pass_that_cannot_be_stored_holds_for_this_process(
+        self, store, test_config, engine, refusal
+    ):
+        store.add_chunks(_make_records())
+        engine.trigger_name, engine.distance = "B", 0.5 * T
+        with mock.patch.object(LanceDBConnection, "create_table", side_effect=refusal) as write:
+            assert store.canary_mismatch() is None
+            assert write.call_count == 1
+            engine.calls = 0
+            assert store.canary_mismatch() is None
+            assert engine.calls == 0
+        assert store.canary_state().trigger == "A"
+
+        assert _reopen(test_config, engine).canary_mismatch() is None
+        assert store.canary_state().trigger == "B"
 
     def test_a_pass_keeps_the_first_baseline(self, store, test_config, engine):
         """B passes at 0.9T and C sits 1.1T from A: C stops, though it is near B."""
@@ -530,6 +735,23 @@ class TestOldIndex:
         assert old.get_meta()["schema_version"] == META_SCHEMA_VERSION
         assert "canary check starts" in caplog.text
 
+    def test_a_baseline_that_cannot_be_stored_waits_for_a_later_process(
+        self, test_config, engine, caplog
+    ):
+        _make_v3_library(test_config)
+        old = _reopen(test_config, engine)
+
+        with (
+            caplog.at_level(logging.WARNING),
+            mock.patch.object(old, "_write_lock", side_effect=PermissionError(13, "denied")),
+        ):
+            assert old.canary_mismatch() is None
+        assert old.canary_state() is None
+        assert "canary check starts" not in caplog.text
+
+        assert _reopen(test_config, engine).canary_mismatch() is None
+        assert old.canary_state() is not None
+
     def test_the_second_process_embeds_no_canary(self, test_config, engine):
         _make_v3_library(test_config)
         assert _reopen(test_config, engine).canary_mismatch() is None
@@ -751,7 +973,8 @@ class TestRebuildKeepsMemoriesStopped:
         rebuilt_with()
 
         assert not store.has_chunks()
-        assert store.get_meta() is None
+        assert store.get_meta()["embedding_model"] == store._config.embedding_model
+        assert store.canary_state().verified is True
         old = store.search_memories(
             _memory(store._config).vector,
             owner_predicate="owner = 'local'",

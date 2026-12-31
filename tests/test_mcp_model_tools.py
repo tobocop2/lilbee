@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from mcp.server.mcpserver import Context
 
 from lilbee.app.models import (
     ListModelsResult,
@@ -18,6 +19,7 @@ from lilbee.app.models import (
 )
 from lilbee.catalog import DownloadProgress
 from lilbee.catalog.types import ModelSource
+from lilbee.core.client_text import for_client
 from lilbee.mcp_server import (
     _log_progress_failure,
     model_list,
@@ -104,7 +106,7 @@ class TestMcpRemove:
     def test_read_only_source_returns_error(self):
         """A read-only local-server model surfaces the refusal as an MCP error."""
         msg = "lilbee runs Ollama models but doesn't remove them. Manage them in Ollama instead."
-        with patch("lilbee.app.models.remove_model_data", side_effect=ValueError(msg)):
+        with patch("lilbee.app.models.remove_model_data", side_effect=for_client(ValueError(msg))):
             result = model_rm("ollama/llama3:latest", source="ollama")
         assert result == {"error": msg}
 
@@ -112,7 +114,7 @@ class TestMcpRemove:
 class TestMcpPull:
     @staticmethod
     def _fake_ctx() -> MagicMock:
-        ctx = MagicMock()
+        ctx = MagicMock(spec_set=Context)
         ctx.report_progress = AsyncMock()
         return ctx
 
@@ -209,7 +211,7 @@ class TestMcpPull:
     async def test_pull_runtime_error_returned_as_dict(self):
         with patch(
             "lilbee.app.models.pull_model_data",
-            side_effect=RuntimeError("no network"),
+            side_effect=for_client(RuntimeError("no network")),
         ):
             result = await model_pull("qwen3:0.6b")
         assert result == {"error": "no network"}
@@ -218,7 +220,7 @@ class TestMcpPull:
     async def test_pull_permission_error_returned_as_dict(self):
         with patch(
             "lilbee.app.models.pull_model_data",
-            side_effect=PermissionError("gated"),
+            side_effect=for_client(PermissionError("gated")),
         ):
             result = await model_pull("qwen3:0.6b")
         assert result == {"error": "gated"}

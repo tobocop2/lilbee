@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 from lilbee.app import placement as app_placement
 from lilbee.app.engine_choice import BookReading
 from lilbee.cli.placement import placement_app
+from lilbee.cli.tui.messages import in_app
 from lilbee.cli.tui.widgets import fleet_body
 from lilbee.core import settings
 from lilbee.core.config import cfg
@@ -42,6 +43,14 @@ NO_CHAT_MODEL = (
 NO_CHAT_OR_EMBED_MODEL = (
     "This placement would not be used: no model is chosen for the chat and embed roles. "
     "Run 'lilbee model use chat <ref>' or 'lilbee use-embedder <ref>' to choose one."
+)
+NO_CHAT_MODEL_IN_APP = (
+    "This placement would not be used: no model is chosen for the chat role. "
+    "Run /models to choose one."
+)
+NO_CHAT_OR_EMBED_MODEL_IN_APP = (
+    "This placement would not be used: no model is chosen for the chat and embed roles. "
+    "Run /models to choose one."
 )
 NOT_INSTALLED = "This placement would not be used: no model is installed for any role it names."
 NO_ROLE_NAMED = "This placement would not be used: it places no role on this machine."
@@ -125,6 +134,8 @@ def test_the_cli_json_preview_with_no_model_chosen_carries_the_reason(
 def test_the_library_preview_names_each_role_that_has_no_model(no_model_chosen: Path) -> None:
     view = app_placement.preview_placement(CHAT_AND_EMBED_ON_CPU)
     assert view.refusal == NO_CHAT_OR_EMBED_MODEL
+    assert view.refusal is not None
+    assert in_app(view.refusal) == NO_CHAT_OR_EMBED_MODEL_IN_APP
 
 
 def test_the_http_preview_with_no_model_chosen_says_so(no_model_chosen: Path) -> None:
@@ -222,4 +233,4 @@ async def test_the_tui_fleet_body_shows_the_no_model_sentence(
     async with app.run_test(size=size) as pilot:
         skipped = app.screen.query_one("#placement-skipped", Static)
         assert await wait_until(pilot, lambda: skipped.display)
-        assert _words(str(skipped.render())) == NO_CHAT_MODEL
+        assert _words(str(skipped.render())) == NO_CHAT_MODEL_IN_APP

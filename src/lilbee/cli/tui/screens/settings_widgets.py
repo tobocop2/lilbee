@@ -258,7 +258,7 @@ def source_pill(key: str, source: SettingSource, profile_name: str | None = None
 
 def help_content(key: str, defn: SettingDef) -> Content:
     """Build help text, plus the scanned-pages line on an OCR row; the editor shows the value."""
-    help_text = Content(defn.help_text)
+    help_text = Content(msg.in_app(defn.help_text))
     if key not in OCR_SETTING_KEYS:
         return help_text
     return Content.assemble(help_text, "\n", scanned_pages_line())

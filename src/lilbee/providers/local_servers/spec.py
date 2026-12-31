@@ -23,6 +23,7 @@ class LocalServerSpec:
     default_base_url: str  # URL the server listens on out of the box
     url_patterns: tuple[str, ...]  # lowercase substrings that identify it in a URL
     appends_latest_tag: bool  # bare name gets a ":latest" tag (Ollama)
+    ignores_name_case: bool  # a model name matches in any letter case (Ollama)
     supports_show: bool  # exposes an HTTP model-metadata endpoint
 
     def qualify(self, name: str) -> str:
@@ -34,3 +35,8 @@ class LocalServerSpec:
         if self.appends_latest_tag and ":" not in name:
             return f"{name}:latest"
         return name
+
+    def name_key(self, name: str) -> str:
+        """The form of *name* in which the server sees two names as the same model."""
+        name = self.normalize_name(name)
+        return name.lower() if self.ignores_name_case else name

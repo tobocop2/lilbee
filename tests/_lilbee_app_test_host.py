@@ -8,6 +8,8 @@ import weakref
 from contextlib import asynccontextmanager, contextmanager
 from unittest.mock import patch
 
+from textual.worker import Worker, WorkerCancelled
+
 from lilbee.app.settings import SettingsUpdateResult
 from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.screens.chat import ChatScreen
@@ -60,13 +62,57 @@ async def settle_workers(pilot) -> None:
     """Wait until the app's workers end and every message they posted is handled.
 
     The first pause lets the pending edit reach its handler, which starts the
-    worker. ``wait_for_complete`` then awaits that worker itself, however long a
-    loaded host takes to run it. The last pause handles what the worker posted.
+    worker. The wait then awaits the running workers themselves, however long a
+    loaded host takes to run them. The last pause handles what they posted.
+    When an exclusive worker replaces one during the wait, the wait goes on with
+    the workers started since. Any other cancel raises ``WorkerCancelled``. The
+    error of each awaited worker that failed is raised, several as a group.
     No wall-clock limit applies: pytest's per-test timeout bounds a hang.
     """
+    manager = pilot.app.workers
+    add_worker = manager.add_worker
+    started: list[Worker] = []
+    replaced: set[Worker] = set()
+
+    def record(worker: Worker, start: bool = True, exclusive: bool = True) -> None:
+        if exclusive and worker.group:
+            replaced.update(
+                old for old in manager if old.node == worker.node and old.group == worker.group
+            )
+        started.append(worker)
+        add_worker(worker, start=start, exclusive=exclusive)
+
+    with patch.object(manager, "add_worker", record):
+        await pilot.pause()
+        waiting = list(manager)
+        while waiting:
+            started.clear()
+            if not await _await_round(waiting, replaced):
+                break
+            await pilot.pause()
+            waiting = list(started)
     await pilot.pause()
-    await pilot.app.workers.wait_for_complete()
-    await pilot.pause()
+
+
+async def _await_round(waiting: list[Worker], replaced: set[Worker]) -> bool:
+    """Await the workers of one round; return whether one of them was replaced."""
+    ends = await asyncio.gather(*(worker.wait() for worker in waiting), return_exceptions=True)
+    failures = [
+        end for end in ends if isinstance(end, Exception) and not isinstance(end, WorkerCancelled)
+    ]
+    if len(failures) > 1:
+        raise ExceptionGroup("several workers failed", failures)
+    if failures:
+        raise failures[0]
+    cancelled = [
+        (worker, end)
+        for worker, end in zip(waiting, ends, strict=True)
+        if isinstance(end, WorkerCancelled)
+    ]
+    for worker, end in cancelled:
+        if worker not in replaced:
+            raise end
+    return bool(cancelled)
 
 
 async def pump_until(pilot, predicate, *, timeout_s: float = _PUMP_TIMEOUT_S) -> bool:

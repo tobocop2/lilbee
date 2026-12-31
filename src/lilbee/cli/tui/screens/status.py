@@ -541,7 +541,8 @@ class StatusScreen(MountWhenAttached, Screen[None]):
                 table.add_row(msg.STATUS_HELD_OUT_EMPTY, "")
                 return
             for held in docs.held_out:
-                table.add_row(Text(strip_control_characters(held.filename)), Text(held.reason))
+                name = strip_control_characters(held.filename)
+                table.add_row(Text(name), Text(msg.in_app(held.reason)))
             hidden = docs.held_out_total - len(docs.held_out)
             if hidden > 0:
                 table.add_row(msg.STATUS_HELD_OUT_MORE.format(count=hidden), "")

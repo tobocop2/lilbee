@@ -56,6 +56,7 @@ def _sources_schema() -> pa.Schema:
             pa.field("held_hash", pa.utf8()),
             pa.field("held_reason", pa.utf8()),
             pa.field("held_inputs", pa.utf8()),
+            pa.field("held_client_reason", pa.utf8()),
             _sources_failed_pages_field(),
             _sources_partly_read_field(),
         ]

@@ -15,6 +15,7 @@ from lilbee.app import engine_service
 from lilbee.catalog import runnable, xdna
 from lilbee.catalog.download import download_model
 from lilbee.catalog.types import ModelFormat, ModelTask
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.engine_params import resolve_chat_ctx
@@ -786,7 +787,7 @@ def test_e2_an_unsupported_flm_backend_gives_the_no_npu_error() -> None:
     check = LEMONADE.request_profile(WorkerRole.CHAT).load_failure_check
     assert check is not None
     assert check.path == "/v1/system-info"
-    assert check.refusal(_reply("system-info-no-npu-v2026.44.1.json")) == (
+    assert full_text(check.refusal(_reply("system-info-no-npu-v2026.44.1.json"))) == (
         "This machine has no NPU that Lemonade can use: Requires AMD XDNA 2 AMD NPU. "
         "Choose a CPU or GPU engine for this role."
     )

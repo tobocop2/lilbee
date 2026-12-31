@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.defaults import MAX_CRAWL_DEPTH, MAX_CRAWL_PAGES
 from lilbee.core.config.model import CONTROL_CHARACTER
 from lilbee.runtime.cancellation import CancelSignal
@@ -95,17 +96,21 @@ class CrawlLogin:
         }
         for name, value in values.items():
             if CONTROL_CHARACTER.search(value):
-                raise ValueError(f"the crawl login {name} holds a control character")
+                raise for_client(ValueError(f"the crawl login {name} holds a control character"))
         for name in _HEADER_FIELDS:
             if not values[name].isascii():
-                raise ValueError(
-                    f"the crawl login {name} holds a character outside ASCII, "
-                    "which an HTTP header cannot carry"
+                raise for_client(
+                    ValueError(
+                        f"the crawl login {name} holds a character outside ASCII, "
+                        "which an HTTP header cannot carry"
+                    )
                 )
         if self.password and not self.username:
-            raise ValueError("the crawl login password needs a username")
+            raise for_client(ValueError("the crawl login password needs a username"))
         if self.authorization and self.username:
-            raise ValueError("give the crawl login an authorization header or a username, not both")
+            raise for_client(
+                ValueError("give the crawl login an authorization header or a username, not both")
+            )
 
     @property
     def basic_credentials(self) -> tuple[str, str] | None:

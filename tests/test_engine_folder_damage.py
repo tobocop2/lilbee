@@ -55,6 +55,12 @@ def _error(folder: Path, install: str = " and run 'lilbee engine install tei'") 
     )
 
 
+def _inside_engines(folder: Path) -> str:
+    """*folder* as a client reads it: its place inside the engines folder."""
+    inside = folder.relative_to(engines_root(cfg.models_dir)).as_posix()
+    return "on the server" if inside == "." else inside
+
+
 def _write_build(
     root: Path, engine: str, version: str = "1", backend: str = "cpu", tool: str = "server"
 ) -> Path:
@@ -161,7 +167,8 @@ def _assert_every_surface_names(folder: Path) -> None:
     for body in (cli, rest, mcp):
         assert sorted(build["engine"] for build in body["builds"]) == GOOD
         # REST and MCP callers have no command line, so the route or the tool stands beside it.
-        shown = {id(rest): name_routes(error), id(mcp): name_tools(error)}.get(id(body), error)
+        reply = error.replace(str(folder), _inside_engines(folder))
+        shown = {id(rest): name_routes(reply), id(mcp): name_tools(reply)}.get(id(body), error)
         assert body.get("damaged") == [{"folder": str(folder), "error": shown}]
     text = CliRunner().invoke(cli_app, ["engine", "list"])
     assert (text.exit_code, text.output.splitlines().count(error)) == (0, 1)

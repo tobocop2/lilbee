@@ -90,7 +90,8 @@ def _run(scenario: Scenario, install: Install, out: Path) -> None:
     if not uses_recorded_hub(scenario):
         run_scenario(scenario, install, out)
         return
-    with RecordedHub(scenario.id, out / "hub" / scenario_folder_name(scenario)) as hub:
+    work = out / "hub" / scenario_folder_name(scenario)
+    with RecordedHub(scenario.id, work, broken_model=scenario.setup.broken_model) as hub:
         try:
             run_scenario(scenario, install, out, process_extra=hub.env)
         except StepFailure as failure:

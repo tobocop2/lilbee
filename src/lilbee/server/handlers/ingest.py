@@ -23,6 +23,7 @@ from lilbee.app.ingest import (
     unfinished_since,
 )
 from lilbee.app.services import get_services
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.file_replace import replace_past_sharing_refusal
@@ -255,7 +256,7 @@ def validate_add_paths(
     """Validate add-files input. Raises ValueError on bad input."""
     paths = data.get("paths")
     if not isinstance(paths, list) or not paths:
-        raise ValueError("'paths' must be a non-empty list of strings")
+        raise for_client(ValueError("'paths' must be a non-empty list of strings"))
     # No file-count cap: the resource guard is the app's size-based
     # request_max_body_size; a count limit only breaks the point-lilbee-at-
     # your-codebase use case (hundreds of small files).
@@ -266,7 +267,7 @@ def validate_add_paths(
         # rejects an empty name ("/", "a/") that would name no root.
         name = Path(p_str).name
         if not name:
-            raise ValueError(f"'{p_str}' does not name a file")
+            raise for_client(ValueError(f"'{p_str}' does not name a file"))
         validate_path_within(cfg.documents_dir / name, cfg.documents_dir)
 
     force = bool(data.get("force", False))
@@ -414,16 +415,16 @@ def _clean_upload_name(name: str) -> str:
     """
     normalized = name.replace("\\", "/")
     if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
-        raise ValueError(f"upload filename must be relative: '{name}'")
+        raise for_client(ValueError(f"upload filename must be relative: '{name}'"))
     parts = [part for part in normalized.split("/") if part not in ("", ".")]
     if not parts:
-        raise ValueError(f"invalid upload filename: '{name}'")
+        raise for_client(ValueError(f"invalid upload filename: '{name}'"))
     if ".." in parts:
-        raise ValueError(f"upload filename may not contain '..': '{name}'")
+        raise for_client(ValueError(f"upload filename may not contain '..': '{name}'"))
     relative = "/".join(parts)
     reason = excluded_extension_reasons().get(Path(relative).suffix.lower())
     if reason is not None:
-        raise ValueError(f"'{name}': {reason}")
+        raise for_client(ValueError(f"'{name}': {reason}"))
     validate_path_within(cfg.documents_dir / relative, cfg.documents_dir)
     return relative
 
@@ -441,7 +442,7 @@ def validate_upload_names(names: list[str | None]) -> list[str]:
     Raises ValueError on bad input.
     """
     if not names:
-        raise ValueError("no files uploaded")
+        raise for_client(ValueError("no files uploaded"))
     # A multipart part is allowed to carry no filename at all; that is not a
     # file upload, and the cleaner's message should name it as missing rather
     # than crash on None.

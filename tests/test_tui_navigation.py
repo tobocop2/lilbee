@@ -573,10 +573,11 @@ async def test_hl_move_cursor_on_task_tab_grid() -> None:
         await pilot.press("2")  # Chat tab
         await pilot.pause()
         await pilot.press("n")  # load rows
-        await pilot.pause()
 
+        landed = await pump_until(pilot, lambda: bool(app.screen.query("#grid-chat ModelGrid")))
+        assert landed, "Chat tab has no ModelGrid mounted"
+        await pilot.pause()
         grids = app.screen.query("#grid-chat ModelGrid")
-        assert grids, "Chat tab has no ModelGrid mounted"
         grid = grids.first()
         assert isinstance(grid, ModelGrid)
         grid.focus()

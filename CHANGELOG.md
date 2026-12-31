@@ -2,9 +2,47 @@
 
 ## Unreleased
 
+A choice of an engine that cannot load a model is now refused, with the engines that can. Before, lilbee saved it and each search failed. A choice or a preferred engine that you saved before gives way to an engine that loads the model, or the role says why it has none. `lilbee status` shows that reason, and the name on a download is an engine that loads the model.
+
+A SafeTensors, OpenVINO or XDNA model now runs on an installed engine that can load it, whether you picked it or set it in `config.toml`, in the environment or with `--model`. Before, it had no engine until you chose one, and `--model` refused a model that only one engine loads. A pick saves the engine, so a later install does not move a model that you picked. If the engine is your preferred engine, the pick saves nothing and the model follows the preference. If no engine for your computer supports the architecture of the model, lilbee chooses none and says so.
+
+The name of a model from HuggingFace now shows no HTML tag and no image in either of the two kinds of Markdown reader that lilbee checks it with.
+
+When you add a folder that holds your lilbee library, lilbee now leaves more of its own files out of the index. Those that an earlier version indexed stay in the index. To take them out, run `lilbee rebuild`, or `lilbee remove` with their names.
+
+An agent that gives no agent id can use the memory tools again. Before, `memory_remember`, `memory_recall`, `memory_list` and `memory_forget` ended with an error over MCP unless you set `LILBEE_AGENT_ID` or the agent sent `agent_id`. lilbee now files those memories under the name of the MCP client.
+
+Agents whose names differ in a sign, an accent or a letter of another alphabet no longer share new memories. Names that differ only in upper and lower case, or in a space, a dot, a hyphen or an underscore between two words, still share them. Agents that give no name now have one set of memories together. They keep it between requests, and each of them can read and delete all of it. Each agent still finds its memories from an earlier version, and so does every other agent that shared them before. When an agent updates such a memory, lilbee stores the new one and keeps the old one too. To delete the old one, use `memory_forget`.
+
+A memory that you or an agent changes is no longer lost when lilbee cannot store the change, for example on a full disk, or stops at that moment. Before, lilbee deleted the old memory first.
+
+When you press Enter on a model in the model picker, lilbee uses the model and does not ask which engine runs it. To change the engine, press `e` or `ctrl+l` on the model. The checkbox for that question is gone from the Engines tab, and an old `choose_engine_on_pick` line in `config.toml` gives a warning and is ignored. The picker rows now say `(default)` or `(your pick)` after the engine, and the engine picker says `default` where it said `auto`.
+
+When a model waits for its engine to download, a newer model that you picked for the same role stays, also after `/model` or the command palette. A second pick that you decline or that fails leaves the first one to apply.
+
+A chat answer, a wiki page or a model description with very many bare addresses in one paragraph no longer slows the screen. In such a paragraph, addresses written without link syntax show as plain text and are not clickable. Links written as `[label](address)` and addresses in other paragraphs stay links.
+
+In the model catalog, `fits` and `tight` now mean that lilbee loads the model on your computer. Before, lilbee worked this out from an estimated size, and a model that said `fits` could then fail to load. A model that does not run here goes behind the others, and its details give the reason in place of a number of GB. A model that lilbee did not check yet says `not checked`, and lilbee checks it when you move to it. The terminal app asks before it downloads a model that does not run here. The command line, HTTP and MCP download it and give a warning.
+
+Over HTTP and MCP, each row of the catalog has a `fit` with the answer that lilbee already has: `fits`, `tight` or `wont_run`. A `fit` of `null` means that the model was not checked yet, and `max_fit` keeps such a model.
+
+lilbee now asks the engine whether it can load each model that the catalog offers first. It reads only the start of the file for this. When the engine refuses one, for example because a part of the file is missing, the terminal app shows the next model in its place. A pull of the refused model stops before the download and says why, from the terminal app, the command line, HTTP and MCP.
+
+When Hugging Face answers a read of a model file with an error, or does not answer, lilbee no longer says that the engine cannot load the model.
+
+A download by repository name no longer takes a drafter, the small file that only speeds up another model, in place of the model. lilbee reads this from the file itself, not from its name. A repository that holds only drafters is now refused with the reason.
+
+The first chat screen of the terminal app now lists the steps that are still open: pick a model, pick an embedding model, add a folder and ask a question.
+
+Slash commands such as `/add` now work in the chat before you pick a chat model.
+
+The model catalog no longer counts the models of engines that you did not install: one line says that more engines run more models, and a click on it opens the engines.
+
 An agent can no longer change a setting that names a folder, a program or an address over MCP: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and `release_check_url`. You change them in the terminal app, with `lilbee settings set` or in `config.toml`. `lilbee add` and `lilbee remove` still maintain `linked_roots`, and the HTTP API no longer changes it.
 
-When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` of that folder, neither at once nor when the file changes later. The session keeps its values, the other settings of the folder apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
+When an agent opens a folder with `lilbee_init`, its session no longer takes these settings from the `config.toml` in the folder's `.lilbee`, neither at once nor when the file changes later. The session keeps its values, the other settings of that file apply, and the answer names the ignored ones in `warning`. If you start lilbee on the folder yourself, all its settings apply as before.
+
+After `lilbee_init`, an agent's session now keeps its exports, settings, profiles and wiki pages in the `.lilbee` folder of the project, as a server that you start in the project does. Before, they went to the project folder itself. Files that an earlier session left there stay there: move the ones that you want to keep into `.lilbee`.
 
 The HTTP API no longer changes `llama_server_path` and `crawl_browser_extra_args`, so the Obsidian plugin no longer shows them. Set them on the computer that runs lilbee, in the terminal app, with `lilbee settings set` or in `config.toml`.
 
@@ -18,6 +56,12 @@ A request that waits for a model to load now ends when you stop lilbee or close 
 
 A setting that changes while a Settings tab is still opening no longer closes lilbee. Before, if a setting changed in that moment, lilbee could stop with an error, or a row could keep the old value.
 
+A stop signal, such as `kill` or a closed terminal, now always ends a lilbee command. Before, a signal that arrived at a bad moment could leave the command running for ever, or end it with the wrong exit status. If `lilbee sync`, `lilbee add` or `lilbee rebuild` is writing a batch of files to your library when the signal arrives, that write ends first. A second signal still ends lilbee at once.
+
+If you change the embedding model while lilbee adds, imports or rebuilds, the running work now keeps the settings it started with. Before, lilbee could store entries of the old model under the name of the new one, and a search then ranked those entries badly or did not find them. If the engine already serves the new model, the running work stores nothing more: an import or a new memory ends with a message, a sync or a rebuild names the files that it did not add, and you start the work again. If you changed the embedding model during an add, an import or a rebuild in an earlier version, run `lilbee rebuild` once to repair the library.
+
+A chat request that you cancel while lilbee connects to the engine now always stops. Before, the cancel could get lost in that moment, and the request went on until the engine answered.
+
 The context chip under the chat no longer keeps an old number when a slower, earlier count finishes after a newer one.
 
 In the model catalog, lilbee no longer moves the focus from the tab strip back to the cards when you reach the strip right after you open a tab.
@@ -28,7 +72,15 @@ The Search switch under the chat no longer takes an older answer about your embe
 
 The Engines tab in Settings no longer goes back to an older list when a slow read ends after a newer one.
 
-lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face and requests to a model server of your own, such as Ollama, use the proxy as before.
+lilbee now reaches its own engines when your computer has a proxy set. Before, with `http_proxy` set and no `no_proxy` entry for your computer, lilbee sent requests for its own engines to the proxy, so `lilbee add` and `lilbee ask` could wait without end, and `lilbee launch` did not find a running `lilbee serve`. Those requests now stay on your computer. Downloads from Hugging Face use the proxy as before.
+
+With a proxy set, lilbee also skips it when it lists the models or reads the model details of Ollama or LM Studio on your computer, and an agent that `lilbee launch` starts reaches lilbee. "On your computer" means a server address with `localhost`, a `127.x.x.x` address, `[::1]` or `0.0.0.0`. A server at any other address, which includes the name or network address of your computer, still goes through the proxy. Chat and embedding requests to Ollama or LM Studio, and reranking requests to LM Studio, still use the proxy settings at every address, so add the host of your server address to `no_proxy` for those, such as `localhost`, `127.0.0.1`, `0.0.0.0` or `::1` without brackets.
+
+Model details no longer say that a model of Ollama, LM Studio or a hosted provider is installed when lilbee does not know it. A model that the server does not list shows as not installed. When the server cannot be asked, or the provider has no API key, `lilbee model show` prints `unknown` and JSON holds `null`.
+
+The lilbee server now takes the name of an Ollama model in any letter case, as Ollama does, when a client sends a chat or sets a model. `ollama/qwen3` with no tag means `ollama/qwen3:latest`. A model that you set must be on the server that its name gives: `ollama/NAME` no longer matches a model that only LM Studio holds. The list of models shows a name once for each server that holds it. LM Studio names must still match the listed name exactly.
+
+Removing a vision model while another model of the same repository downloads now keeps the shared projector file, which the download needs.
 
 A `HF_ENDPOINT` that is empty or not a web address, and a Hugging Face timeout below zero or too large, now give a message that names the setting.
 
@@ -46,6 +98,8 @@ lilbee no longer gives up on an engine that only loads slowly. Before, an embedd
 
 When you stop an answer, lilbee now stops that answer only. Before, a stop in the chat screen also ended the other answers that the same engine was writing. A stop now takes effect within a second in every step of a turn, also while lilbee reads your question, condenses the history or waits for a model to load. When a program closes its connection to `/api/ask`, `/api/chat`, `/v1/chat/completions` or `/v1/messages`, the engine stops writing that answer. A stop also ends a turn with a remote model at once. If that model streams its answer and has not sent its first word, its server can go on with the request until it does.
 
+The error texts that lilbee sends over HTTP and MCP are now shorter, and the reason is in the server log.
+
 When a program opens several lilbee instances and one of them closes or reloads while another starts, the start still checks that its models fit in the free memory. Before, the check was skipped or used other figures, and a model that did not fit could load.
 
 lilbee now uses gguf-parser [v0.32.1](https://github.com/gpustack/gguf-parser-go/releases/tag/v0.32.1).
@@ -60,7 +114,7 @@ On Linux, `lilbee add` and `lilbee sync` no longer print a `RuntimeWarning` abou
 
 An engine now changes version only when you update lilbee. After an update, lilbee keeps your installed engine until you run `lilbee engine install ENGINE`, and the engine list, the Engines tab and an engine start name that command.
 
-The llama.cpp engine pack is now built from lilbee's llama.cpp fork, based on b13614, on every platform. The engine reports its memory use, so lilbee no longer reads it from the server log. It also knows the tokenizer of Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`. The ROCm build now uses ROCm 7.2.4. On Windows, the engine pack has fewer processor variants: a Cooper Lake, Ivy Bridge, Piledriver, Sapphire Rapids or Zen 4 processor now uses a more general one. On macOS, the engine pack no longer uses Apple's Accelerate library for work on the processor, and its download is larger, about 50 MB.
+The llama.cpp engine pack is now built from lilbee's llama.cpp fork, based on b13614, on every platform. The engine reports its memory use, so lilbee no longer reads it from the server log. It also knows the tokenizer of Inkling 2 models such as Muse-Glimmer, which the older pack refused with `unknown pre-tokenizer inkling2`. On Windows, the engine pack has fewer processor variants: a Cooper Lake, Ivy Bridge, Piledriver, Sapphire Rapids or Zen 4 processor now uses a more general one. On macOS, the engine pack no longer uses Apple's Accelerate library for work on the processor, and its download is larger, about 50 MB.
 
 A reasoning model now stops thinking in time to answer. The limit is the room left in the context, and on a streamed turn also 900 seconds, under a ceiling of 64,000 tokens. llama.cpp ends the thinking and answers in the same generation. The setting `max_reasoning_chars` is gone. In its place are `max_reasoning_tokens` (blank by default) and `max_reasoning_seconds` (900 by default). An old `max_reasoning_chars` value in `config.toml` or the environment has no effect. A `thinking.budget_tokens` value on `/v1/messages` is now the limit for that call. With thinking off, lilbee now passes no reasoning on: llama.cpp gets a budget of 0, and a model that reasons anyway elsewhere is stopped and asked again. The second request has a limit too, and lilbee does not ask a third time. If that request is not streamed and gives no answer, or if it is streamed and passes its limit before it answers, the turn ends with an error that tells you to use another model. If the token ceiling or `max_reasoning_tokens` stopped the first request, the error also names `max_reasoning_tokens`. lilbee's own internal calls treat a missing answer as an empty reply.
 
@@ -75,6 +129,8 @@ Remote providers now run on liter-llm 3. A Bedrock reply that the context window
 In the model catalog, a tab that you pick with a number key, `<` or `>` now stays open. Before, if you pressed the key just as the previous tab finished loading, the catalog switched straight back to that tab.
 
 In the model catalog, a key that you press right after you open the Library tab or another model tab now keeps its effect. Before, the cursor could jump back to the first card or row. The same applies to a key that you press right after you sort the list view.
+
+In the list view of the model catalog and in the model picker, Enter now acts on the model that is under the cursor when you press it. Before, if the list changed right after the key, lilbee could download or use the model that took its place.
 
 An installed model now stays in the model catalog when the Hugging Face Hub refuses a request or cannot be reached. This applies to the Chat and Library tabs, `GET /api/models/catalog` and the `catalog_browse` MCP tool. When the Hub answers, the row shows the Hub data. Where the Hub gives no size or parameter count, the row shows the figure of the installed copy.
 
@@ -116,11 +172,15 @@ A session id now names a saved session only. A very long id gets the answer for 
 
 Over MCP, a dataset export now takes a new file name, and the file goes to the `exports` folder of the data folder. The result holds the full path. The `lilbee export` command and `/export` still write to any path.
 
+The `.gitignore` in a project's `.lilbee` folder now leaves out `exports/` too, so git no longer lists the text of your documents. An existing `.gitignore` that you did not change gets the new line at the next `lilbee init`, `lilbee_init` or export over MCP. One that you changed stays as it is. A read-only one also stays, with a warning in the log.
+
+When lilbee cannot write to the library, because its folder is read-only or its lock file cannot be made or opened, `remove`, `add`, `sync`, `rebuild`, `memory add` and `wiki wipe` now say so in one plain error. So do their MCP tools and HTTP routes, and `/delete` and `/remember` in the terminal app. Over HTTP the status is 409. `add`, `sync` and `rebuild` stream their progress, so they send the error as an event instead. The text that an MCP or HTTP client gets names no folder of the server. A wiki wipe also checks for a full disk before it deletes a page, so a refused wipe keeps your pages.
+
 When an export fails on Windows, the error now shows the path as you write it. Before, each backslash in it was doubled.
 
 The engines that lilbee starts on your computer now ask for a key. lilbee makes a new key each time it starts them and sends it by itself, so you set nothing. mistral.rs and the model server that Lemonade starts do not ask for the key.
 
-After you open a library with this version, lilbee 0.6.90 can still add files to it. Before, each file that 0.6.90 added failed. A library that a release candidate changed is repaired when this version opens it, and no file is read again. A new chat from an editor no longer stops `lilbee sessions list` in 0.6.90.
+After you open a library with this version, lilbee 0.6.90 can still add files to it. Before, each file that 0.6.90 added failed. A library that a release candidate changed is repaired when this version opens it, and no file is read again. When such a library is in a read-only folder or on a full disk, it opens for reading, and the next write or open that can write repairs it. A new chat from an editor no longer stops `lilbee sessions list` in 0.6.90.
 
 On Windows, `scoop install lilbee-rc` now installs the newest release candidate as the command `lilbee-rc`, beside a stable `lilbee`.
 

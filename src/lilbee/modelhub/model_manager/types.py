@@ -4,10 +4,11 @@ from dataclasses import dataclass
 from enum import Enum
 
 from lilbee.catalog.types import KeyStatus, ModelTask
+from lilbee.core.client_text import ClientFacing
 from lilbee.providers.backend_names import BackendName
 
 
-class ModelNotFoundError(RuntimeError):
+class ModelNotFoundError(ClientFacing, RuntimeError):
     """Raised when a model ref is not found in any source or the catalog.
 
     Subclasses RuntimeError so pre-existing `except RuntimeError` call
@@ -15,7 +16,7 @@ class ModelNotFoundError(RuntimeError):
     """
 
 
-class ReadOnlySourceError(ValueError):
+class ReadOnlySourceError(ClientFacing, ValueError):
     """Raised when a pull targets a source that lilbee only reads."""
 
 

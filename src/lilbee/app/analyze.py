@@ -19,6 +19,7 @@ from lilbee.app.profiles import (
     save_recommended,
     show,
 )
+from lilbee.core.client_text import for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import FtsLanguage, OcrMode
 from lilbee.core.config.resolve import read_layers, read_profile_table, resolve
@@ -29,6 +30,7 @@ from lilbee.core.profile_files import (
     profile_key,
 )
 from lilbee.core.project_state import dismiss_tip, mark_analyzed, read_state
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.system import LOCAL_ROOT_DIRNAME
 from lilbee.data.analyze import CorpusSignals, collect_signals, ocr_language_supported
 from lilbee.data.ingest.discovery import CorpusScan, discover_corpus, discover_dir
@@ -66,8 +68,11 @@ TARGET_WITHOUT_SAVE_MESSAGE = "target takes effect only with apply or save; noth
 RELATIVE_DIRECTORY_MESSAGE = "directory must be an absolute path on the lilbee server: '{value}'"
 DIRECTORY_NOT_READABLE_MESSAGE = "Path '{path}' is not readable."
 TIP_TEXT = (
-    "This project uses the Default profile. Run lilbee analyze to get a profile "
-    "recommendation, or lilbee analyze --off to hide this tip."
+    "This project uses the Default profile. Run "
+    + remedy(Step.ANALYZE, "lilbee analyze")
+    + " to get a profile recommendation, or "
+    + remedy(Step.ANALYZE_OFF, "lilbee analyze --off")
+    + " to hide this tip."
 )
 
 # ISO 639-3 codes xberg detects, mapped to the Snowball stemmers of full-text search.
@@ -302,7 +307,7 @@ def _plan_ocr_model(plan: _Plan, signals: CorpusSignals) -> None:
 def _builtin_values(store: ProfileStore, builtin: str) -> Mapping[str, Any]:
     entry = store.scan().find(builtin)
     if entry is None or entry.file is None:
-        raise ValueError(f"The built-in profile {builtin} is missing or broken")
+        raise for_client(ValueError(f"The built-in profile {builtin} is missing or broken"))
     return entry.file.values
 
 
@@ -354,11 +359,11 @@ def _save(
 def validate_request(request: AnalyzeRequest) -> None:
     """Refuse a *target* with no *apply* or *save*, and a *directory* that is not readable."""
     if request.target is not None and not request.apply and request.save is None:
-        raise ValueError(TARGET_WITHOUT_SAVE_MESSAGE)
+        raise for_client(ValueError(TARGET_WITHOUT_SAVE_MESSAGE))
     if request.directory is not None and not request.directory.is_dir():
-        raise ValueError(f"{request.directory} is not a folder")
+        raise for_client(ValueError(f"{request.directory} is not a folder"))
     if request.directory is not None and not os.access(request.directory, os.R_OK | os.X_OK):
-        raise ValueError(DIRECTORY_NOT_READABLE_MESSAGE.format(path=request.directory))
+        raise for_client(ValueError(DIRECTORY_NOT_READABLE_MESSAGE.format(path=request.directory)))
 
 
 def server_directory(value: str | None) -> Path | None:
@@ -367,7 +372,7 @@ def server_directory(value: str | None) -> Path | None:
         return None
     directory = Path(value)
     if not directory.is_absolute():
-        raise ValueError(RELATIVE_DIRECTORY_MESSAGE.format(value=value))
+        raise for_client(ValueError(RELATIVE_DIRECTORY_MESSAGE.format(value=value)))
     return directory
 
 

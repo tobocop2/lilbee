@@ -14,7 +14,7 @@ import threading
 import time
 import warnings
 from collections.abc import Callable, Generator, Iterator
-from contextlib import AbstractContextManager, contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -97,6 +97,8 @@ HOME_VARIABLES = ("HOME", "USERPROFILE", "XDG_DATA_HOME", "LOCALAPPDATA")
 REAL_HOME_ENVIRONMENT = {name: os.environ.get(name) for name in HOME_VARIABLES}
 _SESSION_SCRATCH = pytest.StashKey[tempfile.TemporaryDirectory[str]]()
 _PACKAGE_PROFILES_STATE = pytest.StashKey[dict[str, bytes]]()
+# The real class, captured before any test can patch it.
+_TIMER_CLASS = threading.Timer
 
 
 def _patch_executor_daemon_threads() -> None:
@@ -293,11 +295,28 @@ def _record_factory_stays_in_the_test():
     log_redaction._printers.installed = installed
 
 
+def collector_restore_timers() -> list[threading.Timer]:
+    """The live timers of the startup gate that put the collector thresholds back."""
+    # isinstance: a live thread can be of any class.
+    timers = [thread for thread in threading.enumerate() if isinstance(thread, _TIMER_CLASS)]
+    return [timer for timer in timers if timer.function is gc.set_threshold]
+
+
+def end_collector_restore_timers() -> None:
+    """End each restore timer, so that none changes the thresholds of a later test."""
+    for timer in collector_restore_timers():
+        timer.cancel()
+        # A timer that another thread is starting cannot be joined; once cancelled, it does nothing.
+        if timer.is_alive():
+            timer.join()
+
+
 @pytest.fixture(autouse=True)
 def _collector_settings_stay_in_the_test():
     """Put the collector thresholds back after a run of the startup gate's boot worker."""
     thresholds = gc.get_threshold()
     yield
+    end_collector_restore_timers()
     gc.set_threshold(*thresholds)
 
 
@@ -307,6 +326,28 @@ def _no_engine_holds_of_other_tests(monkeypatch):
     from lilbee.runtime import engine_lock
 
     monkeypatch.setattr(engine_lock, "_HOLDS", engine_lock._ProcessHolds())
+
+
+@pytest.fixture(autouse=True)
+def _no_root_limits_of_other_tests(monkeypatch):
+    """Start each test with every data root a person's; an init over MCP limits the process."""
+    from lilbee.core import settings
+
+    monkeypatch.setattr(settings, "_root_callers", settings._RootCallers())
+
+
+@pytest.fixture(autouse=True)
+def _no_fit_check(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Judge no model: a judgement asks the Hub and starts the engine.
+
+    Opt out with ``@pytest.mark.live_fits`` when a test drives the judge itself.
+    """
+    from lilbee.modelhub import fit_judge
+
+    if request.node.get_closest_marker("live_fits"):
+        return
+    monkeypatch.setattr(fit_judge.FitJudge, "check", lambda *a, **k: fit_judge.NO_ANSWER)
+    monkeypatch.setattr(fit_judge.FitJudge, "check_installed", lambda *a, **k: None)
 
 
 @pytest.fixture(autouse=True)
@@ -482,6 +523,20 @@ def _test_leaves_the_signal_wakeup_fd_as_it_found_it():
 
 
 @pytest.fixture(autouse=True)
+def _open_writes_and_unwatched_runs():
+    """Give each test write locks that no forced exit closed, and loops that no watch takes.
+
+    A forced exit closes the locks for the rest of the process, and a test that stubs the
+    exit goes on. The CLI gives the loops their watch once, on the first command.
+    """
+    from lilbee.runtime import asyncio_loop, lock
+
+    lock._write_mutex = lock._WriteMutex()
+    lock._crawl_pages_mutex = lock._WriteMutex()
+    asyncio_loop.watch_main_runs(nullcontext)
+
+
+@pytest.fixture(autouse=True)
 def _restore_server_stop_flag():
     """Snapshot the flag that says the server is stopping around every test.
 
@@ -591,12 +646,14 @@ def _no_hub_harness_list(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_tool_download(monkeypatch, tmp_path):
-    """Keep every tool download off the network; a test of the download patches it back."""
+    """Keep the first-use downloads off the network; a test of a download patches it back."""
     from lilbee.providers.fleet import first_use, tool_install
 
     def no_network(*_args, **_signals):
         raise OSError("tests reach no network")
 
+    monkeypatch.setattr(first_use, "fetch_frozen", no_network)
+    monkeypatch.setattr(first_use, "_refusals", first_use.RefusedInstalls())
     monkeypatch.setattr(tool_install, "download_url", no_network)
     monkeypatch.setattr(tool_install, "_refusals", first_use.RefusedInstalls())
     monkeypatch.setattr(

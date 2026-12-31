@@ -457,14 +457,14 @@ def test_fifty_clients_that_leave_during_a_load_leave_nothing_behind(
     client = _engine_client(loading, WorkerRole.EMBED, sends, left)
     provider = _provider_with_clients({WorkerRole.EMBED: [client]})
     fleet_up = threading.Event()
-    pool_of = provider._live_pool
+    pool_of = provider._embed_pool
 
-    def live_pool(role: WorkerRole) -> Any:
+    def embed_pool() -> Any:
         fleet_up.wait(_HELD_S)
-        return pool_of(role)
+        return pool_of()
 
     if phase == "before the send":
-        monkeypatch.setattr(provider, "_live_pool", live_pool)
+        monkeypatch.setattr(provider, "_embed_pool", embed_pool)
 
     def ask() -> object:
         return call_unless_stopped(lambda: provider.embed(["lanterns"]), left, name=_CALLER_THREAD)

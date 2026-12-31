@@ -1,6 +1,7 @@
 """Tests for write locking and file locking."""
 
 import asyncio
+import copy
 import errno
 import logging
 import os
@@ -21,7 +22,9 @@ import pytest
 from filelock import AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import client_words
 from lilbee.core.config import cfg
+from lilbee.runtime import lock as lockmod
 from lilbee.runtime.lock import (
     _SYNC_TAKE_SLICE_S,
     LibraryUnlockableError,
@@ -34,12 +37,16 @@ from lilbee.runtime.lock import (
     _sync_lock_wait,
     acquire_scope_lock,
     acquire_server_lock,
+    crawl_pages_lock,
+    library_not_writable,
     read_scope_owner,
     server_lock_path,
     source_keys_in_use,
     sync_running,
     write_lock,
 )
+from tests._async_wait import poll_until
+from tests._clock import CLOCK_TICK_S
 from tests.conftest import (
     cancel_set_when_the_sync_lock_is_granted,
     read_takes_hooked,
@@ -56,6 +63,26 @@ def isolated_env(tmp_path: Path):
     yield
     for name in type(snapshot).model_fields:
         setattr(cfg, name, getattr(snapshot, name))
+
+
+class _CountsBusyLooks:
+    """A lock that sets *enough* once *looks* attempts to take it ended with no lock."""
+
+    def __init__(self, looks: int) -> None:
+        self._lock = threading.Lock()
+        self._left = looks
+        self.enough = threading.Event()
+
+    def acquire(self, timeout: float = -1) -> bool:
+        if self._lock.acquire(timeout=timeout):
+            return True
+        self._left -= 1
+        if self._left <= 0:
+            self.enough.set()
+        return False
+
+    def release(self) -> None:
+        self._lock.release()
 
 
 class TestWriteLock:
@@ -136,7 +163,7 @@ class TestWriteLock:
             _write_mutex.release()
 
     def test_crawl_lock_mutex_timeout_names_the_crawl_lock(self, tmp_path):
-        from lilbee.runtime.lock import _crawl_pages_mutex, crawl_pages_lock
+        from lilbee.runtime.lock import _crawl_pages_mutex
 
         _crawl_pages_mutex.acquire()
         try:
@@ -147,6 +174,133 @@ class TestWriteLock:
                 pass
         finally:
             _crawl_pages_mutex.release()
+
+    @pytest.mark.parametrize("take", [write_lock, crawl_pages_lock])
+    def test_an_exit_waits_for_the_write_in_work_and_lets_no_other_begin(self, take, tmp_path):
+        """A writer that waits for its turn while the exit waits does not begin either."""
+        writing, release = threading.Event(), threading.Event()
+        order: list[str] = []
+
+        def write() -> None:
+            with take(tmp_path, timeout=10):
+                writing.set()
+                release.wait(10)
+                order.append("written")
+
+        def leave() -> None:
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        assert writing.wait(10)
+        leaver = threading.Thread(target=leave)
+        leaver.start()
+        mutexes = (lockmod._crawl_pages_mutex, lockmod._write_mutex)
+        assert poll_until(lambda: any(m._closed and m.locked() for m in mutexes))
+        assert order == []
+        release.set()
+        writer.join(timeout=10)
+        leaver.join(timeout=10)
+
+        assert order == ["written", "exit"]
+        with pytest.raises(LockTimeoutError), take(tmp_path, timeout=0.05):
+            order.append("late write")
+        assert order == ["written", "exit"]
+
+    def test_a_writer_that_gets_the_lock_from_the_last_write_does_not_begin(self):
+        """The exit closes the lock first, so the next writer in the queue gives it back."""
+        mutex = lockmod._WriteMutex()
+        assert mutex.acquire()
+        taken: list[bool] = []
+        waiter = threading.Thread(target=lambda: taken.append(mutex.acquire(timeout=0.5)))
+        waiter.start()
+        mutex._closed = True
+        mutex.release()
+        waiter.join(timeout=10)
+        assert taken == [False]
+        assert not mutex.locked()
+
+    def test_a_late_writer_waits_out_its_timeout(self):
+        """The writer reports its lock timeout after that time, not in a loop that spins."""
+        mutex = lockmod._WriteMutex()
+        mutex._closed = True
+        begun = time.monotonic()
+        assert not mutex.acquire(timeout=0.3)
+        assert time.monotonic() - begun >= 0.3 - CLOCK_TICK_S
+
+    def test_an_exit_looks_at_the_lock_until_the_write_ends(self, monkeypatch, tmp_path):
+        """The write ends only after the exit found the lock busy three times."""
+        lock = _CountsBusyLooks(looks=3)
+        monkeypatch.setattr(lockmod._write_mutex, "_lock", lock)
+        writing = threading.Event()
+        order: list[str] = []
+
+        def write() -> None:
+            with write_lock(tmp_path):
+                writing.set()
+                lock.enough.wait(20)
+                order.append("written")
+
+        writer = threading.Thread(target=write)
+        writer.start()
+        try:
+            assert writing.wait(10)
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+        finally:
+            lock.enough.set()
+            writer.join(timeout=10)
+
+        assert order == ["written", "exit"]
+
+    def test_an_exit_lets_a_page_save_take_the_write_lock_that_it_still_needs(self, tmp_path):
+        """A save removes index sources inside its hold, so the crawl lock closes first."""
+        saving, closing_began = threading.Event(), threading.Event()
+        order: list[str] = []
+
+        def save() -> None:
+            with crawl_pages_lock(tmp_path):
+                saving.set()
+                closing_began.wait(10)
+                with write_lock(tmp_path, timeout=1):
+                    order.append("sources removed")
+
+        def leave() -> None:
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+
+        saver, leaver = threading.Thread(target=save), threading.Thread(target=leave)
+        saver.start()
+        assert saving.wait(10)
+        leaver.start()
+        assert poll_until(lambda: lockmod._crawl_pages_mutex._closed)
+        closing_began.set()
+        saver.join(timeout=10)
+        leaver.join(timeout=10)
+
+        assert order == ["sources removed", "exit"]
+
+    @pytest.mark.parametrize("holder", ["this thread", "an ended thread"])
+    def test_an_exit_does_not_wait_for_a_lock_that_no_live_writer_holds(self, holder):
+        """A signal that raised in a writer can leave the lock held."""
+        if holder == "this thread":
+            lockmod._write_mutex.acquire()
+        else:
+            thread = threading.Thread(target=lockmod._write_mutex.acquire)
+            thread.start()
+            thread.join(timeout=10)
+        lockmod.finish_writes_for_exit()
+        assert lockmod._write_mutex.locked()
+
+    def test_the_exit_limit_does_not_wait_for_a_lock_that_the_exit_gave_up(self):
+        """The main thread holds the lock and hangs later in its exit; the limit still ends."""
+        lockmod._write_mutex.acquire()
+        lockmod.finish_writes_for_exit()
+        limit = threading.Thread(target=lockmod.finish_writes_for_exit, daemon=True)
+        limit.start()
+        limit.join(timeout=10)
+        assert not limit.is_alive()
 
     def test_lock_file_created(self):
         """Lock file is created at the expected path."""
@@ -1601,6 +1755,10 @@ class TestFileLocksWithoutLockDaemon:
             f"{lancedb_dir} is on a filesystem that does not support file locking."
         )
         assert isinstance(caught.value.__cause__, OSError)
+        assert client_words(caught.value) == (
+            "The data folder is on a filesystem that does not support file locking. "
+            "Move it to a local disk."
+        )
 
     def test_the_scope_lock_names_the_shared_folder(self, tmp_path: Path) -> None:
         scope = tmp_path / "shared-root"
@@ -1621,16 +1779,47 @@ class TestFileLocksWithoutLockDaemon:
         assert str(tmp_path) in str(caught.value)
 
 
-def test_a_file_lock_error_other_than_enolck_propagates(tmp_path: Path) -> None:
-    refused = OSError(errno.EIO, "Input/output error")
+@pytest.mark.parametrize("held", [write_lock, crawl_pages_lock])
+@pytest.mark.parametrize("step", [(FileLock, "acquire"), (Path, "mkdir")], ids=["lock", "folder"])
+def test_a_lock_that_cannot_be_made_refuses_the_write(tmp_path: Path, held, step) -> None:
+    folder = tmp_path / "lancedb"
+    refused = OSError(errno.EROFS, "Read-only file system", str(folder / ".lock"))
     with (
-        mock.patch.object(FileLock, "acquire", side_effect=refused),
-        pytest.raises(OSError, match="Input/output error") as caught,
-        write_lock(tmp_path / "lancedb", timeout=1),
+        mock.patch.object(*step, side_effect=refused),
+        pytest.raises(LibraryUnlockableError) as caught,
+        held(folder, timeout=1),
     ):
         pass
 
-    assert caught.value is refused
+    assert caught.value.__cause__ is refused
+    assert str(caught.value) == (
+        f"Cannot write to the library at {folder}: [Errno {errno.EROFS}] Read-only file system. "
+        "Make sure that lilbee can write to this folder and that its disk has free space, "
+        "then try again."
+    )
+    assert client_words(caught.value) == (
+        f"Cannot write to the library: [Errno {errno.EROFS}] Read-only file system. "
+        "Make sure that lilbee can write to its folder and that its disk has free space, "
+        "then try again."
+    )
+
+
+def test_a_client_gets_no_text_that_can_name_a_file(tmp_path: Path) -> None:
+    refusal = library_not_writable(tmp_path, RuntimeError(f"lance error: {tmp_path}/a.lance"))
+
+    assert "a.lance" in str(refusal)
+    assert client_words(refusal) == (
+        "Cannot write to the library. Make sure that lilbee can write to its folder and that "
+        "its disk has free space, then try again."
+    )
+
+
+def test_a_refusal_keeps_its_client_text_between_processes(tmp_path: Path) -> None:
+    """A copy is rebuilt from the same state that a queue to a worker carries."""
+    refusal = copy.copy(library_not_writable(tmp_path, OSError(28, "No space")))
+
+    assert str(tmp_path) in str(refusal)
+    assert client_words(refusal).startswith("Cannot write to the library: [Errno 28]")
 
 
 def test_a_wiki_writer_whose_take_fails_after_its_cancel_is_cancelled(tmp_path: Path) -> None:

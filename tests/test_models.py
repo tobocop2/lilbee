@@ -563,7 +563,7 @@ class TestEnsureChatModelWithNoEngine:
         ):
             models.ensure_chat_model(hf_client=get_services().hf_client, describe=repr)
         assert ref in str(err.value)
-        assert "lilbee engine list" in str(err.value)
+        assert "loads it. Run lilbee engine install llama.cpp." in str(err.value)
         assert "No chat model is installed" not in str(err.value)
         mock_pull.assert_not_called()
 

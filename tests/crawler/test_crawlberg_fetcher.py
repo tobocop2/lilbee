@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import ipaddress
 import logging
 import os
@@ -12,6 +13,7 @@ from contextlib import aclosing
 
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.crawler import availability
 from lilbee.crawler.availability import crawler_available
@@ -60,6 +62,11 @@ NO_PACING = ConcurrencySpec()
 def _admit_every_url(monkeypatch):
     """lilbee's URL policy admits every page unless a test says otherwise."""
     monkeypatch.setattr(fetcher_mod.url_filter, "validate_crawl_url", lambda url: None)
+
+
+def _in_full(fetched: FetchedPage) -> FetchedPage:
+    """*fetched* with the error text that the terminal shows."""
+    return dataclasses.replace(fetched, error=full_text(fetched.error))
 
 
 def _http() -> CrawlbergFetcher:
@@ -723,7 +730,7 @@ class TestFetchSingle:
         with stub.installed():
             fetched = await _http().fetch_single(SEED, timeout=3, concurrency=NO_PACING)
         assert fetched.success is False
-        assert fetched.error == "not_found: not_found: " + SEED
+        assert full_text(fetched.error) == "not_found: not_found: " + SEED
 
     async def test_a_seed_robots_txt_disallows_says_why_and_names_the_setting(self):
         script = [error(SEED, "robots.txt disallows /"), complete(0)]
@@ -759,7 +766,7 @@ class TestFetchSingle:
         expected = CHROMIUM_LIBRARY_MISSING_MESSAGE.format(
             library="libnss3.so", command=command, reason=reason
         )
-        assert fetched == FetchedPage(url=SEED, success=False, error=expected)
+        assert _in_full(fetched) == FetchedPage(url=SEED, success=False, error=expected)
         assert command in expected
         assert "administrator" in expected
 
@@ -773,7 +780,7 @@ class TestFetchSingle:
         reason = "x: error while loading shared libraries: libnss3.so: cannot open"
         with StubCrawlberg([error(SEED, reason), complete(0)]).installed():
             fetched = await _http().fetch_single(SEED, timeout=3, concurrency=NO_PACING)
-        assert fetched == FetchedPage(url=SEED, success=False, error=reason)
+        assert _in_full(fetched) == FetchedPage(url=SEED, success=False, error=reason)
 
     async def test_a_browser_that_cannot_start_for_a_missing_library_names_it_and_the_fix(
         self, monkeypatch
@@ -796,7 +803,7 @@ class TestFetchSingle:
         expected = CHROMIUM_LIBRARY_MISSING_MESSAGE.format(
             library="libglib-2.0.so.0", command=command, reason=reason
         )
-        assert fetched == FetchedPage(url=SEED, success=False, error=expected)
+        assert _in_full(fetched) == FetchedPage(url=SEED, success=False, error=expected)
         assert expected.startswith("Chromium cannot start because the system library")
         assert "libglib-2.0.so.0" in expected
         assert command in expected
@@ -807,7 +814,7 @@ class TestFetchSingle:
         with StubCrawlberg(script).installed():
             fetched = await _http().fetch_single(SEED, timeout=3, concurrency=NO_PACING)
         expected = ROBOTS_UNREACHABLE_MESSAGE.format(reason="robots.txt returned 503")
-        assert fetched == FetchedPage(url=SEED, success=False, error=expected)
+        assert _in_full(fetched) == FetchedPage(url=SEED, success=False, error=expected)
         assert "(robots.txt returned 503)" in expected
         assert "crawl_respect_robots_txt" in expected
 
@@ -842,7 +849,7 @@ class TestFetchSingle:
         script = [error(SEED, f"robots_unreachable: {reason}"), complete(0)]
         with StubCrawlberg(script).installed():
             fetched = await _http().fetch_single(SEED, timeout=3, concurrency=NO_PACING)
-        assert fetched == FetchedPage(
+        assert _in_full(fetched) == FetchedPage(
             url=SEED,
             success=False,
             error=(
@@ -857,7 +864,7 @@ class TestFetchSingle:
         script = [error(SEED, f"robots_unreachable: {refusal}"), complete(0)]
         with StubCrawlberg(script).installed():
             fetched = await _http().fetch_single(SEED, timeout=3, concurrency=NO_PACING)
-        assert fetched == FetchedPage(url=SEED, success=False, error=refusal)
+        assert _in_full(fetched) == FetchedPage(url=SEED, success=False, error=refusal)
 
     @pytest.mark.parametrize(
         "script",
@@ -891,7 +898,7 @@ class TestFetchRecursive:
         ]
         with StubCrawlberg(script).installed():
             fetched = await _recursive(_http())
-        assert fetched == [
+        assert [_in_full(one) for one in fetched] == [
             FetchedPage(url=SEED, markdown="# Home"),
             FetchedPage(url="https://example.com/a", markdown="# A"),
             FetchedPage(url="https://example.com/gone", success=False, error="not_found: gone"),
@@ -925,7 +932,9 @@ class TestFetchRecursive:
         refusal = f"{_SSRF_ERROR_CODE}: {SEED} - dns resolution failed"
         with StubCrawlberg([error(SEED, refusal)]).installed():
             fetched = await _recursive(_http())
-        assert fetched == [FetchedPage(url=SEED, success=False, error=refusal)]
+        assert [_in_full(one) for one in fetched] == [
+            FetchedPage(url=SEED, success=False, error=refusal)
+        ]
 
     async def test_page_on_an_address_lilbee_refuses_is_dropped(self, monkeypatch):
         def refuse_internal(url: str) -> None:
@@ -1056,7 +1065,7 @@ class TestNoUserinfoLeavesTheFetcher:
                 CREDENTIALED_SEED, timeout=3, concurrency=NO_PACING
             )
         assert stub.seeds == [CREDENTIALED_SEED]
-        assert fetched == FetchedPage(
+        assert _in_full(fetched) == FetchedPage(
             url=SEED, success=False, error="not_found: HTTP 404 for " + SEED
         )
 
@@ -1090,7 +1099,9 @@ class TestNoUserinfoLeavesTheFetcher:
         with stub.installed():
             fetched = await _recursive(_http(), seed=CREDENTIALED_SEED)
         assert stub.seeds == [CREDENTIALED_SEED]
-        assert fetched == [FetchedPage(url=SEED, success=False, error=refusal)]
+        assert [_in_full(one) for one in fetched] == [
+            FetchedPage(url=SEED, success=False, error=refusal)
+        ]
 
     async def test_an_address_crawlberg_reports_with_userinfo_is_read_without_it(self):
         script = [

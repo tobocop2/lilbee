@@ -130,7 +130,7 @@ def chat_readiness(
         return "ready", None
     snapshot = provider.warm_progress()
     if snapshot is not None and snapshot.phase is WarmPhase.ERROR:
-        reason = snapshot.for_client().error
+        reason = snapshot.error
         return "error", name_routes(reason) if reason else None
     if is_active_warm(snapshot):
         return "loading", None
@@ -214,7 +214,7 @@ async def warm_stream() -> AsyncGenerator[str, None]:
         if snapshot is None:
             yield sse_event(SseEvent.WARM, WarmProgress(phase=WarmPhase.STARTING).model_dump())
         else:
-            yield sse_event(SseEvent.WARM, snapshot.for_client().model_dump())
+            yield sse_event(SseEvent.WARM, snapshot.model_dump())
             if snapshot.phase is WarmPhase.ERROR:
                 break
         await asyncio.sleep(_WARM_POLL_INTERVAL_S)
@@ -274,6 +274,8 @@ async def gpu_stats_stream(
 async def status() -> StatusResponse:
     """Return config, sources, and chunk counts."""
     raw = await asyncio.to_thread(gather_status)
+    for served in raw.serving:
+        served.notice = served.notice and name_routes(served.notice)
     return StatusResponse(**raw.model_dump(exclude_none=True))
 
 

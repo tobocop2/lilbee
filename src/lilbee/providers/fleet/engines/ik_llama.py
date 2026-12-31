@@ -14,6 +14,7 @@ from lilbee._generated.engine_archs import IK_LLAMA_ARCHS
 from lilbee._generated.engine_pins import IK_LLAMA_COMMIT, IK_LLAMA_PACK_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
 from lilbee.core.config import active_config
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import FLAG_NO_CONTEXT_SHIFT, RoleServerSpec, SpecType
@@ -179,9 +180,11 @@ class IkLlamaAdapter:
             of_pin = (build.engine, build.version, build.backend) == (self.name, VERSION, backend)
             if of_pin and build.binary is not None:
                 return build.binary
-        raise ProviderError(
-            f"Engine {self.name} is not installed. {install_advice(self, host)}",
-            kind=ProviderErrorKind.NOT_FOUND,
+        raise for_client(
+            ProviderError(
+                joined(f"Engine {self.name} is not installed. ", install_advice(self, host)),
+                kind=ProviderErrorKind.NOT_FOUND,
+            )
         )
 
     def identity(self, binary: Path) -> str:

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-CHROMIUM_MISSING_MESSAGE = (
-    "The headless Chromium browser is not installed. "
-    "Run 'lilbee setup crawler' to enable browser-mode crawling."
+from lilbee.core.remedy import Step, remedy
+
+CHROMIUM_MISSING_MESSAGE = "The headless Chromium browser is not installed. " + remedy(
+    Step.SETUP_CRAWLER, "Run 'lilbee setup crawler' to enable browser-mode crawling."
 )
 # ``{reason}`` is crawlberg's own error text.
 CRAWL_REFUSED_MESSAGE = "crawlberg refuses to start this crawl: {reason}"

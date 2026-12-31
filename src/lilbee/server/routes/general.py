@@ -20,7 +20,8 @@ from litestar.status_codes import HTTP_200_OK, HTTP_202_ACCEPTED, HTTP_503_SERVI
 from pydantic import ValidationError
 
 from lilbee.app.services import request_server_exit
-from lilbee.app.settings import config_write_failure_message
+from lilbee.app.settings import client_config_failure_message
+from lilbee.core.client_text import client_text
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.server import handlers
 from lilbee.server.content_disposition import CONTENT_DISPOSITION, attachment_disposition
@@ -96,12 +97,12 @@ async def config_reset_route(data: ConfigResetRequest) -> ConfigUpdateResponse:
     try:
         return await handlers.reset_config(data.keys)
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     except FileLockUnavailableError:
         raise  # the app's lock handler answers it with Retry-After
     except OSError as exc:
         raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=config_write_failure_message(exc)
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=client_config_failure_message(exc)
         ) from exc
 
 
@@ -123,12 +124,12 @@ async def config_update_route(data: dict[str, Any]) -> ConfigUpdateResponse:
     try:
         return await handlers.update_config(data)
     except (ValueError, ValidationError) as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     except FileLockUnavailableError:
         raise  # the app's lock handler answers it with Retry-After
     except OSError as exc:
         raise HTTPException(
-            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=config_write_failure_message(exc)
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=client_config_failure_message(exc)
         ) from exc
 
 
@@ -142,7 +143,7 @@ async def source_content_route(
     except FileNotFoundError as exc:
         raise NotFoundException(f"source not found: {source}") from exc
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
 
     # ``raw=True`` returns ``(bytes, content_type)``; narrow via ``isinstance``
     # so mypy sees the tuple branch without leaning on ``type: ignore``.

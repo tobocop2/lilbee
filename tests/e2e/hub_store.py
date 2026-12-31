@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import json
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -18,6 +19,8 @@ from urllib.parse import urlsplit
 DIR_ENV = "LILBEE_E2E_HUB_DIR"
 FAILURES_ENV = "LILBEE_E2E_HUB_FAILURES"
 RECORD_ENV = "LILBEE_E2E_HUB_RECORD"
+# The repository whose model files the engine refuses in this run.
+BROKEN_ENV = "LILBEE_E2E_HUB_BROKEN"
 # Narrows a run to the scenarios whose ids match it.
 SCENARIO_ENV = "LILBEE_E2E_SCENARIO"
 # How the failure line of a request with no recorded answer starts.
@@ -29,6 +32,16 @@ FILE_HOST = re.compile(r"(^|\.)hf\.co$")
 RESOLVE_PATH = "/resolve/"
 # The description of a repository, which lilbee shows: an answer about it, not its bytes.
 CARD_PATH = re.compile(r"/resolve/[^/]+/README\.md$")
+MODEL_SUFFIX = ".gguf"
+# The repositories that lilbee can judge, with the bytes that hold the header of a file.
+JUDGED_MODELS = {"nomic-ai/nomic-embed-text-v1.5-GGUF": 768 * 1024}
+# The file listing that lilbee reads to judge a model, as the path and the query of its URL.
+_REPO_PATH = "/api/models/"
+_SIZES_QUERY = "blobs=true"
+_BYTE_RANGE = re.compile(r"bytes=(\d+)-(\d*)$")
+# The most bytes in one answer from a model file.
+_ANSWER_BYTES = 16 * 1024**2
+_BROKEN_FILE_BYTES = 512 * 1024**2
 # Fields of a model that lilbee does not read and that hold most of a listing's bytes.
 UNREAD_FIELDS = frozenset({"chat_template", "chat_template_jinja", "tokenizer_config"})
 # The one field of a model card that lilbee reads.
@@ -73,6 +86,61 @@ def is_file_download(url: str) -> bool:
     return RESOLVE_PATH in parts.path and not CARD_PATH.search(parts.path)
 
 
+def is_model_file(url: str) -> bool:
+    """True for a URL that returns the bytes of a GGUF file of a repository."""
+    path = urlsplit(url).path
+    return RESOLVE_PATH in path and path.endswith(MODEL_SUFFIX)
+
+
+def is_size_listing(url: str) -> bool:
+    """True for a URL that returns the files of one repository with their sizes."""
+    parts = urlsplit(url)
+    return parts.path.startswith(_REPO_PATH) and parts.query == _SIZES_QUERY
+
+
+def model_repo(url: str) -> str:
+    """The repository of the URL of a model file or of a size listing."""
+    path = urlsplit(url).path.partition(RESOLVE_PATH)[0]
+    return path.removeprefix(_REPO_PATH).strip("/")
+
+
+def broken_model() -> Answer:
+    """The start of a GGUF file that names its type but lacks what the engine needs."""
+
+    def text(value: bytes) -> bytes:
+        return struct.pack("<Q", len(value)) + value
+
+    head = b"GGUF" + struct.pack("<IQQ", 3, 1, 3)
+    head += text(b"general.architecture") + struct.pack("<I", 8) + text(b"llama")
+    head += text(b"general.type") + struct.pack("<I", 8) + text(b"model")
+    head += text(b"llama.block_count") + struct.pack("<II", 4, 1)
+    head += text(b"token_embd.weight") + struct.pack("<IQQ", 2, 32, 32)
+    head += struct.pack("<IQ", 0, 0)
+    total = f"bytes 0-{len(head) - 1}/{_BROKEN_FILE_BYTES}"
+    return Answer(206, {"content-range": total}, head)
+
+
+def file_answer(kept: Answer, method: str, wanted: str) -> Answer:
+    """The answer to a request for the bytes `wanted` of the model file that starts with `kept`.
+
+    The kept bytes hold the header, and zeros stand for the weights after it.
+    """
+    if kept.status >= 400:
+        return kept
+    size = int(kept.headers["content-range"].rpartition("/")[2])
+    if method == "HEAD":
+        return Answer(200, {"accept-ranges": "bytes", "content-length": str(size)}, b"")
+    span = _BYTE_RANGE.match(wanted)
+    if span is None:
+        return Answer(404, {}, b"")
+    first = int(span[1])
+    end = min(int(span[2] or size) + 1, size, first + _ANSWER_BYTES)
+    if first >= end:
+        return Answer(404, {}, b"")
+    body = kept.body[first:end].ljust(end - first, b"\0")
+    return Answer(206, {"content-range": f"bytes {first}-{end - 1}/{size}"}, body)
+
+
 def answer_path(folder: Path, key: str) -> Path:
     """The file of a request: a readable start of its path and a hash of the whole key."""
     url = key.split(" ")[1]
@@ -105,11 +173,16 @@ def trimmed(body: bytes, content_type: str) -> bytes:
 
 
 def save(folder: Path, key: str, answer: Answer) -> None:
-    """Write one answer; a file download, a rate limit or a server error is refused."""
-    if is_file_download(key.split(" ")[1]):
-        raise Unrecordable(f"{key} is a file download")
+    """Write one answer; a file download, a rate limit or a server error is refused.
+
+    Of the file of a judged model, only its header is written.
+    """
+    url = key.split(" ")[1]
     if answer.status == 429 or answer.status >= 500:
         raise Unrecordable(f"the Hub answered {answer.status} to {key}")
+    most = JUDGED_MODELS.get(model_repo(url), 0) if is_model_file(url) else 0
+    if is_file_download(url) and not 0 < len(answer.body) <= most:
+        raise Unrecordable(f"{key} is a file download")
     headers = {k.lower(): v for k, v in answer.headers.items() if k.lower() in KEPT_HEADERS}
     body = trimmed(answer.body, headers.get("content-type", ""))
     document = {

@@ -3,7 +3,8 @@
 import pytest
 
 import lilbee.mcp_server as mcp_server
-from lilbee.app.placement import GpuInfo, PlacementView, RolePlacementView
+from lilbee.app.placement import PROBE_FAILED_MESSAGE, GpuInfo, PlacementView, RolePlacementView
+from lilbee.core.client_text import for_client
 from lilbee.providers.roles import WorkerRole
 
 GIB = 1024**3
@@ -70,7 +71,7 @@ def test_get_gpus_tool_returns_error_on_provider_failure(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     def _boom():
-        raise ProviderError("engine binary missing")
+        raise for_client(ProviderError("engine binary missing"))
 
     monkeypatch.setattr(mcp_server, "get_planned_placement", _boom)
     out = mcp_server.get_gpus_tool()
@@ -208,7 +209,7 @@ def test_get_placement_tool_provider_error(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     def boom():
-        raise ProviderError("llama-server binary not found")
+        raise for_client(ProviderError("llama-server binary not found"))
 
     monkeypatch.setattr(mcp_server, "get_placement", boom)
     out = mcp_server.get_placement_tool()
@@ -225,7 +226,7 @@ def test_a_placement_read_that_hits_an_os_error_returns_a_structured_error(monke
 
     monkeypatch.setattr(mcp_server, "get_placement", boom)
     monkeypatch.setattr(mcp_server, "get_planned_placement", boom)
-    assert tool() == {"error": "device node unreadable"}
+    assert tool() == {"error": PROBE_FAILED_MESSAGE}
 
 
 @pytest.mark.parametrize(
@@ -259,7 +260,7 @@ def test_clear_placement_tool_provider_error(monkeypatch):
     from lilbee.providers.base import ProviderError
 
     def boom(spec):
-        raise ProviderError("no engine")
+        raise for_client(ProviderError("no engine"))
 
     monkeypatch.setattr(mcp_server, "set_placement", boom)
     out = mcp_server.clear_placement_tool()

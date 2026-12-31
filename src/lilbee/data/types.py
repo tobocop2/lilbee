@@ -13,12 +13,15 @@ from pydantic import BaseModel
 from rich.highlighter import ReprHighlighter
 from rich.text import Text
 
+from lilbee.core.client_text import TwoSided, full_text, split_text
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.text import strip_control_characters
 from lilbee.core.vectors import Vector
 from lilbee.data.store import (
     ChunkType,
     ConceptRecords,
     FailedPage,
+    HeldRecord,
     IndexMismatch,
     PageTextRecord,
     SourceMeta,
@@ -121,11 +124,25 @@ class PartialFile:
     pages: list[FailedPage]
 
 
+# What a client reads for a held file whose record has no words for a client.
+HELD_REASON_FOR_CLIENT = "An earlier sync held this file out. Check the server logs."
+
+
+def held_reason(record: HeldRecord) -> str:
+    """The reason of *record*; a client gets a general one when it holds no client words."""
+    return split_text(record.reason, record.client_reason or HELD_REASON_FOR_CLIENT)
+
+
 class SkippedSource(BaseModel):
     """One file a held-out record holds out of the index, and why."""
 
     filename: str
-    reason: str
+    reason: TwoSided
+
+    @classmethod
+    def held(cls, filename: str, record: HeldRecord) -> SkippedSource:
+        """The entry of *filename*, with the reason of its *record*."""
+        return cls(filename=filename, reason=held_reason(record))
 
 
 class FileChangePlan(NamedTuple):
@@ -198,7 +215,9 @@ class ChunkRecord(TypedDict):
 
 def rebuild_advice(drift: list[str]) -> str:
     """The advice for an index whose chunks were cut with other values of the *drift* settings."""
-    return f"{', '.join(drift)} changed since the chunks were cut; run `lilbee rebuild`"
+    return f"{', '.join(drift)} changed since the chunks were cut; run " + remedy(
+        Step.REBUILD, "`lilbee rebuild`"
+    )
 
 
 class SyncResult(BaseModel):
@@ -216,7 +235,7 @@ class SyncResult(BaseModel):
     # Indexed files with pages whose OCR failed; each is also in added or updated.
     partial: list[PartialFile] = []
     # Why each failed or skipped file of this run was not indexed, by filename.
-    reasons: dict[str, str] = {}
+    reasons: dict[str, TwoSided] = {}
     # The OCR each skipped document ran with; files that never reach OCR are absent.
     skipped_ocr: dict[str, OcrReport] = {}
     # Files an earlier sync held out, so this run did not attempt them.
@@ -261,7 +280,8 @@ class SyncResult(BaseModel):
             [(f"Truncated: {self.truncated}", "")],
         ]
         lines += [
-            [("  ", ""), (h.filename, "yellow"), (f": {h.reason}", "")] for h in self.held_out
+            [("  ", ""), (h.filename, "yellow"), (f": {full_text(h.reason)}", "")]
+            for h in self.held_out
         ]
         lines += self._partial_file_lines()
         lines += [[("  ", ""), (name, "yellow"), self._skip_note(name)] for name in self.skipped]

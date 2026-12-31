@@ -337,6 +337,36 @@ async def test_list_rebuild_follows_the_highlighted_row(rebuilt: list[str], expe
         assert row.name == expected
 
 
+class _PickHost(_ListHost):
+    def __init__(self) -> None:
+        super().__init__()
+        self.picked: list[str] = []
+
+    def on_model_list_selected(self, event: ModelList.Selected) -> None:
+        self.picked.append(event.row.name)
+
+
+async def test_a_rebuild_right_after_enter_leaves_the_picked_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list is rebuilt after the key and before its message lands."""
+    select = ModelList.action_select
+
+    def select_then_rebuild(shown: ModelList) -> None:
+        select(shown)
+        shown.set_rows(_installed_section(["new", "a", "b"]))
+
+    monkeypatch.setattr(ModelList, "action_select", select_then_rebuild)
+    app = _PickHost()
+    async with app.run_test() as pilot:
+        ml = app.query_one(ModelList)
+        ml.set_rows(_installed_section(["a", "b"]))
+        ml.focus()
+        await pilot.press("end", "enter")
+        assert await wait_until(pilot, lambda: bool(app.picked))
+        assert app.picked == ["b"]
+
+
 @pytest.mark.parametrize("view", [(), ("v",)], ids=["grid", "list"])
 @pytest.mark.parametrize("key", ["3", "4", "6"])
 async def test_discover_picked_at_once_after_a_tab_key_stays_unfocused(
@@ -359,7 +389,7 @@ async def test_discover_picked_at_once_after_a_tab_key_stays_unfocused(
         assert screen.focused is None
 
 
-async def _open_library_list(pilot) -> ModelList:
+async def _open_library_list(pilot, monkeypatch: pytest.MonkeyPatch) -> ModelList:
     """Show the Library list with two headed sections and the cursor on its first row."""
     screen = await _open_chat(pilot)
     _mark_first_card_installed(screen)
@@ -370,6 +400,8 @@ async def _open_library_list(pilot) -> ModelList:
     await pilot.pause()
     library = screen.focused
     assert isinstance(library, ModelList)
+    # A late fit check paints the screen's own rows over the rows below.
+    monkeypatch.setattr(screen, "_populate_library_list", lambda: None)
     library.set_rows([*_installed_section(["a", "b"]), *_installed_section(["c"])])
     library.action_first()
     return library
@@ -388,10 +420,10 @@ async def _open_library_list(pilot) -> ModelList:
     ids=["g", "k-at-top", "j-down", "k-up", "j-at-end", "page-up"],
 )
 async def test_list_cursor_keys_never_land_on_a_heading(
-    keys: tuple[str, ...], expected: str
+    keys: tuple[str, ...], expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with _CatalogHost().run_test(size=(120, 40)) as pilot:
-        library = await _open_library_list(pilot)
+        library = await _open_library_list(pilot, monkeypatch)
         for key in keys:
             await pilot.press(key)
         row = library.highlighted_row()
@@ -399,9 +431,11 @@ async def test_list_cursor_keys_never_land_on_a_heading(
         assert row.name == expected
 
 
-async def test_page_down_counts_rows_and_steps_over_a_heading() -> None:
+async def test_page_down_counts_rows_and_steps_over_a_heading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async with _CatalogHost().run_test(size=(120, 40)) as pilot:
-        library = await _open_library_list(pilot)
+        library = await _open_library_list(pilot, monkeypatch)
         first_section = [f"a{index}" for index in range(10)]
         library.set_rows([*_installed_section(first_section), *_installed_section(["b0", "b1"])])
         library.action_first()

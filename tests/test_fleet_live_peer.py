@@ -681,7 +681,7 @@ def _warming_process(
         "_configured_model_for",
         lambda role: chat_ref if role is WorkerRole.CHAT else "",
     )
-    monkeypatch.setattr(provider, "_unusable_engine_reason", lambda: None)
+    monkeypatch.setattr(provider, "_engine_problem", lambda: None)
     provider._engine_refusal = prov_mod._ENGINES_IN_USE_MESSAGE
     lease = WarmLease()
     provider._warm_tracker.begin(lease, chat_ref)

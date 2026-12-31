@@ -21,6 +21,7 @@ from lilbee.cli import theme
 from lilbee.cli.app import apply_overrides, console, data_dir_option, global_option
 from lilbee.cli.helpers import json_output, print_error_text
 from lilbee.cli.tui.messages import backend_line
+from lilbee.core.client_text import FULL_SIDE, full_text
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.groups import swap_summary
 from lilbee.providers.fleet.model_memory import memory_size_text
@@ -71,7 +72,7 @@ def _guard(action: Callable[[], PlacementView]) -> None:
         # The same canonical shape the HTTP and MCP surfaces return.
         from lilbee.server.models import PlacementResponse
 
-        json_output(PlacementResponse.from_view(view).model_dump(mode="json"))
+        json_output(PlacementResponse.from_view(view).model_dump(mode="json", context=FULL_SIDE))
     else:
         _render_view(view)
 
@@ -150,7 +151,7 @@ def _render_model_notices(view: PlacementView) -> None:
         console.print(
             Text.assemble(
                 (f"  {no_engine.role.value}: ", theme.WARNING),
-                (no_engine.notice, theme.WARNING),
+                (full_text(no_engine.notice), theme.WARNING),
             ),
             soft_wrap=True,
         )
@@ -165,7 +166,7 @@ def _render_model_notices(view: PlacementView) -> None:
 def _render_rejected(view: PlacementView) -> None:
     """Print why a saved placement is not in use, when it is not."""
     if view.refusal:
-        console.print(Text(f"  {view.refusal}", style=theme.ERROR), soft_wrap=True)
+        console.print(Text(f"  {full_text(view.refusal)}", style=theme.ERROR), soft_wrap=True)
         if view.pins_dropped:
             console.print(Text(f"  {view.pins_dropped}", style=theme.WARNING), soft_wrap=True)
         if view.clear_instruction:

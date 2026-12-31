@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -39,6 +40,8 @@ from lilbee.app.services import (
     wait_for_hard_exit_teardown,
 )
 from lilbee.cli.helpers import _run_foreground_sync
+from lilbee.runtime import lock as lock_mod
+from lilbee.runtime.lock import write_lock
 from tests._signals import saved_wakeup
 
 # The exact signals production installs: (SIGTERM, SIGHUP) on POSIX, SIGTERM alone
@@ -2886,3 +2889,138 @@ def test_a_parent_death_after_a_terminate_sends_no_second_stop(monkeypatch):
     _run_pending_handlers()
 
     assert forced == []
+
+
+class _WriteInWork:
+    """A library write on a thread of its own that ends when the test lets it."""
+
+    def __init__(self, library: Path) -> None:
+        self._library = library
+        self._begun, self._release = threading.Event(), threading.Event()
+        self._thread = threading.Thread(target=self._write)
+
+    def _write(self) -> None:
+        with write_lock(self._library):
+            self._begun.set()
+            self._release.wait(20)
+
+    def __enter__(self) -> _WriteInWork:
+        self._thread.start()
+        assert self._begun.wait(10)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.end()
+
+    def end(self) -> None:
+        self._release.set()
+        self._thread.join(timeout=10)
+
+
+def _an_exit_waits() -> bool:
+    return lock_mod._write_mutex._closed
+
+
+@pytest.mark.parametrize("leave", ["stragglers", "cut engine stop"])
+def test_a_forced_exit_ends_the_library_write_first(leave, monkeypatch, tmp_path):
+    ends = _record_exits(monkeypatch)
+    monkeypatch.setattr(services_mod, "_STRAGGLER_BUDGET_S", 0.05)
+    if leave == "cut engine stop":
+        lifecycle = services_mod._EngineLifecycle
+        monkeypatch.setattr(lifecycle, "stop_for_exit", lambda _self: True)
+        monkeypatch.setattr(lifecycle, "wait_stopped", lambda _self, _timeout: False)
+
+    with _WriteInWork(tmp_path) as write:
+        leaver = threading.Thread(target=services_mod.exit_after_signal, args=(143,))
+        leaver.start()
+        assert _until(_an_exit_waits)
+        assert ends == []
+        write.end()
+        leaver.join(timeout=10)
+    assert ends[:1] == [("flush", 143)]
+
+
+@_POSIX_LOOP
+def test_the_exit_limit_ends_the_library_write_first(monkeypatch, tmp_path):
+    _install_stub_services()
+    ends = _record_exits(monkeypatch)
+    install_engine_lifecycle_hooks()
+    waited: list[bool] = []
+    before_the_write_ended: list[object] = []
+
+    def during() -> None:
+        with _WriteInWork(tmp_path) as write:
+            _terminate()
+            waited.append(_until(_an_exit_waits))
+            before_the_write_ended.extend(ends)
+            write.end()
+            _until(lambda: len(ends) == 2)
+
+    _run_with_a_blocked_main_thread(during)
+    _join_teardown()
+
+    status = 128 + signal.SIGTERM
+    assert waited == [True]
+    assert before_the_write_ended == []
+    assert ends == [("flush", status), ("end", status)]
+
+
+def test_a_second_signal_does_not_wait_for_the_library_write(monkeypatch, tmp_path):
+    ends = _record_exits(monkeypatch)
+    with _WriteInWork(tmp_path):
+        services_mod.force_quit_from_handler()
+        assert not _an_exit_waits()
+    assert ends == [("end", 130)]
+
+
+# Raises the stop where the loop has taken a callback off its queue and not run it yet. A
+# plain handler leaves from there, the callback is lost, and the task that waits for it
+# never ends. A child that hangs prints its stack and ends with status 1.
+_STOPPED_BETWEEN_CALLBACKS = """
+import asyncio
+import faulthandler
+import signal
+import sys
+
+from lilbee.app.services import end_command, install_engine_lifecycle_hooks
+from lilbee.runtime.asyncio_loop import run_main
+
+run_callback = asyncio.events.Handle._run
+left = [int(sys.argv[1])]
+
+
+def stopped_first(handle):
+    left[0] -= 1
+    if left[0] == 0:
+        signal.raise_signal(signal.SIGTERM)
+    return run_callback(handle)
+
+
+async def steady():
+    asyncio.events.Handle._run = stopped_first
+    while True:
+        await asyncio.gather(*(asyncio.to_thread(int) for _ in range(4)))
+
+
+install_engine_lifecycle_hooks()
+faulthandler.dump_traceback_later(15, exit=True)
+try:
+    run_main(steady())
+except SystemExit as stop:
+    end_command(stop)
+"""
+
+
+def test_a_stop_before_any_callback_of_the_loop_ends_the_command(tmp_path):
+    """Each child gets the signal one callback later, over the turns of two gathers."""
+    script = tmp_path / "stopped.py"
+    script.write_text(_STOPPED_BETWEEN_CALLBACKS, encoding="utf-8")
+
+    def stopped_at(callback: int) -> int:
+        child = [sys.executable, str(script), str(callback)]
+        return subprocess.run(child, env=clean_env(tmp_path), capture_output=True).returncode
+
+    callbacks = range(1, 17)
+    with ThreadPoolExecutor(8) as pool:
+        ends = dict(zip(callbacks, pool.map(stopped_at, callbacks), strict=True))
+    assert {end: status for end, status in ends.items() if status != 128 + signal.SIGTERM} == {}

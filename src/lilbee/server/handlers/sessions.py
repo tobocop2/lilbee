@@ -18,6 +18,7 @@ from litestar.status_codes import HTTP_409_CONFLICT, HTTP_422_UNPROCESSABLE_ENTI
 from lilbee.app.services import get_services
 from lilbee.app.session_export import default_export_name, session_markdown
 from lilbee.app.session_sources import LocatorError, message_payload, posted_message
+from lilbee.core.client_text import client_text
 from lilbee.server.models import (
     SessionCreateRequest,
     SessionDeleteResponse,
@@ -78,13 +79,15 @@ def _session_errors() -> Generator[None, None, None]:
     try:
         yield
     except SessionNotFoundError as exc:
-        raise NotFoundException(detail=str(exc)) from exc
+        raise NotFoundException(detail=client_text(exc)) from exc
     except SessionOwnershipError as exc:
         # 409, not 403: the resource exists and the token is fine; the session
         # is owned elsewhere, and claiming it is the documented resolution.
-        raise ClientException(detail=str(exc), status_code=HTTP_409_CONFLICT) from exc
+        raise ClientException(detail=client_text(exc), status_code=HTTP_409_CONFLICT) from exc
     except SessionForkRangeError as exc:
-        raise ClientException(detail=str(exc), status_code=HTTP_422_UNPROCESSABLE_ENTITY) from exc
+        raise ClientException(
+            detail=client_text(exc), status_code=HTTP_422_UNPROCESSABLE_ENTITY
+        ) from exc
 
 
 def _meta_item(meta: SessionMeta) -> SessionMetaItem:
@@ -162,7 +165,9 @@ async def add_session_message(
             else [StoredSourceRef(r.source, r.citation_number, r.locator) for r in refs],
         )
     except LocatorError as exc:
-        raise ClientException(detail=str(exc), status_code=HTTP_422_UNPROCESSABLE_ENTITY) from exc
+        raise ClientException(
+            detail=client_text(exc), status_code=HTTP_422_UNPROCESSABLE_ENTITY
+        ) from exc
     store = _store()
     with _session_errors():
         await asyncio.to_thread(

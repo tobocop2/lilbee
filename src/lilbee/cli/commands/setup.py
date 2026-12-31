@@ -36,6 +36,7 @@ from lilbee.cli.app import (
 )
 from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefixed
 from lilbee.cli.tui import messages as msg
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.crawler import CrawlerBrowserError, bootstrap_chromium, chromium_installed
 from lilbee.providers.base import aux_options, is_header_safe
@@ -191,7 +192,7 @@ def _chosen_model(want: ModelTask, configured: str, explicit: Path | None) -> _L
 
 def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
     """*reason*, with each command still needed for an engine to run *ref* for *role*."""
-    from lilbee.app.engine_choice import engine_once_installed, stored_choices
+    from lilbee.app.engine_choice import engine_once_installed, listing_names, stored_choices
     from lilbee.catalog.refs import model_format
     from lilbee.catalog.runnable import session_host
     from lilbee.providers.fleet.engines.choice import (
@@ -203,7 +204,9 @@ def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
         serving_engines,
     )
 
-    servers = serving_engines(model_format(ref), role)
+    servers = listing_names(cfg, ref, serving_engines(model_format(ref), role), role)
+    if not servers:
+        return reason
     chosen = stored_choices(cfg.engine_choices).get(ref)
     installed = installed_engines()
     asked = chosen or str(cfg.preferred_engine)
@@ -215,6 +218,7 @@ def _with_repair_command(role: WorkerRole, ref: str, reason: str) -> str:
         advice = install_advice(ADAPTERS[target], host)
         if target != asked and not install_offered(target, host):
             advice = server_advice(servers, host)
+        advice = full_text(advice)
         if advice != f"Run lilbee engine install {target}.":
             return reason if advice in reason else f"{reason} {advice}"
         commands.append(f"lilbee engine install {target}")

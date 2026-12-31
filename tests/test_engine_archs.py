@@ -109,7 +109,8 @@ def test_readme_arch_block_matches_the_generated_sets() -> None:
     rows = re.findall(r"^\| `([^`]+)` \|", block, re.MULTILINE)
     # GGUF names are the table's row names; the other sets are joined onto them.
     gguf = engine_archs.LLAMA_CPP_ARCHS | engine_archs.IK_LLAMA_ARCHS
-    assert gguf | engine_archs.MISTRALRS_GGUF_ARCHS <= set(rows)
+    mistral_gguf = engine_archs.MISTRALRS_GGUF_ARCHS | engine_archs.MISTRALRS_GGUF_VISION_ARCHS
+    assert gguf | mistral_gguf <= set(rows)
     assert f"All {len(rows)} supported model architectures" in block
 
 

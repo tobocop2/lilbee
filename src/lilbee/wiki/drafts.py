@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.core.atomic_write import atomic_write_text, rewrite_keeping_time
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.frontmatter import parse_frontmatter
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import validate_path_within
 from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
 from lilbee.data.store.draft_keying import with_source_ids
@@ -85,7 +87,7 @@ _PUBLISHED_SUBDIRS: tuple[str, ...] = (
 )
 
 
-class DraftAcceptError(ValueError):
+class DraftAcceptError(ClientFacing, ValueError):
     """Base for the refusals that stop a draft from being published."""
 
 
@@ -387,7 +389,7 @@ def diff_draft(slug: str, wiki_root: Path, store: Store) -> str:
     """
     draft = _draft_path(wiki_root, slug)
     if not draft.is_file():
-        raise FileNotFoundError(f"draft not found: {slug}")
+        raise for_client(FileNotFoundError(f"draft not found: {slug}"))
     draft_text = _shown_draft(draft, store)
     published = _find_published(wiki_root, slug)
     baseline = published.read_text(encoding="utf-8") if published else ""
@@ -558,7 +560,7 @@ def _refuse_stale_draft(target: Path, draft: Path, slug: str, content: str) -> N
     if target.stat().st_mtime > draft.stat().st_mtime:
         raise StaleDraftError(
             f"draft {slug} is older than the published page it would overwrite; "
-            "reject it and re-run `lilbee wiki build`"
+            "reject it and re-run " + remedy(Step.WIKI_BUILD, "`lilbee wiki build`")
         )
 
 
@@ -588,7 +590,7 @@ def _accepted_citations(
     if parsed and not kept:
         raise UnverifiedDraftError(
             f"draft {slug} has no citation whose excerpt is still in its source; "
-            "reject it and re-run `lilbee wiki build`"
+            "reject it and re-run " + remedy(Step.WIKI_BUILD, "`lilbee wiki build`")
         )
     for rec in kept:
         rec["wiki_source"] = wiki_source

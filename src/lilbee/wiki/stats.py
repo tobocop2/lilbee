@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TypedDict
 
+from lilbee.core.client_text import for_client, full_text, joined, rewritten
+
 
 class BuildStatsDict(TypedDict):
     """Serializable snapshot of :class:`BuildStats`, derived rates included."""
@@ -85,10 +87,15 @@ class BuildStats:
     def raise_if_nothing_written(self, pages: int) -> None:
         """Raise :class:`WikiBuildError` when *pages* is 0 because every model call failed."""
         if pages == 0 and self.every_model_call_failed:
-            raise WikiBuildError(
-                f"No wiki pages were written because every model call failed "
-                f"({self.model_calls}). Last error: {self.last_model_failure}. "
-                "Check that the chat model is available, then run the command again."
+            raise for_client(
+                WikiBuildError(
+                    f"No wiki pages were written because every model call failed "
+                    f"({self.model_calls}). Last error: {full_text(self.last_model_failure)}. "
+                    "Check that the chat model is available, then run the command again."
+                ),
+                "No wiki pages were written because every model call failed "
+                f"({self.model_calls}). Check that the chat model is available, "
+                "then run the command again.",
             )
 
     def record_model_call(self, failure: str | None, *, error_type: str = "unknown error") -> None:
@@ -101,7 +108,9 @@ class BuildStats:
         self.model_calls += 1
         if failure is not None:
             self.model_calls_failed += 1
-            self.last_model_failure = failure.strip().rstrip(". ") or error_type
+            self.last_model_failure = rewritten(
+                failure, lambda side: side.strip().rstrip(". ") or error_type
+            )
 
     @classmethod
     def ensure(cls, stats: BuildStats | None) -> BuildStats:
@@ -208,7 +217,8 @@ def model_failures_message(stats: BuildStatsDict) -> str | None:
     failures = _model_failures(stats)
     if not failures:
         return None
-    return ".\n".join([*failures, f"Last error: {stats['last_model_failure']}"]) + "."
+    cause = joined("Last error: ", stats["last_model_failure"], ".")
+    return joined(*failures, cause, separator=".\n")
 
 
 def format_summary_line(stats: BuildStatsDict) -> str:

@@ -28,6 +28,7 @@ from lilbee.core.config.model import export_download_environment
 from lilbee.core.settings import overlay_persisted_settings
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.console import PlainConsole
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.onefile_cache import cleanup_stale_onefile_caches
 
 app = typer.Typer(help="lilbee: Local RAG knowledge base", invoke_without_command=True)
@@ -210,13 +211,6 @@ def apply_overrides(
         "seed": (_SEED_FLAG, seed),
     }
     given = {attr: value for attr, (_, value) in overrides.items() if value is not None}
-    if model is not None:
-        # heavy: the engine rule pulls the fleet adapters; only a --model pick needs it.
-        from lilbee.app.engine_choice import pick_refusal
-
-        unchosen = pick_refusal("chat_model", model, cfg)
-        if unchosen is not None:
-            raise typer.BadParameter(f"{_MODEL_FLAG}: {unchosen}")
     for attr, value in given.items():
         refuse_bad_option(attr, overrides[attr][0], value)
     _override_state.values.update(given)
@@ -240,11 +234,20 @@ def _refuse_environment(json_output: bool) -> None:
 
 
 class RefusingCommand(TyperCommand):
-    """A command that refuses the environment when it runs, after its --help is parsed."""
+    """A command that refuses the environment when it runs, after its --help is parsed.
+
+    A library that refuses a change ends it with the error, as JSON or text, and exit 1.
+    """
 
     def invoke(self, *args: Any, **kwargs: Any) -> Any:
         _refuse_environment(cfg.json_mode)
-        return super().invoke(*args, **kwargs)
+        try:
+            return super().invoke(*args, **kwargs)
+        except LibraryRefusedError as exc:
+            # circular: cli.commands._shared -> cli.app via console
+            from lilbee.cli.commands._shared import fail
+
+            fail(str(exc))
 
 
 def refuse_environment_in(typer_app: typer.Typer) -> None:

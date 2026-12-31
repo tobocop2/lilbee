@@ -175,6 +175,27 @@ def _coverage_job_command(step_name: str, rcfile: str) -> list[str]:
     return [sys.executable, "-m", "coverage", *words[3:]]
 
 
+@pytest.mark.parametrize("rcfile", ["pyproject.toml", ".coveragerc-windows"])
+def test_each_report_lists_the_source_tree_alone(tmp_path, rcfile):
+    """A module that a test writes outside the source tree is in no report."""
+    sources = ["src/lilbee/data/nested.py", "src/lilbee/module.py"]
+    extra = tmp_path / "written_by_a_test" / "extra.py"
+    for module in (*(tmp_path / name for name in sources), extra):
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text("A = 1\n", encoding="utf-8")
+    shutil.copy(ROOT / rcfile, tmp_path)
+    data = CoverageData(str(tmp_path / ".coverage"))
+    data.add_lines({name: [1] for name in [*sources, str(extra)]})
+    data.write()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COVERAGE_", "COV_CORE_"))}
+    report = [sys.executable, "-m", "coverage", "json", f"--rcfile={rcfile}", "-o", "out.json"]
+
+    subprocess.run(report, cwd=tmp_path, env=env, check=True)
+
+    listed = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["files"]
+    assert sorted(Path(name).as_posix() for name in listed) == sources
+
+
 @pytest.mark.parametrize(("ran_lines", "passes"), [([1, 2], True), ([1], False)])
 def test_the_coverage_job_gates_the_source_tree_alone(tmp_path, ran_lines, passes):
     """A measured file that existed on the shard's runner only does not break the report."""
@@ -216,7 +237,9 @@ def test_the_linux_coverage_job_gates_branches(tmp_path, arcs, passes):
     for name in ("pyproject.toml", ".coveragerc-lineonly"):
         shutil.copy(ROOT / name, tmp_path)
     data = CoverageData(str(tmp_path / ".coverage"))
-    data.add_arcs({"src/lilbee/module.py": arcs})
+    # The second file existed on the shard's runner only.
+    gone = str(tmp_path / "gone" / "extra.py")
+    data.add_arcs({"src/lilbee/module.py": arcs, gone: [(-1, 1), (1, -1)]})
     data.write()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COVERAGE_", "COV_CORE_"))}
 

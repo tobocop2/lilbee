@@ -443,7 +443,7 @@ covers = ["cli:init", "cli:reset"]
 [[scenario.steps]]
 kind = "cli"
 argv = ["init"]
-expect = { stdout_contains = ["Initialized local knowledge base at"], files = [{ path = ".lilbee/.gitignore", contains = ["data/"] }] }
+expect = { stdout_contains = ["Initialized local knowledge base at"], files = [{ path = ".lilbee/.gitignore", contains = ["data/", "exports/"] }] }
 
 [[scenario.steps]]
 kind = "cli"

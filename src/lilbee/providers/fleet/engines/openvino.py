@@ -16,6 +16,7 @@ from cachetools import TTLCache, cached
 from lilbee._generated.engine_archs import LLAMA_CPP_ARCHS
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
     LLAMA_SPEC_VALUES,
@@ -295,9 +296,11 @@ class OpenvinoAdapter:
         tool = self._installed_tool()
         if tool is None:
             advice = install_advice(self, session_host())
-            raise ProviderError(
-                f"The OpenVINO engine is not installed. {advice}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    joined("The OpenVINO engine is not installed. ", advice),
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return tool
 
@@ -329,7 +332,7 @@ class OpenvinoAdapter:
         if role in self.served_roles:
             return ROLE_SPECS[role]
         if not gates(self.name, role) or rerank_mode is RerankMode.LLM:
-            raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
+            raise for_client(ProviderError(f"Engine {self.name.value} does not serve {role}."))
         return LLAMA.role_spec(role, rerank_mode, meta)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
@@ -363,19 +366,19 @@ class OpenvinoAdapter:
         if request.target is RoleTarget.CPU:
             known = self._known_listing(request.binary)
             if known is not None and not self.offered_targets(*_listed_presence(known)):
-                raise ProviderError(NO_INTEL_DEVICE_LISTED)
+                raise for_client(ProviderError(NO_INTEL_DEVICE_LISTED))
             return _CPU_DEVICE, replace(request, n_gpu_layers=0, fit_target_mib=())
         listed = self._listed(request.binary)
         targets = self.offered_targets(*_listed_presence(listed))
         if not targets:
-            raise ProviderError(NO_INTEL_DEVICE_LISTED)
+            raise for_client(ProviderError(NO_INTEL_DEVICE_LISTED))
         if request.target is RoleTarget.NPU:
             if RoleTarget.NPU not in targets:
-                raise ProviderError(NPU_MISSING)
+                raise for_client(ProviderError(NPU_MISSING))
             return _NPU_DEVICE, replace(request, slots=1, fit_target_mib=())
         gpu = pick_gpu(listed)
         if gpu is None:
-            raise ProviderError(GPU_MISSING)
+            raise for_client(ProviderError(GPU_MISSING))
         return gpu, request
 
     @staticmethod

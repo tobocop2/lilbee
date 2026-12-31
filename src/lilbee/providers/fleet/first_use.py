@@ -9,8 +9,10 @@ from pathlib import Path
 from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback
 from lilbee.catalog.download_progress import ProgressCallback
+from lilbee.core.client_text import ClientFacing
 from lilbee.core.config import active_config
 from lilbee.core.health_warnings import HealthWarning, WarningCode
+from lilbee.core.remedy import engine_command
 from lilbee.core.security import FileLockUnavailableError, file_lock
 from lilbee.providers.fleet.engine_install import no_engine_for_computer
 from lilbee.providers.fleet.engine_manifest import UnsupportedOsError, cell_key, host_cell
@@ -51,7 +53,7 @@ _VULKAN_LOADER_ADVICE = {
 }
 
 
-class PackNotPublishedError(Exception):
+class PackNotPublishedError(ClientFacing, Exception):
     """No pack of the llama.cpp engine is listed for this computer."""
 
 
@@ -166,20 +168,20 @@ def missing_library_warning() -> HealthWarning | None:
     host = runnable.session_host()
     if pack_backend(host) != "cpu" or not rocm_needs_libnuma(host):
         return None
-    remedy = (
+    fix = (
         "Install it with 'sudo apt install libnuma1' (or 'sudo dnf install numactl-libs'), "
-        f"then run lilbee engine install {LLAMA.name}."
+        "then run " + engine_command(f"install {LLAMA.name}") + "."
     )
     # A display card can also use the Vulkan pack, and it has no loader here.
     if PCIVendorID.AMD in host.display_vendors:
-        remedy = f"{remedy} {_pack_advice(host).rstrip()}"
+        fix = fix + f" {_pack_advice(host).rstrip()}"
     return HealthWarning(
         code=WarningCode.GPU_NOT_SERVED,
         message=(
             "This computer has an AMD GPU that the llama.cpp ROCm build serves, but the NUMA "
             "library (libnuma) is missing. lilbee installs the CPU build."
         ),
-        remedy=remedy,
+        remedy=fix,
     )
 
 

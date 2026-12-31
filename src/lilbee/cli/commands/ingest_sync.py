@@ -16,12 +16,10 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
     from lilbee.data.ingest import SyncResult
-    from lilbee.data.store.types import RemoveResult
     from lilbee.runtime.console import PlainConsole
     from lilbee.runtime.progress import DetailedProgressCallback
 
 from lilbee.app.ingest import (
-    LIBRARY_REFUSALS,
     AddRollback,
     RegisterResult,
     expand_remove_targets,
@@ -54,6 +52,7 @@ from lilbee.cli.helpers import (
     print_prefixed,
     sync_result_to_json,
 )
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.defaults import MAX_CRAWL_DEPTH, MAX_CRAWL_PAGES
 from lilbee.core.config.enums import OcrMode
@@ -308,7 +307,7 @@ def _crawl_urls_blocking(
                     elif event_type == EventType.CRAWL_PAGE_FAILED and isinstance(
                         data, CrawlPageFailedEvent
                     ):
-                        _failures.append(_FailedSource(data.url, data.reason))
+                        _failures.append(_FailedSource(data.url, full_text(data.reason)))
 
                 return on_progress
 
@@ -667,7 +666,8 @@ def rebuild(
             "command": "rebuild",
             "ingested": len(result.added),
             "failed": len(result.failed),
-            **result.model_dump(include={"partial", "reasons"}),
+            **result.model_dump(include={"partial"}),
+            "reasons": result.reasons,
         }
         if result.failed:
             payload["error"] = rebuild_failure_message(result.failed)
@@ -1017,18 +1017,6 @@ _remove_yes_option = typer.Option(
 )
 
 
-def _remove_or_exit(names: list[str], targets: list[str]) -> RemoveResult:
-    """Remove *targets*; a library that refuses the removal exits 1, nothing removed."""
-    try:
-        return remove_documents_durably(names, targets=targets)
-    except LIBRARY_REFUSALS as exc:
-        if cfg.json_mode:
-            json_output({"error": str(exc)})
-        else:
-            print_prefixed(console, "Error: ", exc, style=theme.ERROR)
-        raise SystemExit(1) from None
-
-
 def remove(
     names: list[str] = _remove_names_argument,
     data_dir: Path | None = data_dir_option,
@@ -1053,7 +1041,7 @@ def remove(
         removable = len(removable_among(targets))
         typer.confirm(f"Remove {removable} document(s)? Source files on disk are kept.", abort=True)
 
-    result = _remove_or_exit(names, targets)
+    result = remove_documents_durably(names, targets=targets)
 
     if cfg.json_mode:
         payload: dict = {"command": "remove", "removed": result.removed}

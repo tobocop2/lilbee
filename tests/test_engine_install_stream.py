@@ -7,7 +7,9 @@ the download step of ``engine_service.install`` with a script that calls the sam
 from __future__ import annotations
 
 import asyncio
+import errno
 import gc
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -19,6 +21,7 @@ from lilbee.app import engine_service
 from lilbee.app.engine_service import InstalledBuild
 from lilbee.app.services import get_services, set_services
 from lilbee.catalog.models import DownloadProgress
+from lilbee.core.client_text import split_text
 from lilbee.core.config import cfg
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.progress import SseEvent
@@ -131,6 +134,21 @@ class TestTheStream:
         }
         assert not _held("llama.cpp")
 
+    def test_a_retry_event_holds_the_client_words_of_its_cause(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def script(_on_update, on_retry, _cancel):
+            on_retry(split_text("https://x.example?sig=1 reset", "The transfer failed."))
+            return BUILD
+
+        _install_with(monkeypatch, script)
+        _, text, _ = _post(
+            "/api/engines/install/stream", {"engine": "llama.cpp"}, settle="llama.cpp"
+        )
+
+        [retry] = [data for name, data in parse_sse_events(text.encode()) if name == "retry"]
+        assert retry == {"message": "The transfer failed."}
+
     def test_a_refusal_arrives_as_an_error_event_with_the_service_text(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -158,14 +176,15 @@ class TestTheStream:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def fail(*_args: Any) -> InstalledBuild:
-            raise OSError("disk full")
+            raise OSError(errno.ENOSPC, "disk full", "/secret")
 
         _install_with(monkeypatch, fail)
         _, text, _ = _post(
             "/api/engines/install/stream", {"engine": "llama.cpp"}, settle="llama.cpp"
         )
 
-        assert parse_sse_events(text.encode()) == [("error", {"message": "disk full"})]
+        reason = f"{os.strerror(errno.ENOSPC)}. Check the server logs for details."
+        assert parse_sse_events(text.encode()) == [("error", {"message": reason})]
         assert not _held("llama.cpp")
 
     def test_the_stream_refuses_while_allow_http_engines_is_off(self) -> None:

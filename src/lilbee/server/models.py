@@ -31,6 +31,7 @@ from lilbee.app.profiles import (
 from lilbee.app.settings import SettingInfo, SettingsUpdateResult
 from lilbee.app.settings_map import SettingGroup
 from lilbee.catalog.types import KeyStatus, ModelCompat, ModelFormat, ModelSource, ModelTask
+from lilbee.core.client_text import TwoSided, for_client
 from lilbee.core.config.defaults import MAX_CRAWL_DEPTH, MAX_CRAWL_PAGES
 from lilbee.core.config.enums import (
     CrawlRenderMode,
@@ -81,8 +82,10 @@ def decode_chunk_type(value: str | None) -> ChunkType | None:
     try:
         return scope_to_chunk_type(value)
     except ValueError as exc:
-        raise ValueError(
-            f"chunk_type must be one of 'raw', 'wiki', 'both', or omitted; got {value!r}"
+        raise for_client(
+            ValueError(
+                f"chunk_type must be one of 'raw', 'wiki', 'both', or omitted; got {value!r}"
+            )
         ) from exc
 
 
@@ -316,6 +319,8 @@ class ServingInfo(BaseModel):
     model: str
     engine: str
     version: str
+    notice: str | None = None
+    """Why the role has no engine; absent when it has one."""
 
 
 class StatusResponse(BaseModel):
@@ -481,7 +486,7 @@ class ConfigUpdateResponse(BaseModel):
 
     updated: list[str]
     reindex_required: bool
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_result(cls, result: SettingsUpdateResult) -> ConfigUpdateResponse:
@@ -693,7 +698,13 @@ class CatalogEntryResponse(BaseModel):
     downloads: int
     installed: bool
     source: ModelSource
-    fit: FitLevel | None = None
+    fit: FitLevel | None = Field(
+        default=None,
+        description=(
+            "Whether the model runs on this computer: fits, tight or wont_run. "
+            "Null means that the model was not judged yet, not that it does not run."
+        ),
+    )
     size_variants: list[SizeVariantInfo] = []
     architecture: str = ""
     compat: ModelCompat = ModelCompat.UNKNOWN
@@ -1099,7 +1110,7 @@ class SkippedNoEngineResponse(BaseModel):
 
     role: WorkerRole
     model: str
-    notice: str
+    notice: TwoSided
 
 
 class SizeUnknownResponse(BaseModel):
@@ -1143,7 +1154,7 @@ class PlacementResponse(BaseModel):
     swap_classes: list[list[str]] = []
     notice: str | None = None
     rejected_spec_json: str | None = None
-    refusal: str | None = None
+    refusal: TwoSided | None = None
     # waiting: the saved spec applies once an engine or model is installed; unreadable: the
     # saved text cannot be parsed; refused: an engine refuses roles, the spec places no role
     # on this machine, or a saved spec does not fit the hardware. Null without a refusal.
@@ -1390,7 +1401,7 @@ class RefusesArchive(BaseModel):
     @classmethod
     def _refuse_archive(cls, data: Any) -> Any:
         if isinstance(data, dict) and "archive" in data:
-            raise ValueError(ARCHIVE_CLI_ONLY)
+            raise for_client(ValueError(ARCHIVE_CLI_ONLY))
         return data
 
 
@@ -1573,7 +1584,7 @@ class SessionForkRequest(BaseModel):
         # isinstance: the raw JSON value, before pydantic's lax coercion runs.
         if value is None or (isinstance(value, int) and not isinstance(value, bool)):
             return value
-        raise ValueError("message_count must be a whole number or null")
+        raise for_client(ValueError("message_count must be a whole number or null"))
 
 
 class SessionSummaryRequest(BaseModel):
@@ -1672,7 +1683,7 @@ class ProfileEntryResponse(BaseModel):
     folder: ProfileFolder
     path: str
     valid: bool
-    error: str | None
+    error: TwoSided | None
     shadowed_by: ProfileFolder | None
     description: str | None
     authors: list[ProfileAuthorResponse]
@@ -1736,7 +1747,7 @@ class ActiveProfileResponse(BaseModel):
 
     name: str
     status: ProfileStatus
-    error: str | None
+    error: TwoSided | None
     values: dict[str, Any]
     changes: list[ProfileChangeRowResponse]
     profile: ProfileEntryResponse | None
@@ -1751,7 +1762,7 @@ class ActiveProfileResponse(BaseModel):
             error=current.error,
             values=dict(current.values),
             changes=[ProfileChangeRowResponse.from_row(row) for row in current.changes],
-            profile=ProfileEntryResponse.from_entry(entry) if entry is not None else None,
+            profile=None if entry is None else ProfileEntryResponse.from_entry(entry),
         )
 
 
@@ -1803,7 +1814,7 @@ class ProfileApplyResponse(BaseModel):
     reindex_required: bool
     new_files_only: list[str]
     kept: list[str]
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_result(cls, result: ApplyResult) -> ProfileApplyResponse:
@@ -1836,7 +1847,7 @@ class ProfileSaveResponse(ProfileLocationResponse):
     raises."""
 
     absorbed: list[str]
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_save(cls, result: SaveResult) -> ProfileSaveResponse:
@@ -1857,7 +1868,7 @@ class ProfileDiscardResponse(BaseModel):
 
     dropped: list[str]
     reindex_required: bool
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_result(cls, result: DiscardResult) -> ProfileDiscardResponse:
@@ -1874,7 +1885,7 @@ class ProfileValidationResponse(BaseModel):
 
     name: str
     valid: bool
-    problems: list[str]
+    problems: list[TwoSided]
 
     @classmethod
     def from_validation(cls, result: ProfileValidation) -> ProfileValidationResponse:
@@ -1931,7 +1942,7 @@ class AnalyzeFailureResponse(BaseModel):
     """A sampled file analyze could not read."""
 
     file: str
-    error: str
+    error: TwoSided
 
 
 class AnalyzePdfResponse(BaseModel):
@@ -2018,7 +2029,7 @@ class AnalyzeSavedResponse(ProfileLocationResponse):
     and any notice it raises."""
 
     applied: bool
-    warnings: list[str] = []
+    warnings: list[TwoSided] = []
 
     @classmethod
     def from_saved(cls, saved: SavedProfile) -> AnalyzeSavedResponse:
@@ -2072,7 +2083,7 @@ class AnalyzeResponse(BaseModel):
             median_chars=signals.median_chars,
             languages=[AnalyzeLanguageResponse.from_row(row) for row in report.languages],
             recommendation=AnalyzeRecommendationResponse.from_recommendation(report.recommendation),
-            saved=None if report.saved is None else AnalyzeSavedResponse.from_saved(report.saved),
+            saved=(None if report.saved is None else AnalyzeSavedResponse.from_saved(report.saved)),
         )
 
 

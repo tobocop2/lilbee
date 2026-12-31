@@ -13,11 +13,14 @@ from lilbee._generated.engine_archs import (
     MISTRALRS_CHAT_CLASSES,
     MISTRALRS_EMBED_CLASSES,
     MISTRALRS_GGUF_ARCHS,
+    MISTRALRS_GGUF_VISION_ARCHS,
     MISTRALRS_VISION_CLASSES,
 )
 from lilbee._generated.engine_pins import MISTRALRS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
+from lilbee.core.client_text import for_client, joined
+from lilbee.core.remedy import Step, remedy
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice, visible_nvidia_cards
@@ -88,9 +91,9 @@ _GGUF_LAYERS_KEY = "block_count"
 _GGUF_HEADS_KEY = "head_count"
 _GGUF_KV_HEADS_KEY = "head_count_kv"
 _SPLIT_FIX = f"Use the {EngineName.LLAMA.value} engine for this role, or a smaller model."
-_DAMAGED_MODEL = (
-    "its model file is incomplete or damaged. "
-    "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again."
+_DAMAGED_MODEL = "its model file is incomplete or damaged. " + remedy(
+    Step.REMOVE_AND_DOWNLOAD,
+    "Run 'lilbee model list', remove that model with 'lilbee model rm', then pull it again.",
 )
 _VERSION = MISTRALRS_VERSION
 _TOOL = "mistralrs"
@@ -332,7 +335,10 @@ class MistralAdapter:
 
     def arch_set(self, fmt: ModelFormat, role: WorkerRole | None, host: HostCaps) -> ArchSet | None:
         if fmt is ModelFormat.GGUF:
-            return ArchSet(ArchKey.GGUF, MISTRALRS_GGUF_ARCHS)
+            # A projector beside the file opens more architectures, to vision only.
+            projected = role in (None, WorkerRole.VISION)
+            vision = MISTRALRS_GGUF_VISION_ARCHS if projected else frozenset()
+            return ArchSet(ArchKey.GGUF, MISTRALRS_GGUF_ARCHS | vision)
         names = _CLASSES.get(role) if role is not None else None
         return ArchSet(ArchKey.CLASSES, names or frozenset().union(*_CLASSES.values()))
 
@@ -389,9 +395,11 @@ class MistralAdapter:
         host = session_host()
         tool = store_tool(self.pin_record(), _TOOL, host)
         if tool is None:
-            raise ProviderError(
-                f"The mistral.rs engine is not installed. {install_advice(self, host)}",
-                kind=ProviderErrorKind.NOT_FOUND,
+            raise for_client(
+                ProviderError(
+                    joined("The mistral.rs engine is not installed. ", install_advice(self, host)),
+                    kind=ProviderErrorKind.NOT_FOUND,
+                )
             )
         return tool
 
@@ -402,7 +410,7 @@ class MistralAdapter:
         self, role: WorkerRole, rerank_mode: RerankMode | None, meta: dict[str, str] | None
     ) -> RoleServerSpec:
         if role not in self.served_roles:
-            raise ProviderError(f"Engine {self.name.value} does not serve {role}.")
+            raise for_client(ProviderError(f"Engine {self.name.value} does not serve {role}."))
         return RoleServerSpec(role, ROLE_SPECS[role].endpoint_path, (), server_capable=True)
 
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
@@ -431,7 +439,9 @@ class MistralAdapter:
         self._check_split(request)
         path = snapshot_entry_of_blob(request.model_path)
         if is_hf_cache_blob(path):
-            raise ProviderError(f"mistral.rs cannot launch this model: {_DAMAGED_MODEL}")
+            raise for_client(
+                ProviderError("mistral.rs cannot launch this model: " + _DAMAGED_MODEL)
+            )
         context = request.ctx_per_slot
         if subcommand == _MULTIMODAL:
             context = _vision_context(path, context)
@@ -478,7 +488,7 @@ class MistralAdapter:
             )
         if is_hf_cache_blob(path):
             raise SplitRefusedError(
-                f"mistral.rs cannot split this model across {cards} cards: {_DAMAGED_MODEL}"
+                f"mistral.rs cannot split this model across {cards} cards: " + _DAMAGED_MODEL
             )
         heads = _head_counts(path)
         if heads is None or not _heads_divide(*heads, cards):

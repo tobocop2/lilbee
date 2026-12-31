@@ -20,6 +20,7 @@ from lilbee.catalog.refs import (
     model_format,
 )
 from lilbee.catalog.types import ModelFormat, ModelSource
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import (
     REASONING_OPTION,
     ChosenSeed,
@@ -184,10 +185,12 @@ def _classify(raw: str, *, read_presets: bool) -> ProviderModelRef:
         return ProviderModelRef(raw=raw, provider=LOCAL_PROVIDER, name=raw)
     if "/" not in raw:
         known = ", ".join(f"{p}/" for p in sorted(BUILTIN_PREFIXES))
-        raise ValueError(
-            f"Model ref '{raw}' must be a HuggingFace ref "
-            f"('<org>/<repo>/<filename>.gguf') or carry a known provider prefix ({known}) "
-            "or the name of a server preset."
+        raise for_client(
+            ValueError(
+                f"Model ref '{raw}' must be a HuggingFace ref "
+                f"('<org>/<repo>/<filename>.gguf') or carry a known provider prefix ({known}) "
+                "or the name of a server preset."
+            )
         )
     prefix, rest = raw.split("/", 1)
     if prefix in API_PROVIDERS:
@@ -209,8 +212,8 @@ def listing_contains(ref: ProviderModelRef, listed: Iterable[str], *, fold: bool
     """True when *listed* holds the model *ref* names, matched by its full reference.
 
     A listed entry matches by its canonical ref. A remote ref also matches the bare name
-    its server lists, after the server's own name convention (Ollama's ``:latest``).
-    With *fold*, both sides ignore case and read spaces as dashes.
+    its server lists, by the server's own rule (Ollama's ``:latest`` and letter case).
+    With *fold*, both sides ignore case and read spaces as dashes for every server.
     """
     key = _folded if fold else str
     entries = list(listed)
@@ -219,16 +222,29 @@ def listing_contains(ref: ProviderModelRef, listed: Iterable[str], *, fold: bool
     if not ref.is_remote:
         return False
     spec = local_server_for_key(ref.provider)
-    return key(ref.name) in {key(spec.normalize_name(e) if spec else e) for e in entries}
+    own_key = spec.name_key if spec else str
+    return key(own_key(ref.name)) in {key(own_key(entry)) for entry in entries}
 
 
 def matching_listed_ref(ref: str, refs: Collection[str]) -> str | None:
-    """The one of *refs* that names the model of *ref*; a provider ref matches exactly."""
+    """The one of *refs* that names the model of *ref*, the exact string first.
+
+    A ref of a local server matches by the rule of that server, a hosted one exactly.
+    """
     if ref in refs:
         return ref
-    if not routes_to_native_model(ref):
+    if routes_to_native_model(ref):
+        return matching_ref(ref, [held for held in refs if routes_to_native_model(held)])
+    prefix, _, name = ref.partition("/")
+    spec = local_server_for_key(prefix)
+    if spec is None:
         return None
-    return matching_ref(ref, [held for held in refs if routes_to_native_model(held)])
+    of_server = (held for held in refs if held.startswith(spec.wire_prefix))
+    key = spec.name_key(name)
+    return min(
+        (held for held in of_server if spec.name_key(held.removeprefix(spec.wire_prefix)) == key),
+        default=None,
+    )
 
 
 def default_first(refs: list[str], default_ref: str) -> list[str]:
@@ -248,10 +264,12 @@ def _refuse_unsupported(
     """Raise a bad-request error when *options* sets a name in *unsupported* to any value."""
     refused = [name for name in unsupported if options.get(name) is not None]
     if refused:
-        raise ProviderError(
-            f"The provider rejected the request for {ref.raw}. "
-            f"It does not support {', '.join(refused)}. Remove the setting and try again.",
-            kind=ProviderErrorKind.BAD_REQUEST,
+        raise for_client(
+            ProviderError(
+                f"The provider rejected the request for {ref.raw}. "
+                f"It does not support {', '.join(refused)}. Remove the setting and try again.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            )
         )
 
 

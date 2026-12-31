@@ -762,7 +762,9 @@ class TestServeExitStatus:
         """The lock is free afterwards, so the status leaves after the teardown wait."""
         from lilbee.runtime.lock import acquire_server_lock
 
-        def run(coro):
+        def run(coro, *, watched):
+            # The server takes its own signals, with a longer deadline than the watch.
+            assert watched is False
             coro.close()
             return 143
 
@@ -893,7 +895,7 @@ class TestServeExitsPastARunningOpen:
         from lilbee.cli.commands import servers as servers_mod
         from lilbee.runtime.lock import acquire_server_lock
 
-        def run(coro):
+        def run(coro, **_kwargs):
             coro.close()
             return 143
 
@@ -924,7 +926,7 @@ class TestServeExitsPastARunningOpen:
         """The autouse guard keeps the real process exit out of a CliRunner serve test."""
         from lilbee.app import services as services_mod
 
-        def run(coro):
+        def run(coro, **_kwargs):
             coro.close()
             return 0
 
@@ -947,7 +949,7 @@ class TestServeExitsPastARunningOpen:
         """A raising run still ends the process while an open runs, and the error is logged."""
         from lilbee.cli.commands import servers as servers_mod
 
-        def run(coro):
+        def run(coro, **_kwargs):
             coro.close()
             raise RuntimeError("the loop failed")
 
@@ -970,7 +972,7 @@ class TestServeExitsPastARunningOpen:
         """The open exit ends the process before the interrupt does, so it carries 130."""
         from lilbee.cli.commands import servers as servers_mod
 
-        def run(coro):
+        def run(coro, **_kwargs):
             coro.close()
             raise KeyboardInterrupt
 

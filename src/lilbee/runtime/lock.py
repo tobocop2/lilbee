@@ -32,6 +32,7 @@ import psutil
 from filelock import AsyncFileLock, AsyncReadWriteLock, FileLock, ReadWriteLock
 from filelock import Timeout as FileLockTimeout
 
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -89,6 +90,7 @@ _DATA_ROOT_UNLOCKABLE = (
 )
 _SYNC_REFUSED = "Cannot change the library: {path} cannot be locked ({error}). {advice}"
 _DELETE_SYNC_LOCK = "Stop every lilbee process, delete {path}, and try again."
+_LOCK_FOR_A_CLIENT = Path("<data folder>")
 _FREE_OPEN_FILES = "Close some programs or raise the limit of open files, then try again."
 _MAKE_WRITABLE = "Make {path} writable, then try again."
 _SYNC_ADVICE_BY_ERRNO: dict[int | None, str] = {
@@ -103,6 +105,12 @@ _FIX_THE_CAUSE = "Fix that problem, then try again."
 _NO_LOCKING = (
     "{path} is on a filesystem that does not support file locking. Move it to a local disk."
 )
+# What a client reads in place of the path.
+_DATA_FOLDER = "The data folder"
+_CANNOT_WRITE = (
+    "Cannot write to the library{where}{cause}. Make sure that lilbee can write to {folder} "
+    "and that its disk has free space, then try again."
+)
 _NO_HARD_LINKS = "its filesystem does not support hard links; move it to {disk}"
 _LOCAL_DISK = "a local disk"
 # The disk to move to, by sys.platform; every other platform gets _LOCAL_DISK.
@@ -113,22 +121,28 @@ _PROBE_LEFT = "Could not delete the lock probe %s (%s); it is safe to delete by 
 _MUTEX_MIN_WAIT = 0.1
 # The timeout threading reads as "wait until the lock is free".
 _NO_DEADLINE = -1
+# Seconds between two looks at the thread that writes, while the exit waits for it.
+_WRITER_CHECK_S = 0.05
 
 
 class LockTimeoutError(TimeoutError):
     """Raised when a lock cannot be acquired within the timeout."""
 
 
-class LockingUnsupportedError(RuntimeError):
+class LibraryRefusedError(RuntimeError):
+    """Raised when the library refuses a change; nothing was changed."""
+
+
+class LockingUnsupportedError(LibraryRefusedError):
     """Raised when the filesystem holding a lock file cannot lock files at all."""
 
 
-class ResetRefusedError(RuntimeError):
+class ResetRefusedError(ClientFacing, RuntimeError):
     """Raised when a reset cannot safely run on the data root; nothing was deleted."""
 
 
-class LibraryUnlockableError(RuntimeError):
-    """Raised when the data root cannot be locked or a rebuild cannot reset or redo the memories."""
+class LibraryUnlockableError(LibraryRefusedError):
+    """Raised when the library cannot be locked or repaired, or a rebuild cannot reset it."""
 
 
 class _NoHardLinksError(OSError):
@@ -143,10 +157,54 @@ class SyncMarkWaitCancelledError(Exception):
 _AGAIN = {ResetRefusedError: "reset again", LibraryUnlockableError: "try again"}
 
 
+class _WriteMutex:
+    """A mutex that knows the thread that holds it, so the exit can wait for a live writer."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._writer: threading.Thread | None = None
+        self._closed = False
+        # Set once a close found that no live writer frees the mutex.
+        self._leaked = False
+
+    def acquire(self, timeout: float = _NO_DEADLINE) -> bool:
+        """Take the mutex within *timeout* seconds; once closed, it stays busy."""
+        if not self._lock.acquire(timeout=timeout):
+            return False
+        self._writer = threading.current_thread()
+        # Read after the writer is set: a close reads the two in the other order.
+        if not self._closed:
+            return True
+        self.release()
+        threading.Event().wait(None if timeout == _NO_DEADLINE else timeout)
+        return False
+
+    def release(self) -> None:
+        """Free the mutex."""
+        self._writer = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        """True while the mutex is held."""
+        return self._lock.locked()
+
+    def close(self) -> None:
+        """Let no other write begin, then wait for the one that another live thread has in work.
+
+        A signal that raised in a writer can leave the mutex held with no live writer.
+        """
+        self._closed = True
+        while not self._leaked and not self._lock.acquire(timeout=_WRITER_CHECK_S):
+            writer = self._writer
+            if writer is None:
+                return
+            self._leaked = writer is threading.current_thread() or not writer.is_alive()
+
+
 # In-process write mutex: serializes writers within the same process
-_write_mutex = threading.Lock()
+_write_mutex = _WriteMutex()
 # In-process mutex of the crawl page table: serializes page saves within the process.
-_crawl_pages_mutex = threading.Lock()
+_crawl_pages_mutex = _WriteMutex()
 _CRAWL_PAGES_LOCK_NAME = "crawl_pages.lock"
 
 
@@ -324,12 +382,12 @@ def _require_locking(data_root: Path) -> None:
         with closing(ReadWriteLock(probe_path, is_singleton=False)) as probe:
             probe.acquire_write(timeout=_PROBE_WAIT_S)
     except FileLockTimeout:
-        raise LockingUnsupportedError(_NO_LOCKING.format(path=data_root)) from None
+        raise _locking_unsupported(data_root) from None
     except OSError as exc:
         if not _hard_link_refused(exc):
             raise
         disk = _HARD_LINK_DISKS.get(sys.platform, _LOCAL_DISK)
-        raise _NoHardLinksError(_NO_HARD_LINKS.format(disk=disk)) from exc
+        raise for_client(_NoHardLinksError(_NO_HARD_LINKS.format(disk=disk))) from exc
     finally:
         _remove_probe(probe_path)
 
@@ -348,7 +406,31 @@ def _enolck_as_unsupported(directory: Path) -> Generator[None, None, None]:
     except OSError as exc:
         if exc.errno != errno.ENOLCK:
             raise
-        raise LockingUnsupportedError(_NO_LOCKING.format(path=directory)) from exc
+        raise _locking_unsupported(directory) from exc
+
+
+def _locking_unsupported(directory: Path) -> LockingUnsupportedError:
+    """The refusal of a *directory* whose filesystem cannot lock files."""
+    return for_client(
+        LockingUnsupportedError(_NO_LOCKING.format(path=directory)),
+        _NO_LOCKING.format(path=_DATA_FOLDER),
+    )
+
+
+def library_not_writable(lancedb_dir: Path, error: Exception) -> LibraryUnlockableError:
+    """The refusal of a write that *error* stopped in the library at *lancedb_dir*."""
+    # Only the words of the operating system are sure to name no file.
+    safe = isinstance(error, OSError) and error.strerror is not None
+    return for_client(
+        LibraryUnlockableError(
+            _CANNOT_WRITE.format(
+                where=f" at {lancedb_dir}", cause=f": {_cause_text(error)}", folder="this folder"
+            )
+        ),
+        _CANNOT_WRITE.format(
+            where="", cause=f": {_cause_text(error)}" if safe else "", folder="its folder"
+        ),
+    )
 
 
 def _remove_probe(probe_path: Path) -> None:
@@ -370,9 +452,11 @@ def _sync_lock_unavailable(
     """Raise *refused* with the text for a *reader* or a writer that cannot lock *path*."""
     text = _SYNC_REFUSED if reader else refusal
     advice = _sync_advice(path, error)
-    raise refused(
-        text.format(path=path, error=_cause_text(error), again=_AGAIN[refused], advice=advice)
-    ) from error
+    words = {"again": _AGAIN[refused], "error": _cause_text(error)}
+    # A client reads the name of the lock, never where the data folder is.
+    named = _LOCK_FOR_A_CLIENT / path.name if path.suffix == ".lock" else _LOCK_FOR_A_CLIENT
+    shown = text.format(path=named, advice=_sync_advice(named, error), **words)
+    raise for_client(refused(text.format(path=path, advice=advice, **words)), shown) from error
 
 
 def _cause_text(error: Exception) -> str:
@@ -652,25 +736,38 @@ def crawl_pages_lock(
         yield
 
 
+def finish_writes_for_exit() -> None:
+    """Wait for each library write that a live thread has in work, and let no other begin.
+
+    It is for a process that ends next: the locks stay closed. The crawl lock closes
+    first, because its holder can still take the write lock.
+    """
+    _crawl_pages_mutex.close()
+    _write_mutex.close()
+
+
 @contextmanager
 def _held(
-    lock_path: Path, mutex: threading.Lock, timeout: float | None, name: str
+    lock_path: Path, mutex: _WriteMutex, timeout: float | None, name: str
 ) -> Generator[None, None, None]:
     """Hold the file lock at *lock_path*, then *mutex*, within one *timeout* for both.
 
-    A timeout on the mutex names the lock as *name*.
+    A timeout on the mutex names the lock as *name*. A lock file that cannot be made or
+    opened raises ``LibraryUnlockableError``.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     # The first write to a per-instance store can run before its data dir exists;
     # the file lock cannot be created in a missing directory.
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
     flock = FileLock(lock_path)
     try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         with _enolck_as_unsupported(lock_path.parent):
             # None takes the lock's own timeout, which waits without a deadline.
             flock.acquire(timeout=timeout)
     except FileLockTimeout:
-        raise LockTimeoutError("Timed out waiting for exclusive file lock") from None
+        raise for_client(LockTimeoutError("Timed out waiting for exclusive file lock")) from None
+    except OSError as exc:
+        raise library_not_writable(lock_path.parent, exc) from exc
     try:
         # Floor the mutex budget so a file lock that wins right at the deadline
         # still gets a brief blocking attempt instead of a zero-timeout poll that
@@ -680,7 +777,7 @@ def _held(
         )
         acquired = mutex.acquire(timeout=remaining)
         if not acquired:
-            raise LockTimeoutError(f"Timed out waiting for {name}")
+            raise for_client(LockTimeoutError(f"Timed out waiting for {name}"))
         try:
             yield
         finally:

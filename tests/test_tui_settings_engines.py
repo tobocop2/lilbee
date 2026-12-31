@@ -22,6 +22,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.models import DownloadProgress
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.engine_install_flow import confirm_text
+from lilbee.cli.tui.messages import in_app
 from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.screens.settings_engines import (
     ENGINES_PANE_ID,
@@ -33,6 +34,7 @@ from lilbee.cli.tui.task_queue import TaskStatus
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
+from lilbee.core.remedy import engine_command
 from lilbee.providers.fleet import engine_manifest
 from lilbee.providers.fleet.engine_store import EngineFolderError, EngineStore
 from lilbee.providers.fleet.engines import LLAMA, choice
@@ -222,7 +224,7 @@ async def test_a_damaged_folder_is_named_under_the_table(service: _Rows, tmp_pat
     async with app.run_test(size=(140, 40)) as pilot:
         await _open_engines(app, pilot)
         hint = app.screen.query_one("#engines-hint", Static)
-        named = str(EngineFolderError(folder, "tei"))
+        named = in_app(str(EngineFolderError(folder, "tei")))
         assert str(hint.render()).splitlines() == [named, msg.ENGINES_HINT]
         folder.rmdir()
         app.screen.query_one(EnginesPane).reload()
@@ -235,7 +237,7 @@ async def test_the_server_build_note_and_the_notice_are_named_under_the_table(
     listed = replace(
         engine_service.engine_list(),
         server_build=SimpleNamespace(message="The server build note."),
-        notice="The engine notice.",
+        notice="Run " + engine_command("list") + ".",
     )
     monkeypatch.setattr(engine_service, "engine_list", lambda: listed)
     app = _SettingsApp()
@@ -244,7 +246,7 @@ async def test_the_server_build_note_and_the_notice_are_named_under_the_table(
         hint = app.screen.query_one("#engines-hint", Static)
         assert str(hint.render()).splitlines() == [
             "The server build note.",
-            "The engine notice.",
+            "Run /engine list.",
             msg.ENGINES_HINT,
         ]
 
@@ -361,12 +363,20 @@ async def test_the_engine_list_is_read_off_the_ui_thread(
         readers.append(threading.get_ident())
         return list(service.rows)
 
+    listers: list[int] = []
+    real_list = engine_service.engine_list
+
+    def listing() -> engine_service.EngineListView:
+        listers.append(threading.get_ident())
+        return real_list()
+
     monkeypatch.setattr(engine_service, "engine_rows", rows)
+    monkeypatch.setattr(engine_service, "engine_list", listing)
     app = _SettingsApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open_engines(app, pilot)
-        assert readers
-        assert threading.get_ident() not in readers
+        assert readers and listers
+        assert threading.get_ident() not in readers + listers
 
 
 async def test_an_older_read_that_ends_late_is_not_shown(

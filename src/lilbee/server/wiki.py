@@ -19,6 +19,7 @@ from litestar.response import Stream
 from litestar.status_codes import HTTP_200_OK, HTTP_409_CONFLICT
 
 from lilbee.app import services as svc_mod
+from lilbee.core.client_text import client_text
 from lilbee.core.config import cfg
 from lilbee.core.security import PathTraversalError
 from lilbee.data.store import Store
@@ -151,7 +152,7 @@ async def wiki_draft_accept_route(slug: SlugPath) -> WikiDraftAcceptResponse:
     except FileNotFoundError as exc:
         raise NotFoundException(detail=f"draft not found: {slug}") from exc
     except DraftAcceptError as exc:
-        raise ClientException(detail=str(exc), status_code=HTTP_409_CONFLICT) from exc
+        raise ClientException(detail=client_text(exc), status_code=HTTP_409_CONFLICT) from exc
     except PathTraversalError as exc:
         raise ClientException(detail=INVALID_DRAFT_SLUG_ERROR) from exc
     return WikiDraftAcceptResponse(**result.to_dict())

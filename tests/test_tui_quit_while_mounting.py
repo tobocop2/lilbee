@@ -89,7 +89,7 @@ def _options() -> list[ModelOption]:
 
 
 def _picker() -> Screen:
-    return _exiting(ModelPickerModal)(scope="chat", options=_options(), pick_later=lambda _r: None)
+    return _exiting(ModelPickerModal)(scope="chat", options=_options())
 
 
 def _profile(app: App) -> None:
@@ -301,9 +301,7 @@ def test_the_plain_select_scan_leaves_other_uses_alone(source):
 
 
 GUARDED: dict[str, Callable[[], Any]] = {
-    "model-picker": lambda: ModelPickerModal(
-        scope="chat", options=_options(), pick_later=lambda _r: None
-    ),
+    "model-picker": lambda: ModelPickerModal(scope="chat", options=_options()),
     "preset-dialog": PresetDialog,
     "settings": SettingsScreen,
     "status": StatusScreen,

@@ -228,4 +228,4 @@ async def test_a_model_no_engine_loads_is_listed_with_the_reason() -> None:
             await await_chat(app, pilot)
             modal = await _bar_options(app, pilot)
             assert _REF in _refs(modal)
-            assert modal._options.engines[_REF] == ("", False)
+            assert modal._options.engines[_REF] == ("", None)

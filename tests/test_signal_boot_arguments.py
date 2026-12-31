@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from lilbee.cli import app
 from lilbee.cli.commands import servers
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE
 from lilbee.core.config import cfg
 from lilbee.runtime.lock import SERVER_LOCK_TIMEOUT, LockingUnsupportedError
 from lilbee.server.handlers import models as model_handlers
@@ -83,7 +84,8 @@ def boot(monkeypatch, tmp_path):
         rec.run_server.append(args)
         return "the-run"
 
-    def run_main(coro):
+    def run_main(coro, *, watched):
+        assert watched is False
         rec.run_main.append(coro)
         if rec.run_error is not None:
             raise rec.run_error
@@ -336,4 +338,4 @@ def test_a_failed_model_list_returns_the_provider_error_text(external):
     result = asyncio.run(model_handlers.list_external_models())
 
     assert result.models == []
-    assert result.error == "connection refused"
+    assert result.error == UNEXPECTED_FAILURE_MESSAGE

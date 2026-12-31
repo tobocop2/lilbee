@@ -25,6 +25,7 @@ from lilbee._generated.engine_pins import (
 from lilbee.catalog import runnable
 from lilbee.catalog.download import RetryCallback, download_url, pack_shortfall
 from lilbee.catalog.download_progress import ProgressCallback
+from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import active_config
 from lilbee.core.file_replace import replace_past_sharing_refusal
 from lilbee.core.security import FileLockUnavailableError, file_lock
@@ -34,6 +35,7 @@ from lilbee.providers.fleet.build_use import make_in_use_file
 from lilbee.providers.fleet.engine_store import (
     LOCK_DIR,
     PACK_DIR,
+    PACK_FOLDER_NAME,
     STAGE_PREFIX,
     ChecksumError,
     EngineDiskError,
@@ -72,7 +74,7 @@ class ArchiveKind(StrEnum):
     BARE = "bare"
 
 
-class ToolNotPublishedError(Exception):
+class ToolNotPublishedError(ClientFacing, Exception):
     """The pinned release has no build of the tool for this computer."""
 
 
@@ -211,10 +213,10 @@ def _unpack_tar(archive: Path, names: tuple[str, ...], dest: Path) -> None:
             try:
                 member = tar.getmember(name)
             except KeyError:
-                raise ToolArchiveError(f"The archive holds no file {name!r}.") from None
+                raise for_client(ToolArchiveError(f"The archive holds no file {name!r}.")) from None
             source = tar.extractfile(member) if member.isfile() else None
             if source is None:
-                raise ToolArchiveError(f"The archive entry {name!r} is not a file.")
+                raise for_client(ToolArchiveError(f"The archive entry {name!r} is not a file."))
             with source, (dest / name).open("wb") as target:
                 shutil.copyfileobj(source, target)
 
@@ -225,7 +227,7 @@ def _unpack_zip(archive: Path, names: tuple[str, ...], dest: Path) -> None:
             try:
                 info = bundle.getinfo(name)
             except KeyError:
-                raise ToolArchiveError(f"The archive holds no file {name!r}.") from None
+                raise for_client(ToolArchiveError(f"The archive holds no file {name!r}.")) from None
             with bundle.open(info) as source, (dest / name).open("wb") as target:
                 shutil.copyfileobj(source, target)
 
@@ -243,7 +245,7 @@ def _unpack_archive(asset: ToolAsset, archive: Path, stage: Path, subject: str) 
     require_unpack_space(stage, subject, size)
     _UNPACKERS[asset.archive](archive, names, stage)
     if _LICENCE_MARK not in (stage / LICENCE_FILE).read_text(encoding="utf-8", errors="replace"):
-        raise ToolArchiveError(f"The archive holds no {_LICENCE_MARK} notice.")
+        raise for_client(ToolArchiveError(f"The archive holds no {_LICENCE_MARK} notice."))
 
 
 def _unpack(asset: ToolAsset, archive: Path, stage: Path, subject: str) -> None:
@@ -276,14 +278,16 @@ def _fetch(
     url = f"{pinned.repository}/releases/download/{pinned.version}/{asset.filename}"
     shortfall = pack_shortfall(held, url, asset.size)
     if shortfall is not None:
-        raise EngineDiskError(shortfall)
+        raise for_client(EngineDiskError(shortfall))
     try:
         downloaded = download_url(
             url, held, asset.size, on_progress=on_progress, on_retry=on_retry, cancel=cancel
         )
     except (OSError, RuntimeError) as exc:
-        raise ToolDownloadError(
-            missing_pack_text(f"{_sentence(pinned.label)} {pinned.version}", pack, exc)
+        subject = f"{_sentence(pinned.label)} {pinned.version}"
+        raise for_client(
+            ToolDownloadError(missing_pack_text(subject, pack, exc)),
+            missing_pack_text(subject, pack, exc, PACK_FOLDER_NAME),
         ) from exc
     return downloaded, file_digest(downloaded), None
 

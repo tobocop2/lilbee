@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from lilbee.app import engine_service
 from lilbee.app.download_label import pull_wire_fields
+from lilbee.app.fit import fit_judge
 from lilbee.app.models import (
     ShowModelResult,
     adopted_pull,
@@ -35,7 +36,6 @@ from lilbee.catalog import (
     page_window,
     picks_for,
 )
-from lilbee.catalog.compat import LayoutProbes
 from lilbee.catalog.refs import (
     canonical_ref,
     first_file_ref,
@@ -55,6 +55,7 @@ from lilbee.catalog.types import (
     ModelTask,
     read_failure_text,
 )
+from lilbee.core.client_text import client_text, client_words, for_client
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
 from lilbee.modelhub.model_manager import (
@@ -67,7 +68,11 @@ from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_t
 from lilbee.providers.added_servers import added_server_ref, server_refusal
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.key_check import provider_key_status
-from lilbee.providers.local_servers import local_server_for_label
+from lilbee.providers.local_servers import (
+    LocalServerSpec,
+    local_server_for_key,
+    local_server_for_label,
+)
 from lilbee.providers.model_ref import (
     format_remote_ref,
     listing_contains,
@@ -78,14 +83,11 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.hardware import (
-    FitBudget,
     FitLevel,
     SizeVariantInfo,
     family_size_variants,
-    fit_budget,
-    fit_for_size,
+    level_of,
     make_fit_filter,
-    make_fit_warmup,
 )
 from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_done, sse_error, sse_event
@@ -238,7 +240,7 @@ def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
 
 
 def _resolve_via_parse(model: str, available: set[str]) -> str | None:
-    """Resolve a provider-prefixed ref against *available*.
+    """Resolve a hosted ref against *available*.
 
     The backend lists hosted models under bare names while selections carry the
     routing prefix. When the bare name is visible, return the prefixed ref so it
@@ -249,6 +251,33 @@ def _resolve_via_parse(model: str, available: set[str]) -> str | None:
     except ValueError:
         return None
     return model if listing_contains(parsed, available, fold=False) else None
+
+
+def _local_server_of(model: str) -> LocalServerSpec | None:
+    """The local server that *model* names, or None for any other model."""
+    try:
+        return local_server_for_key(parse_model_ref(model).provider)
+    except ValueError:
+        return None
+
+
+def _resolve_on_server(model: str, server: LocalServerSpec) -> str | None:
+    """The ref of *model* as *server* spells it, or None when it lists no such name."""
+    names = get_services().provider.list_models(server=server)
+    # A listed name can itself start with the prefix, so each one gets it.
+    refs = {server.qualify(server.normalize_name(name)) for name in names}
+    return matching_listed_ref(model, refs)
+
+
+def _resolve_native_or_hosted(model: str) -> str | None:
+    """The installed or hosted form of *model*, or None when nothing holds it."""
+    available = set(get_services().provider.list_models())
+    return (
+        matching_listed_ref(model, available)
+        or _resolve_via_available_repo(model, available)
+        or _resolve_via_parse(model, available)
+        or _resolve_via_provider_key(model)
+    )
 
 
 def _resolve_via_provider_key(model: str) -> str | None:
@@ -269,8 +298,8 @@ def _resolve_via_provider_key(model: str) -> str | None:
 
 def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> str:
     """Return the installed-and-routable form of *model*, or raise."""
-    not_available = ValueError(
-        f"Model '{model}' is not available. Pull it first or check the name."
+    not_available = for_client(
+        ValueError(f"Model '{model}' is not available. Pull it first or check the name.")
     )
     if not model:
         raise not_available
@@ -279,17 +308,10 @@ def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> 
     if server_ref is not None:
         reason = server_refusal(server_ref, role)
         if reason is not None:
-            raise ValueError(f"Model '{model}' is not available: {reason}.")
+            raise for_client(ValueError(f"Model '{model}' is not available: {reason}."))
         return model
-    available = set(get_services().provider.list_models())
-    held = matching_listed_ref(model, available)
-    if held is not None:
-        return held
-    hit = (
-        _resolve_via_available_repo(model, available)
-        or _resolve_via_parse(model, available)
-        or _resolve_via_provider_key(model)
-    )
+    server = _local_server_of(model)
+    hit = _resolve_on_server(model, server) if server else _resolve_native_or_hosted(model)
     if hit is None:
         raise not_available
     return hit
@@ -397,19 +419,6 @@ def _parse_source(source: str) -> ModelSource:
     return ModelSource(source)
 
 
-def _row_fit(
-    enriched: EnrichedModel, budget: FitBudget | None, probes: LayoutProbes
-) -> FitLevel | None:
-    """Fit level for *enriched*, or None when host memory or row size can't be measured."""
-    if enriched.source != ModelSource.NATIVE.value:
-        return None
-    return fit_for_size(
-        enriched.size_gb,
-        budget,
-        lambda: probes.layout(enriched.hf_repo, enriched.gguf_filename),
-    )
-
-
 def _families_by_repo() -> dict[str, ModelFamily]:
     """Index featured ModelFamilies by every variant's ``hf_repo`` for size-variant lookup."""
     index: dict[str, ModelFamily] = {}
@@ -455,8 +464,7 @@ def _format_engine_rows(entries: list[EnrichedModel]) -> list[list[FormatEngineR
 def _build_catalog_entry(
     enriched: EnrichedModel,
     *,
-    budget: FitBudget | None,
-    probes: LayoutProbes,
+    fit: FitLevel | None,
     families_by_repo: dict[str, ModelFamily],
     format_engines: list[FormatEngineResponse] | None = None,
 ) -> CatalogEntryResponse:
@@ -475,7 +483,7 @@ def _build_catalog_entry(
         downloads=enriched.downloads,
         installed=enriched.installed,
         source=enriched.source,
-        fit=_row_fit(enriched, budget, probes),
+        fit=fit,
         size_variants=_row_size_variants(enriched, families_by_repo),
         architecture=enriched.architecture,
         compat=enriched.compat,
@@ -489,24 +497,19 @@ def _build_catalog_entry(
 def _build_native_entries(
     enriched: list[EnrichedModel],
     *,
-    budget: FitBudget | None,
-    probes: LayoutProbes,
+    fits: list[FitLevel | None],
     families_by_repo: dict[str, ModelFamily],
 ) -> list[CatalogEntryResponse]:
-    """The response rows for *enriched*; reads GGUF headers and engines, so run it off-loop."""
-    warm = make_fit_warmup(budget, probes.prefetch)
-    if warm is not None:
-        warm(enriched)
+    """The response rows for *enriched*; reads the engines on disk, so run it off-loop."""
     engines_by_row = _format_engine_rows(enriched)
     return [
         _build_catalog_entry(
             e,
-            budget=budget,
-            probes=probes,
+            fit=fit,
             families_by_repo=families_by_repo,
             format_engines=engines,
         )
-        for e, engines in zip(enriched, engines_by_row, strict=True)
+        for e, fit, engines in zip(enriched, fits, engines_by_row, strict=True)
     ]
 
 
@@ -620,8 +623,9 @@ async def models_catalog(
         )
     window = page_window(len(hosted), offset, limit)
 
-    budget = await asyncio.to_thread(fit_budget)
-    probes = LayoutProbes(get_services().hf_client)
+    kept = await asyncio.to_thread(fit_judge().kept)
+    registry = get_services().registry
+    installed_refs = {m.ref for m in await asyncio.to_thread(registry.list_installed)}
     # A listing filtered to one hosted source has no native part.
     result = CatalogResult(total=0, limit=0, offset=0, models=[])
     if parsed_source in (None, ModelSource.NATIVE):
@@ -634,16 +638,13 @@ async def models_catalog(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
-            warm_fit=make_fit_warmup(budget, probes.prefetch),
+            fit_filter=make_fit_filter(parsed_max_fit, lambda m: kept.of_row(m, installed_refs)),
             sort=parsed_sort,
             limit=window.rest_limit,
             offset=window.rest_offset,
             model_manager=get_services().model_manager,
         )
 
-    registry = get_services().registry
-    installed_refs = {m.ref for m in await asyncio.to_thread(registry.list_installed)}
     enriched = enrich_catalog(result, installed_refs)
 
     families_by_repo = _families_by_repo()
@@ -651,8 +652,7 @@ async def models_catalog(
     native_rows = await asyncio.to_thread(
         _build_native_entries,
         enriched,
-        budget=budget,
-        probes=probes,
+        fits=[level_of(kept.of_row(m, installed_refs)) for m in result.models],
         families_by_repo=families_by_repo,
     )
     if result.read_failure and not (hosted or native_rows):
@@ -702,13 +702,13 @@ async def enforce_pull_arch_compat(
         try:
             manager.require_engine(model)
         except NoEngineError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail=client_text(exc)) from exc
     if allow_unsupported:
         return
     try:
         await asyncio.to_thread(manager.enforce_arch_compat, model)
     except NoEngineError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=client_text(exc)) from exc
     except UnsupportedArchError as exc:
         raise HTTPException(
             status_code=409,
@@ -790,7 +790,7 @@ async def models_pull(
         except TaskCancelledError:
             log.info("Model pull for %s aborted: client disconnected", model)
         except Exception as exc:
-            sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_error(str(exc)))
+            sse.loop.call_soon_threadsafe(sse.queue.put_nowait, sse_error(client_text(exc)))
         finally:
             sse.loop.call_soon_threadsafe(sse.queue.put_nowait, None)
 
@@ -821,7 +821,7 @@ async def models_delete(model: str, *, source: str = "native") -> ModelsDeleteRe
         # (full multi-shard total) as the CLI and MCP, not a hardcoded 0.
         result = await asyncio.to_thread(remove_model_data, model, src)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=client_text(exc)) from exc
     return ModelsDeleteResponse(
         deleted=result.deleted,
         model=result.model,
@@ -855,4 +855,4 @@ async def list_external_models() -> ExternalModelsResponse:
         raise
     except Exception as exc:
         log.warning("Failed to list external models: %s", exc)
-        return ExternalModelsResponse(models=[], error=str(exc))
+        return ExternalModelsResponse(models=[], error=client_words(exc))

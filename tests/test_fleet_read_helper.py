@@ -128,7 +128,7 @@ class TestEveryPlacementReaderLeavesARoleOutInsteadOfFailing:
         monkeypatch.setattr(provider_module, "installed_llama_server", lambda: server)
 
         assert provider._host_engine() is chat_without_engine
-        assert provider._unusable_engine_reason() is None
+        assert provider._engine_problem() is None
 
 
 def _broken_engine(error: Exception) -> property:

@@ -159,7 +159,7 @@ class TestWorstCaseCardLayout:
             ref="a/b-GGUF",
             compat=ModelCompat.UNSUPPORTED,
         )
-        row.fit = FitChip(level=FitLevel.WONT_RUN, headroom_gb=-646.0)
+        row.fit = FitChip(level=FitLevel.WONT_RUN)
         return row
 
     def test_both_chips_render_on_the_secondary_line(self) -> None:
@@ -252,7 +252,7 @@ class TestSizeVariantStripFitsTheCard:
             ref="a/1",
             compat=ModelCompat.SUPPORTED,
         )
-        row.fit = FitChip(level=FitLevel.FITS, headroom_gb=10.0)
+        row.fit = FitChip(level=FitLevel.FITS)
         row.size_variants = self._variants(5)
         body_width = 27
         lines = _local_lines(row, selected=True, body_width=body_width)

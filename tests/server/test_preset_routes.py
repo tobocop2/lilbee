@@ -1,5 +1,6 @@
 """Tests for the /api/presets routes, run against the real service and a temp config."""
 
+import errno
 import json
 import logging
 
@@ -110,12 +111,13 @@ class TestAdd:
 
     def test_a_locked_config_file_is_422_with_the_write_failure_text(self, client, monkeypatch):
         def locked(*args, **kwargs):
-            raise OSError("locked")
+            raise PermissionError(errno.EACCES, "Permission denied", "/x/config.toml")
 
         monkeypatch.setattr(settings, "mutate_value", locked)
         res = _add(client)
         assert res.status_code == 422
-        assert "locked" in res.json()["detail"]
+        assert "Permission denied" in res.json()["detail"]
+        assert "/x/" not in res.json()["detail"]
 
     def test_wrong_typed_body_does_not_echo_the_key(self, client):
         res = client.post(

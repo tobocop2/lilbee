@@ -236,7 +236,7 @@ def test_a_settings_write_over_a_file_changed_under_its_read_keeps_the_file(
     monkeypatch.setattr(persistent_settings, "load_toml", load_while_an_editor_saves)
     response = first_file_taken.patch("/api/config", json={"top_k": 21})
     assert response.status_code == 503
-    assert "changed while it was read; try again" in response.json()["detail"]
+    assert response.json()["detail"] == "The config file changed while lilbee read it. Try again."
     # The refused write puts nothing on disk: the file holds exactly the editor's bytes.
     assert path.read_bytes() == second
     assert tomllib.loads(path.read_bytes().decode()) == _SECOND
@@ -288,7 +288,7 @@ def test_the_engine_retry_take_and_a_request_take_settle_one_write_once(
     real_adopt = config_follow.adopt_external_changes
     inside: list[int] = []
     most_inside: list[int] = []
-    # The engine's retry take, which runs the follower's refresh_now.
+    # The engine's retry take, which runs the follower's take_now.
     retry = threading.Thread(target=svc_mod._take_through_the_process_follower)
 
     def adopt_while_the_retry_waits(reading: Any, **kwargs: Any) -> Any:

@@ -15,6 +15,7 @@ from lilbee.catalog.download import (
     refused_by_offline_mode,
     url_filename,
 )
+from lilbee.core.client_text import full_text
 from tests._release_server import REDIRECT_PATH, release_server
 
 BODY = bytes(range(256)) * 400
@@ -146,7 +147,7 @@ def test_a_server_that_goes_quiet_is_reported_after_one_read_timeout(
         got = download_url(f"{server.url}/f", tmp_path, len(BODY), on_retry=on_retry)
     assert got.read_bytes() == BODY
     assert requests_at_notice == [1]
-    assert "timed out" in causes[0]
+    assert "timed out" in full_text(causes[0])
 
 
 def test_a_body_shorter_than_the_expected_size_is_retried(tmp_path: Path) -> None:

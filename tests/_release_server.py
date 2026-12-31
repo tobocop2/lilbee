@@ -14,12 +14,17 @@ REDIRECT_PATH = "/old"
 _PACE_PIECE = 64 * 1024
 
 
-def _send_body(out: BinaryIO, body: bytes, pace: float, stop: threading.Event) -> None:
+def _send_body(
+    out: BinaryIO, body: bytes, pace: float, stop: threading.Event, hold_tail: bool
+) -> None:
     """Write *body* at once, or in pieces with *pace* seconds between them."""
     if not pace:
         out.write(body)
         return
     for at in range(0, len(body), _PACE_PIECE):
+        if hold_tail and at + _PACE_PIECE >= len(body):
+            stop.wait()
+            return
         out.write(body[at : at + _PACE_PIECE])
         out.flush()
         if stop.wait(pace):
@@ -36,6 +41,7 @@ class ReleaseServer:
     the half gets nothing. Both hold the socket until
     the server stops. ``ignore_range`` answers every request with the whole file and 200.
     ``pace`` sends the body in 64 KiB pieces and waits that many seconds after each piece.
+    ``hold_tail`` keeps back the last of those pieces until the server stops.
     """
 
     def __init__(self) -> None:
@@ -49,6 +55,7 @@ class ReleaseServer:
         self.stall_next = 0
         self.ignore_range = False
         self.pace = 0.0
+        self.hold_tail = False
         self.stop = threading.Event()
         self.url = ""
 
@@ -105,7 +112,7 @@ class ReleaseServer:
                     else:
                         owner.stop.wait()
                     return
-                _send_body(self.wfile, body[start:], owner.pace, owner.stop)
+                _send_body(self.wfile, body[start:], owner.pace, owner.stop, owner.hold_tail)
 
         return Handler
 

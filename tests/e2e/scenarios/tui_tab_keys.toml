@@ -96,10 +96,10 @@ screen_contains = ["Filter conversations"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["literal:\u001b[49;3u"]
-wait_for = "Press / for commands"
+wait_for = "1. Add a folder: type /add <folder>"
 timeout = 60
 [scenario.steps.expect]
-screen_contains = ["Press / for commands"]
+screen_contains = ["1. Add a folder: type /add <folder>"]
 
 [[scenario.steps]]
 kind = "tui"
@@ -160,7 +160,7 @@ screen_contains = ["Filter conversations"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "literal:\u00a1"]
-wait_for = "Press / for commands"
+wait_for = "1. Add a folder: type /add <folder>"
 timeout = 60
 [scenario.steps.expect]
-screen_contains = ["Press / for commands"]
+screen_contains = ["1. Add a folder: type /add <folder>"]

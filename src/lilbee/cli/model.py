@@ -15,7 +15,7 @@ from rich.progress import BarColumn, TextColumn, TimeRemainingColumn
 from rich.table import Table
 from rich.text import Text
 
-from lilbee.app.download_label import download_target, pull_wire_fields
+from lilbee.app.download_label import pull_target, pull_wire_fields
 from lilbee.app.model_description import ModelDescription
 from lilbee.app.model_facts import ModelFacts
 from lilbee.app.models import (
@@ -49,6 +49,7 @@ from lilbee.cli.helpers import (
     print_prefixed,
 )
 from lilbee.cli.tui.messages import CMD_REMOVE_KEPT_FILES, MODEL_PULL_CANCELLED
+from lilbee.core.client_text import FULL_SIDE, full_text
 from lilbee.core.config import cfg
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.asyncio_loop import run_main
@@ -88,7 +89,7 @@ def _fact_lines(facts: ModelFacts) -> list[str]:
         "downloads": facts.downloads,
         "file": shown_name(facts.file),
         "link": shown_name(facts.link),
-        "engine": facts.engine.name if facts.engine else facts.engine_problem,
+        "engine": facts.engine.name if facts.engine else full_text(facts.engine_problem),
         "other_engines": ", ".join(o.name for o in facts.other_engines),
         "description": facts.summary,
     }
@@ -108,7 +109,8 @@ def _render_show(data: ShowModelResult) -> Text:
         lines.extend(_fact_lines(data.facts))
     if data.catalog is not None:
         lines.append(f"  hf_repo:      {shown_name(data.catalog.hf_repo)}")
-    lines.append(f"  installed:    {data.installed}")
+    installed = "unknown" if data.installed is None else data.installed
+    lines.append(f"  installed:    {installed}")
     if data.source:
         lines.append(f"  source:       {data.source}")
     if data.path:
@@ -203,7 +205,7 @@ def list_cmd(
     parsed_task = _parse_task_or_bad_param(task)
     data = list_models_data(source=_parse_source_or_bad_param(source), task=parsed_task)
     if cfg.json_mode:
-        json_output(data.model_dump())
+        json_output(data.model_dump(context=FULL_SIDE))
         return
     if not data.models:
         console.print("No models installed.")
@@ -236,7 +238,7 @@ def show_cmd(
             print_error_text(console, exc)
         raise typer.Exit(1) from None
     if cfg.json_mode:
-        json_output(data.model_dump())
+        json_output(data.model_dump(context=FULL_SIDE))
         return
     console.print(_render_show(data))
 
@@ -303,10 +305,10 @@ def _pull_json_stream(ref: str, src: ModelSource, *, allow_unsupported: bool) ->
         event = PullProgressEvent(
             model=ref, percent=p.percent, detail=p.detail, cache_hit=p.is_cache_hit
         )
-        json_output({**event.model_dump(), **wire})
+        json_output({**event.model_dump(context=FULL_SIDE), **wire})
 
     final = _run_pull(ref, src, on_update, allow_unsupported=allow_unsupported)
-    json_output({**final.model_dump(), "event": PullEvent.DONE.value})
+    json_output({**final.model_dump(context=FULL_SIDE), "event": PullEvent.DONE.value})
 
 
 def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported: bool) -> None:
@@ -324,7 +326,7 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
         ) as progress:
             line = f"Downloading {ref}"
             if src is ModelSource.NATIVE:
-                line = download_target(ref).label(line)
+                line = pull_target(ref).label(line)
             task_id = progress.add_task(line, total=100, detail="")
 
             def on_update(p: DownloadProgress) -> None:
@@ -332,7 +334,7 @@ def _pull_interactive_progress(ref: str, src: ModelSource, *, allow_unsupported:
 
             def on_retry(text: str) -> None:
                 # A line of its own: the bar cuts its columns to the console width.
-                progress.console.print(Text(text), soft_wrap=True)
+                progress.console.print(Text(full_text(text)), soft_wrap=True)
 
             final = _run_pull(
                 ref, src, on_update, on_retry=on_retry, allow_unsupported=allow_unsupported
@@ -418,7 +420,7 @@ def rm_cmd(
             print_error_text(console, exc)
         raise typer.Exit(1) from None
     if cfg.json_mode:
-        json_output(data.model_dump())
+        json_output(data.model_dump(context=FULL_SIDE))
         if not data.deleted:
             raise typer.Exit(1)
         return
@@ -478,7 +480,7 @@ def use_cmd(
             soft_wrap=True,
         )
         for warning in result.warnings:
-            console.print(Text(warning, style=theme.WARNING), soft_wrap=True)
+            console.print(Text(full_text(warning), style=theme.WARNING), soft_wrap=True)
 
     emit(result, _render)
 

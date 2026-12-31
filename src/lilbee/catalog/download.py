@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import logging
 import ntpath
 import os
 import shutil
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import httpx2
 from filelock import FileLock, Timeout
@@ -21,7 +24,7 @@ from pydantic import BaseModel
 
 from lilbee.catalog import runnable
 from lilbee.catalog.compat import UnsupportedQuantError, classify, file_header
-from lilbee.catalog.content import is_drafter_arch
+from lilbee.catalog.content import is_drafter_file
 from lilbee.catalog.download_progress import (
     ProgressCallback,
     TransferWatch,
@@ -53,6 +56,8 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.transfers import note_transfer
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 from lilbee.catalog.xdna import write_ticket
+from lilbee.core.client_text import for_client, joined, split_text
+from lilbee.core.remedy import Step, remedy
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 if TYPE_CHECKING:
@@ -99,9 +104,12 @@ def gated_repo_message(hf_repo: str, *, token_set: bool = False) -> str:
         )
     return (
         f"{hf_repo} requires HuggingFace authentication. "
-        "Run `lilbee login`, run `/login` in the TUI, or set the HF_TOKEN variable. "
-        "A running TUI must restart to read HF_TOKEN. "
-        "Then request access on the repo page."
+        + remedy(
+            Step.LOGIN,
+            "Run `lilbee login`, run `/login` in the TUI, or set the HF_TOKEN variable. "
+            "A running TUI must restart to read HF_TOKEN.",
+        )
+        + " Then request access on the repo page."
     )
 
 
@@ -215,7 +223,7 @@ def discard_partial_blobs(models_dir: Path, hf_repo: str, blobs: Iterable[str]) 
     repo_folder = repo_folder_name(repo_id=hf_repo, repo_type="model")
     repo_dir = models_dir / repo_folder
     for blob in blobs:
-        lock_path = models_dir / ".locks" / repo_folder / f"{blob}.lock"
+        lock_path = _repo_locks_dir(models_dir, repo_folder) / f"{blob}.lock"
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             try:
@@ -229,6 +237,73 @@ def discard_partial_blobs(models_dir: Path, hf_repo: str, blobs: Iterable[str]) 
             log.info("Kept the partial download of %s: another transfer holds it.", blob)
         except OSError as exc:
             raise _unreadable_cache(repo_dir, exc) from exc
+
+
+_LOCKS_DIR = ".locks"
+_PULL_LOCK_PREFIX = "lilbee-pull-"
+# No ``.lock`` suffix: repo_is_downloading must not read a removal as a download.
+_REMOVAL_GUARD = "lilbee-removal-guard"
+
+
+def _repo_locks_dir(models_dir: Path, repo_folder: str) -> Path:
+    return models_dir / _LOCKS_DIR / repo_folder
+
+
+def _acquire_if_possible(path: Path) -> FileLock:
+    """The lock at *path*, held unless the file system gives none; release it either way."""
+    lock = FileLock(extended_path(path))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock.acquire()
+    except (OSError, NotImplementedError):
+        log.debug("No lock at %s", path, exc_info=True)
+    return lock
+
+
+@contextmanager
+def removal_guard(models_dir: Path, repo_folder: str) -> Iterator[None]:
+    """Hold back new pulls of the repo while the caller checks for one and deletes files."""
+    path = _repo_locks_dir(models_dir, repo_folder) / _REMOVAL_GUARD
+    guard = _acquire_if_possible(path)
+    try:
+        yield
+    finally:
+        # Unlinked while held: a waiter on the old file sees that and opens a new one.
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        guard.release()
+
+
+@contextmanager
+def _pull_lock(models_dir: Path, hf_repo: str) -> Iterator[None]:
+    """Mark the repo as downloading, for every process, until the block ends.
+
+    The hub locks one file only while it transfers it. This lock also covers the
+    time before, between and after the transfers.
+    """
+    from huggingface_hub.file_download import repo_folder_name
+
+    repo_folder = repo_folder_name(repo_id=hf_repo, repo_type="model")
+    path = _repo_locks_dir(models_dir, repo_folder) / f"{_PULL_LOCK_PREFIX}{uuid4().hex}.lock"
+    with removal_guard(models_dir, repo_folder):
+        pull = _acquire_if_possible(path)
+    try:
+        yield
+    finally:
+        pull.release()
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def repo_is_downloading(repo_dir: Path) -> bool:
+    """True while a download holds one of the file locks for *repo_dir*."""
+    for lock in _repo_locks_dir(repo_dir.parent, repo_dir.name).glob("*.lock"):
+        try:
+            with FileLock(extended_path(lock), timeout=0):
+                pass
+        except (OSError, NotImplementedError):  # held (Timeout), or the file system cannot say
+            return True
+    return False
 
 
 _WINDOWS_PATH_LIMIT = 255
@@ -253,9 +328,12 @@ def extended_path(path: Path, *, windows: bool = os.name == "nt") -> str:
 
 
 def _unreadable_cache(repo_dir: Path, exc: OSError) -> RuntimeError:
-    return RuntimeError(
-        f"Cannot read the model cache folder {repo_dir}: {exc.strerror or exc}. "
-        "Check that lilbee can read and write that folder."
+    return for_client(
+        RuntimeError(
+            f"Cannot read the model cache folder {repo_dir}: {exc.strerror or exc}. "
+            "Check that lilbee can read and write that folder."
+        ),
+        "Cannot read the model cache folder. Check that lilbee can read and write that folder.",
     )
 
 
@@ -294,9 +372,12 @@ def _raise_if_disk_exhausted(
         return  # the path went away with the failure; leave the original error
     if free >= _LOW_DISK_FLOOR:
         return
-    raise RuntimeError(
-        f"Ran out of disk space downloading {entry.hf_repo}: "
-        f"{_size_text(free)} free. {type(cause).__name__}: {cause}"
+    raise for_client(
+        RuntimeError(
+            f"Ran out of disk space downloading {entry.hf_repo}: "
+            f"{_size_text(free)} free. {type(cause).__name__}: {cause}"
+        ),
+        f"Ran out of disk space downloading {entry.hf_repo}: {_size_text(free)} free.",
     ) from None
 
 
@@ -335,7 +416,8 @@ def refused_by_offline_mode(refusal: BaseException) -> bool:
 RetryCallback = Callable[[int, int, str], None]
 """Receives (attempt, attempts, cause) when a failed attempt is about to repeat."""
 
-_RETRY_TEXT = "{cause}. Attempt {attempt} of {attempts} failed; trying again."
+_RETRY_TEXT = ". Attempt {attempt} of {attempts} failed; trying again."
+_RETRY_CAUSE_FOR_CLIENT = "The transfer failed"
 
 
 def retry_reporter(on_retry: Callable[[str], None] | None) -> RetryCallback | None:
@@ -344,7 +426,7 @@ def retry_reporter(on_retry: Callable[[str], None] | None) -> RetryCallback | No
         return None
 
     def report(attempt: int, attempts: int, cause: str) -> None:
-        on_retry(_RETRY_TEXT.format(cause=cause, attempt=attempt, attempts=attempts))
+        on_retry(joined(cause, _RETRY_TEXT.format(attempt=attempt, attempts=attempts)))
 
     return report
 
@@ -388,11 +470,16 @@ def _retry_transient(
             log.warning("%s (attempt %d/%d)", exc, attempt + 1, _TRANSFER_RETRIES + 1)
         if attempt < _TRANSFER_RETRIES:
             if on_retry is not None:
-                on_retry(attempt + 1, _TRANSFER_RETRIES + 1, str(last_error))
+                cause = split_text(str(last_error), _RETRY_CAUSE_FOR_CLIENT)
+                on_retry(attempt + 1, _TRANSFER_RETRIES + 1, cause)
             _backoff(_RETRY_BACKOFF_SECONDS * (attempt + 1), cancel)
-    raise RuntimeError(
-        f"{last_error}. The transfer failed {_TRANSFER_RETRIES + 1} times. Check the "
-        "network connection and retry; the files that finished are kept."
+    raise for_client(
+        RuntimeError(
+            f"{last_error}. The transfer failed {_TRANSFER_RETRIES + 1} times. Check the "
+            "network connection and retry; the files that finished are kept."
+        ),
+        "The download failed after retries. Check the network connection and retry; the files "
+        "that finished are kept.",
     ) from last_error
 
 
@@ -444,13 +531,18 @@ def download_url(
             if exc.response.status_code == HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE:
                 target.unlink(missing_ok=True)
             if exc.response.status_code in _PERMANENT_STATUSES:
-                raise RuntimeError(
-                    f"The server cannot give the file at {url} (HTTP {exc.response.status_code})."
+                raise for_client(
+                    RuntimeError(
+                        f"The server cannot give the file at {url} (HTTP "
+                        f"{exc.response.status_code})."
+                    ),
+                    f"The server cannot give the file (HTTP {exc.response.status_code}).",
                 ) from exc
             raise _TransientDownloadError(f"Transfer failed: {exc}") from None
         except OfflineModeIsEnabled as exc:
-            raise OfflineDownloadError(
-                f"Downloads are switched off, so {url} was not fetched."
+            raise for_client(
+                OfflineDownloadError(f"Downloads are switched off, so {url} was not fetched."),
+                "Downloads are switched off, so lilbee did not fetch the file.",
             ) from exc
         except (httpx2.RequestError, OSError) as exc:
             raise _TransientDownloadError(f"Transfer failed: {exc}") from None
@@ -531,21 +623,26 @@ def _hf_download_or_translate(entry: CatalogModel, config: DownloadConfig) -> Pa
     except TaskCancelledError:
         raise
     except GatedRepoError:
-        raise PermissionError(
-            gated_repo_message(entry.hf_repo, token_set=bool(config.token))
+        raise for_client(
+            PermissionError(gated_repo_message(entry.hf_repo, token_set=bool(config.token)))
         ) from None
     except RepositoryNotFoundError:
-        raise RuntimeError(f"Repository {entry.hf_repo!r} not found on HuggingFace.") from None
+        raise for_client(
+            RuntimeError(f"Repository {entry.hf_repo!r} not found on HuggingFace.")
+        ) from None
     except EntryNotFoundError:
-        raise RuntimeError(_missing_file_message(entry.hf_repo, config.filename)) from None
+        raise for_client(
+            RuntimeError(_missing_file_message(entry.hf_repo, config.filename))
+        ) from None
     except httpx2.TransportError as exc:
         raise _TransientDownloadError(network_error_message(entry.hf_repo, exc)) from None
     except OSError as exc:
         raise _TransientDownloadError(f"I/O error downloading {entry.hf_repo}: {exc}") from None
     except Exception as exc:
         _raise_if_disk_exhausted(entry, config, exc)
-        raise RuntimeError(
-            f"Failed to download {entry.hf_repo}: {type(exc).__name__}: {exc}"
+        raise for_client(
+            RuntimeError(f"Failed to download {entry.hf_repo}: {type(exc).__name__}: {exc}"),
+            f"Failed to download {entry.hf_repo}.",
         ) from None
 
 
@@ -605,17 +702,18 @@ def download_model(
     # circular: download -> download_process via fetch_model_files
     from lilbee.catalog.download_process import download_in_subprocess
 
-    dest = download_in_subprocess(
-        entry,
-        models_dir,
-        token,
-        engine,
-        on_progress=on_progress,
-        on_retry=on_retry,
-        cancel=_NEVER_CANCELLED if cancel is None else cancel,
-    )
-    if on_complete is not None:
-        on_complete(entry, dest)
+    with _pull_lock(models_dir, entry.hf_repo):
+        dest = download_in_subprocess(
+            entry,
+            models_dir,
+            token,
+            engine,
+            on_progress=on_progress,
+            on_retry=on_retry,
+            cancel=_NEVER_CANCELLED if cancel is None else cancel,
+        )
+        if on_complete is not None:
+            on_complete(entry, dest)
     return dest
 
 
@@ -686,7 +784,9 @@ def plan_pull(
         files = _format_files(entry, models_dir, token, on_probe, on_retry)
         return PullPlan(entry.hf_repo, files)
     if engine is None:
-        raise RuntimeError(f"A GGUF download needs an engine to pick the file: {entry.hf_repo}")
+        raise for_client(
+            RuntimeError(f"A GGUF download needs an engine to pick the file: {entry.hf_repo}")
+        )
     filename = resolve_filename(entry, engine, can_load=engine_load_check(engine, token))
     files = _gguf_files(entry.hf_repo, models_dir, filename, on_probe)
     return PullPlan(
@@ -723,7 +823,7 @@ def _require_room(plan: PullPlan, models_dir: Path) -> None:
     """
     message = preflight(plan, models_dir)
     if message is not None:
-        raise RuntimeError(message)
+        raise for_client(RuntimeError(message))
 
 
 def fetch_model_files(
@@ -838,7 +938,7 @@ def _format_files(
     """The selected file set of a non-GGUF *entry*, entry file first."""
     selected = select_files(entry.format, _repo_sibling_files(entry.hf_repo))
     if not selected:
-        raise RuntimeError(f"No {entry.format} model files found in {entry.hf_repo}")
+        raise for_client(RuntimeError(f"No {entry.format} model files found in {entry.hf_repo}"))
     if SAFETENSORS_INDEX in selected:
         index = _hub_file(entry.hf_repo, models_dir, SAFETENSORS_INDEX, on_probe)
         # Its own check first: a held index has nothing to fetch, so both steps pass it through.
@@ -939,7 +1039,8 @@ def download_mmproj(
     if projector is None:
         return None
     _require_room(PullPlan(entry.hf_repo, projector=projector), models_dir)
-    return _transfer(entry, models_dir, hf_token(), (projector,), on_progress, None, cancel)[0]
+    with _pull_lock(models_dir, entry.hf_repo):
+        return _transfer(entry, models_dir, hf_token(), (projector,), on_progress, None, cancel)[0]
 
 
 class ListingOfflineError(RuntimeError):
@@ -964,7 +1065,9 @@ def _model_info(hf_repo: str, timeout: float) -> ModelInfo:
     try:
         return HfApi().model_info(hf_repo, timeout=timeout, token=token)
     except GatedRepoError as exc:
-        raise PermissionError(gated_repo_message(hf_repo, token_set=bool(token))) from exc
+        raise for_client(
+            PermissionError(gated_repo_message(hf_repo, token_set=bool(token)))
+        ) from exc
     except RepositoryNotFoundError as exc:
         if token:
             reason = (
@@ -975,16 +1078,18 @@ def _model_info(hf_repo: str, timeout: float) -> ModelInfo:
                 f"Repository {hf_repo!r} is missing, private or gated on HuggingFace. "
                 "Set HF_TOKEN to get access if it exists."
             )
-        raise ListingFailedError(reason) from exc
+        raise for_client(ListingFailedError(reason)) from exc
     except HfHubHTTPError as exc:
-        raise ListingFailedError(f"Cannot query files for {hf_repo}: {exc}") from exc
+        raise for_client(ListingFailedError(f"Cannot query files for {hf_repo}: {exc}")) from exc
     except (OfflineModeIsEnabled, httpx2.TransportError) as exc:
-        raise ListingOfflineError(
-            f"Cannot reach HuggingFace to list the files of {hf_repo}. "
-            f"Connect to the network, or turn offline mode off, and pull again. ({exc})"
+        raise for_client(
+            ListingOfflineError(
+                f"Cannot reach HuggingFace to list the files of {hf_repo}. "
+                f"Connect to the network, or turn offline mode off, and pull again. ({exc})"
+            )
         ) from exc
     except Exception as exc:
-        raise ListingFailedError(f"Cannot query files for {hf_repo}: {exc}") from exc
+        raise for_client(ListingFailedError(f"Cannot query files for {hf_repo}: {exc}")) from exc
 
 
 def repo_role(hf_repo: str) -> WorkerRole | None:
@@ -1026,6 +1131,12 @@ def _mmproj_rank(filename: str) -> tuple[bool, str]:
     return (quant_label(filename) not in FLOAT_QUANTS, filename)
 
 
+def pick_projector(names: Iterable[str], pattern: str = DEFAULT_MMPROJ_PATTERN) -> str | None:
+    """The projector among the repo files *names* that a pull fetches; None without one."""
+    matches = [name for name in names if fnmatch.fnmatch(name, pattern)]
+    return min(matches, key=_mmproj_rank) if matches else None
+
+
 class ProjectorListingError(RuntimeError):
     """The Hub listing that names a repo's projector could not be read."""
 
@@ -1037,12 +1148,14 @@ def _resolve_mmproj_filename(hf_repo: str, pattern: str) -> str | None:
     try:
         names = _repo_sibling_files(hf_repo, timeout=PROJECTOR_LISTING_TIMEOUT)
     except (PermissionError, RuntimeError) as exc:
-        raise ProjectorListingError(
-            f"Could not look for the vision projector of {hf_repo}: {str(exc).rstrip('.')}. "
-            "Run the pull again to fetch it."
+        raise for_client(
+            ProjectorListingError(
+                f"Could not look for the vision projector of {hf_repo}: "
+                + str(exc).rstrip(".")
+                + ". Run the pull again to fetch it."
+            )
         ) from exc
-    matches = [name for name in names if fnmatch.fnmatch(name, pattern)]
-    return min(matches, key=_mmproj_rank) if matches else None
+    return pick_projector(names, pattern)
 
 
 def engine_load_check(engine: EngineAdapter, token: HfToken) -> LoadCheck:
@@ -1070,7 +1183,7 @@ def _load_refusal(
 def _is_full_model(hf_repo: str, filename: str) -> bool:
     """Whether the header of *filename* is that of a model that answers on its own."""
     header = file_header(hf_repo, filename)
-    return header.is_model and not is_drafter_arch(header.architecture)
+    return header.is_model and not is_drafter_file(header, filename)
 
 
 def resolve_filename(
@@ -1080,8 +1193,8 @@ def resolve_filename(
 
     Quant labels only order the candidates. A file whose header calls it a
     projector or an adapter is never the model, so a repo that labels its
-    projector ``Q8_0`` cannot install it as one. A file whose header calls it a
-    drafter is fetched only when the repo holds no other model.
+    projector ``Q8_0`` cannot install it as one. Nor is a drafter, so a repo that
+    holds only drafters is refused.
 
     *can_load* is the engine's verdict on one file, supplied by the layer that
     owns the engine. It runs last because it is the expensive question, and it
@@ -1097,14 +1210,14 @@ def resolve_filename(
         PermissionError: the repo is gated and needs authentication.
         UnsupportedQuantError: every candidate carries weights the engine cannot
             decode; the first such refusal is re-raised, naming its file.
-        RuntimeError: the repo listing failed, or it holds no model weights.
+        RuntimeError: the repo listing failed, or it holds no full model.
     """
     named = entry.gguf_filename
     if WILDCARD not in named and _is_full_model(entry.hf_repo, named):
         return named
     unsupported: str | None = None
     refused: UnsupportedQuantError | None = None
-    drafter: str | None = None
+    drafter = False
     siblings = _repo_sibling_files(entry.hf_repo)
     host = runnable.session_host()
     engines = runnable.verdict_engines(host, engine)
@@ -1113,8 +1226,8 @@ def resolve_filename(
         header = file_header(entry.hf_repo, candidate)
         if not header.is_model:
             continue
-        if is_drafter_arch(header.architecture):
-            drafter = drafter or candidate
+        if is_drafter_file(header, candidate):
+            drafter = True
             continue
         declared = DeclaredArch(gguf=header.architecture)
         if classify(declared, role, engines, host) is ModelCompat.UNSUPPORTED:
@@ -1128,9 +1241,9 @@ def resolve_filename(
         return unsupported
     if refused is not None:
         raise refused
-    if drafter is not None:
-        return drafter
-    raise RuntimeError(_no_gguf_message(entry.hf_repo, siblings))
+    if drafter:
+        raise for_client(RuntimeError(_drafter_only_message(entry.hf_repo)))
+    raise for_client(RuntimeError(_no_gguf_message(entry.hf_repo, siblings)))
 
 
 _ADAPTER_BASE_TAG = "base_model:adapter:"
@@ -1162,6 +1275,14 @@ def _adapter_message(message: str, tags: list[str]) -> str:
     return f"{message}. It holds a LoRA adapter, not a model. Pull {target} instead."
 
 
+def _drafter_only_message(hf_repo: str) -> str:
+    """The refusal for a repo whose only model files are drafters."""
+    return (
+        f"{hf_repo} holds only a drafter, a file that speeds up another model and cannot "
+        "answer alone. Pick a repository with a full model."
+    )
+
+
 def _no_gguf_message(hf_repo: str, siblings: list[str]) -> str:
     """The refusal for a repo with no GGUF weights, naming the ref that pulls its folder."""
     message = f"No GGUF model weights found in {hf_repo}"
@@ -1179,8 +1300,13 @@ def _no_gguf_message(hf_repo: str, siblings: list[str]) -> str:
     fmt = ModelFormat.MLX if ModelFormat.MLX in formats_from_tags(tags) else ModelFormat.SAFETENSORS
     ref = ModelRef(hf_repo, "", fmt).canonical
     return (
-        f"{message}. It holds {fmt} weights: pull them with 'lilbee model pull {ref}' "
-        "(or POST /api/models/pull)."
+        f"{message}. It holds {fmt} weights: "
+        + remedy(
+            Step.DOWNLOAD_WEIGHTS,
+            f"pull them with 'lilbee model pull {ref}' (or POST /api/models/pull)",
+            ref=ref,
+        )
+        + "."
     )
 
 
@@ -1242,9 +1368,11 @@ def fetch_remote_file(hf_repo: str, filename: str) -> RemoteFile:
     try:
         size, blob = _hf_file_metadata(hf_repo, filename, token)
     except RemoteEntryNotFoundError:
-        raise RuntimeError(_missing_file_message(hf_repo, filename)) from None
+        raise for_client(RuntimeError(_missing_file_message(hf_repo, filename))) from None
     except GatedRepoError:
-        raise PermissionError(gated_repo_message(hf_repo, token_set=bool(token))) from None
+        raise for_client(
+            PermissionError(gated_repo_message(hf_repo, token_set=bool(token)))
+        ) from None
     except HUB_READ_ERRORS:
         return RemoteFile(size=_SIZE_UNKNOWN, blob=None)
     return RemoteFile(size=size or _SIZE_UNKNOWN, blob=blob)

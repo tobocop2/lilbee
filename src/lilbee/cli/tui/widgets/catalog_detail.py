@@ -2,7 +2,7 @@
 
 Focus-following: the catalog screen wires ``ModelGrid.Highlighted`` to
 ``CatalogDetailDrawer.update_for_row``. The drawer renders the focused
-row's name, fit chip, every size variant with its per-variant fit, the
+row's name, fit chip, every size variant, the
 license, and a description preview. Visibility toggles via the
 ``-collapsed`` CSS class so width changes are a single layout pass.
 """
@@ -32,7 +32,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     LocalCatalogRow,
     SizeVariant,
 )
-from lilbee.cli.tui.widgets.catalog_card_shared import _render_fit_pill
+from lilbee.cli.tui.widgets.catalog_card_shared import _render_fit_line
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -102,8 +102,10 @@ class CatalogDetailDrawer(Vertical):
     def _render_local(self, row: LocalCatalogRow, installed_ref: str | None = None) -> None:
         self.query_one("#catalog-detail-name", Static).update(row.name)
         fit_widget = self.query_one("#catalog-detail-fit", Static)
-        if row.fit is not None:
-            fit_widget.update(_render_fit_pill(row.fit))
+        if row.unchecked:
+            fit_widget.update(msg.CATALOG_NOT_CHECKED)
+        elif row.fit is not None:
+            fit_widget.update(_render_fit_line(row.fit))
         else:
             fit_widget.update("")
         sizes = self.query_one("#catalog-detail-sizes", Static)
@@ -136,8 +138,7 @@ def _render_sizes_block(variants: list[SizeVariant]) -> str:
         return ""
     lines = ["Sizes"]
     for v in variants:
-        suffix = f"  {_fit_glyph(v.fit)}" if v.fit is not None else ""
-        lines.append(f"  {v.label}  {v.size_gb:.1f} GB{suffix}")
+        lines.append(f"  {v.label}  {v.size_gb:.1f} GB")
     return "\n".join(lines)
 
 
@@ -206,7 +207,8 @@ def _format_engine(
     name = _engine_name(installed_ref or replace(model, format=fmt).pull_ref)
     if name is not None:
         return engine_mark(name)
-    options = engine_service.engine_options(replace(model, format=fmt).pull_ref)
+    picked = replace(model, format=fmt)
+    options = engine_service.engine_options(picked.pull_ref, declared=picked.declared)
     missing = [o for o in options if o.name != AUTO and not o.installed]
     if not missing:
         return Content(msg.CATALOG_FORMAT_NO_ENGINE)

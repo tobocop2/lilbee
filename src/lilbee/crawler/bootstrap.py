@@ -14,6 +14,7 @@ from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
 from lilbee._frozen import is_frozen
+from lilbee.core.client_text import client_text, for_client, split_text
 from lilbee.runtime.progress import (
     DetailedProgressCallback,
     EventType,
@@ -298,7 +299,7 @@ def _resolve_playwright_runner() -> tuple[list[str], dict[str, str]]:
     try:
         from playwright._impl._driver import compute_driver_executable, get_driver_env
     except ImportError as exc:
-        raise CrawlerBrowserError(_PLAYWRIGHT_MISSING_HINT) from exc
+        raise for_client(CrawlerBrowserError(_PLAYWRIGHT_MISSING_HINT)) from exc
     try:
         driver_exe, driver_cli = compute_driver_executable()
     except Exception:
@@ -349,7 +350,7 @@ async def bootstrap_chromium(
             "If no other lilbee process is installing, retry."
         )
         _emit_setup_done(on_progress, success=False, error=message)
-        raise CrawlerBrowserError(message) from exc
+        raise for_client(CrawlerBrowserError(message)) from exc
     try:
         # The install we were queued behind may have been the one we needed.
         if chromium_installed():
@@ -367,7 +368,8 @@ async def _install_chromium(on_progress: DetailedProgressCallback | None) -> Non
     try:
         runner, runner_env = _resolve_playwright_runner()
     except CrawlerBrowserError as exc:
-        _emit_setup_done(on_progress, success=False, error=str(exc))
+        reason = split_text(str(exc), client_text(exc))
+        _emit_setup_done(on_progress, success=False, error=reason)
         raise
 
     proc = await asyncio.create_subprocess_exec(
@@ -398,8 +400,11 @@ async def _install_chromium(on_progress: DetailedProgressCallback | None) -> Non
 
     if returncode != 0:
         tail = "\n".join(stderr_tail[-10:]) or f"exit code {returncode}"
-        _emit_setup_done(on_progress, success=False, error=tail)
-        raise CrawlerBrowserError(f"Chromium bootstrap failed (exit {returncode}): {tail}")
+        words = f"Chromium bootstrap failed (exit {returncode}). Check the server logs for details."
+        _emit_setup_done(on_progress, success=False, error=split_text(tail, words))
+        raise for_client(
+            CrawlerBrowserError(f"Chromium bootstrap failed (exit {returncode}): {tail}"), words
+        )
 
     _emit_setup_done(on_progress, success=True, error=None)
 

@@ -4,12 +4,20 @@ import logging
 
 import numpy as np
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import Config, cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.core.vectors import Vector
 from lilbee.modelhub.install_state import InstallState, install_state
 from lilbee.modelhub.registry import ModelRegistry
-from lilbee.providers.base import EmbeddingOverflowError, LLMProvider, ProviderError
+from lilbee.providers.base import (
+    EmbeddingModelChangedError,
+    EmbeddingOverflowError,
+    LLMProvider,
+    ProviderError,
+)
+from lilbee.providers.local_servers import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, listing_contains, parse_model_ref
 from lilbee.providers.truncation import note_char_cut
 from lilbee.retrieval.embedding_profiles import EmbeddingProfile, resolve_embedding_profile
@@ -20,7 +28,7 @@ log = logging.getLogger(__name__)
 
 def _remote_sees_model(ref: ProviderModelRef, provider: LLMProvider) -> bool:
     try:
-        available = provider.list_models()
+        available = provider.list_models(server=local_server_for_key(ref.provider))
     except Exception:
         log.debug("provider list_models failed during availability check", exc_info=True)
         return False
@@ -100,24 +108,35 @@ class Embedder:
     def validate_vector(self, vector: Vector) -> None:
         """Validate embedding vector dimension and values."""
         if len(vector) != self._config.embedding_dim:
-            raise ValueError(
-                f"Embedding dimension mismatch: expected {self._config.embedding_dim}, "
-                f"got {len(vector)}. The embedding model changed width, so re-embed the "
-                "index under it: run `lilbee rebuild` (CLI), `/rebuild` (TUI), "
-                "POST /api/sync with force_rebuild true (REST), or the sync tool "
-                "with force_rebuild true (MCP)."
+            raise for_client(
+                ValueError(
+                    f"Embedding dimension mismatch: expected {self._config.embedding_dim}, "
+                    f"got {len(vector)}. The embedding model changed width, so re-embed the "
+                    "index under it: run "
+                    + remedy(
+                        Step.REBUILD,
+                        "`lilbee rebuild` (CLI), `/rebuild` (TUI), "
+                        "POST /api/sync with force_rebuild true (REST), or the sync tool "
+                        "with force_rebuild true (MCP)",
+                    )
+                    + "."
+                )
             )
         arr = np.asarray(vector, dtype=np.float64)
         bad = np.where(~np.isfinite(arr))[0]
         if bad.size:
             i = int(bad[0])
-            raise ValueError(f"Embedding contains invalid value at index {i}: {vector[i]}")
+            raise for_client(
+                ValueError(f"Embedding contains invalid value at index {i}: {vector[i]}")
+            )
 
     def adopt_served_width(self, probe: str) -> None:
         """Set ``embedding_dim`` to the width of the vector one embed call of *probe* returns."""
         vectors = self._provider.embed([self._profile().doc_prefix + probe])
         if not vectors or not len(vectors[0]):
-            raise ValueError("The embedding model returned no vector for the width probe.")
+            raise for_client(
+                ValueError("The embedding model returned no vector for the width probe.")
+            )
         self._config.embedding_dim = len(vectors[0])
 
     def validate_model(self) -> bool:
@@ -194,7 +213,7 @@ class Embedder:
             return self._provider.embed(batch)
         except ProviderError as exc:
             if exc.repeats_on_retry:
-                raise EmbeddingOverflowError(str(exc), kind=exc.kind) from exc
+                raise for_client(EmbeddingOverflowError(str(exc), kind=exc.kind)) from exc
             raise
 
     def _embed_with(
@@ -208,9 +227,12 @@ class Embedder:
         """Adaptive-batched embed of *texts*, each prefixed (query/document instruction).
 
         Fires ``embed`` progress events per batch when *on_progress* is provided.
+        Raises ``EmbeddingModelChangedError`` when the setting names another model after
+        the last batch than before the first.
         """
         if not texts:
             return []
+        model = self._config.embedding_model
         total_chunks = len(texts)
         max_batch_chars = self.batch_char_budget
         # A provider with a token cap cuts to it; the character cut guards only one without.
@@ -241,6 +263,10 @@ class Embedder:
             EventType.EMBED,
             EmbedEvent(file=source, chunk=len(vectors), total_chunks=total_chunks),
         )
+        if self._config.embedding_model != model:
+            raise EmbeddingModelChangedError(
+                "The embedding model changed while lilbee read the text. Try again."
+            )
         for vec in vectors:
             self.validate_vector(vec)
         return vectors

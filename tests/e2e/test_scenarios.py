@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -128,7 +129,7 @@ def test_only_the_first_tui_step_may_name_the_terminal_command() -> None:
         (_raw(steps=[{"kind": "cli"}]), "a cli step needs argv"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "tab": 1}]), "unknown key 'tab'"),
         (_raw(steps=[{"kind": "cli", "argv": ["a"], "expect": {"x": 1}}]), "unknown key 'x'"),
-        (_raw(steps=[{"kind": "tui"}]), "a tui step needs keys or wait_for"),
+        (_raw(steps=[{"kind": "tui"}]), "a tui step needs keys, wait_for or first_card"),
         (
             _raw(steps=[{"kind": "tui", "wait_for": "x", "keys": ["a"], "size": [1]}]),
             "size must be",
@@ -337,6 +338,14 @@ def test_a_selection_that_matches_no_scenario_is_an_error() -> None:
         _selected(load_scenarios(), "no-such-scenario:*")
 
 
+def test_the_new_user_run_installs_a_first_card_only_once_it_fits() -> None:
+    (new_user,) = _selected(load_scenarios(), "new-user:*")
+    steps = {step.name: (before, step) for before, step in pairwise(new_user.steps)}
+    for name in ("install-first-chat-pick", "install-first-embedding-pick"):
+        before, step = steps[name]
+        assert (before.first_card, before.keys, step.keys) == ("fits", (), ("Enter",))
+
+
 def test_a_selection_names_its_scenarios() -> None:
     assert [s.id for s in _selected(load_scenarios(), "new-user:*")] == [
         "new-user:empty-library-to-answer"
@@ -424,6 +433,12 @@ def test_a_setup_takes_the_recorded_hub_unless_it_names_the_live_one() -> None:
     assert parse_scenario(_raw(setup={"hub": "live"}), SOURCE).setup.hub is HubSource.LIVE
     with pytest.raises(ScenarioError, match="hub must be recorded or live"):
         parse_scenario(_raw(setup={"hub": "offline"}), SOURCE)
+
+
+def test_a_broken_model_needs_the_recorded_hub() -> None:
+    assert parse_scenario(_raw(setup={"broken_model": "a/b"}), SOURCE).setup.broken_model == "a/b"
+    with pytest.raises(ScenarioError, match="broken_model needs the recorded hub"):
+        parse_scenario(_raw(setup={"broken_model": "a/b", "hub": "live"}), SOURCE)
 
 
 def test_a_step_that_waits_for_a_text_to_leave_needs_keys_and_the_text() -> None:

@@ -79,7 +79,8 @@ def read_legacy_records(data_root: Path) -> dict[str, HeldRecord]:
         text = reason if isinstance(reason, str) else None
         kind = _kind(kinds.get(name), marker, text)
         shown = REMOVED_REASON if kind is HeldOut.REMOVED else text or _DEFAULT_REASON
-        records[name] = HeldRecord(kind, marker, shown)
+        client = REMOVED_REASON if kind is HeldOut.REMOVED else ""
+        records[name] = HeldRecord(kind, marker, shown, client_reason=client)
     return records
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
@@ -389,13 +390,19 @@ def _run_parser(argv: list[str], path_str: str) -> str:
     that cannot start, times out or is killed runs again.
     """
     if not starts_with_gguf_magic(Path(path_str)):
-        raise ProviderError(
-            f"Could not size the model '{path_str}': it is not a GGUF file.",
-            kind=ProviderErrorKind.BAD_REQUEST,
+        raise for_client(
+            ProviderError(
+                f"Could not size the model '{path_str}': it is not a GGUF file.",
+                kind=ProviderErrorKind.BAD_REQUEST,
+            ),
+            f"Could not size the model '{Path(path_str).name}': it is not a GGUF file.",
         )
-    failed = ProviderError(
-        f"Could not size the model '{path_str}': the memory estimator failed to run.",
-        kind=ProviderErrorKind.SERVER,
+    failed = for_client(
+        ProviderError(
+            f"Could not size the model '{path_str}': the memory estimator failed to run.",
+            kind=ProviderErrorKind.SERVER,
+        ),
+        f"Could not size the model '{Path(path_str).name}': the memory estimator failed to run.",
     )
     files, parser = _files_read(argv, Path(path_str)), Path(argv[0])
     sizing = _FLAG_RAW not in argv
@@ -497,9 +504,13 @@ def _readable_tensors(path_str: str) -> Iterator[None]:
     try:
         yield
     except (ValueError, KeyError, TypeError) as exc:
-        raise ProviderError(
-            f"Could not size the model '{path_str}': the estimator returned unreadable output.",
-            kind=ProviderErrorKind.SERVER,
+        raise for_client(
+            ProviderError(
+                f"Could not size the model '{path_str}': the estimator returned unreadable output.",
+                kind=ProviderErrorKind.SERVER,
+            ),
+            f"Could not size the model '{Path(path_str).name}': the estimator returned unreadable "
+            "output.",
         ) from exc
 
 
@@ -568,9 +579,13 @@ def _cached_attention_shape(
         }
         return _shape_from_entries(entries)
     except (ValueError, KeyError, TypeError) as exc:
-        raise ProviderError(
-            f"Could not size the model '{path_str}': the estimator returned unreadable output.",
-            kind=ProviderErrorKind.SERVER,
+        raise for_client(
+            ProviderError(
+                f"Could not size the model '{path_str}': the estimator returned unreadable output.",
+                kind=ProviderErrorKind.SERVER,
+            ),
+            f"Could not size the model '{Path(path_str).name}': the estimator returned unreadable "
+            "output.",
         ) from exc
 
 
@@ -643,8 +658,11 @@ def _parse_estimate(
             ),
         )
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise ProviderError(
-            f"Could not size the model '{path_str}': unexpected estimator output "
-            f"({type(exc).__name__}: {exc}).",
-            kind=ProviderErrorKind.SERVER,
+        raise for_client(
+            ProviderError(
+                f"Could not size the model '{path_str}': unexpected estimator output "
+                f"({type(exc).__name__}: {exc}).",
+                kind=ProviderErrorKind.SERVER,
+            ),
+            f"Could not size the model '{Path(path_str).name}': unexpected estimator output.",
         ) from exc

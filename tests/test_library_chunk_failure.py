@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.providers.base import ProviderError
 from tests._library_instance import (
@@ -36,7 +37,7 @@ def test_a_file_whose_boundary_embed_fails_is_failed_and_indexed_by_the_next_syn
     assert sorted(first.failed) == ["notes.txt", "other.txt"]
     assert first.skipped == []
     assert all("could not be split into chunks" in why for why in first.reasons.values())
-    assert all("The embedding server is gone." in why for why in first.reasons.values())
+    assert all("The embedding server is gone." in full_text(why) for why in first.reasons.values())
 
     provider.embed.side_effect = fake_vectors
     assert sorted(bee.sync().added) == ["notes.txt", "other.txt"]

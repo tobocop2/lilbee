@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import os
 import sys
+import urllib.error
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, ClassVar
@@ -22,6 +24,10 @@ from tests.e2e.terminal import StepFailure
 LISTING = "https://huggingface.co/api/models?search=GGUF&limit=2"
 FILE_URL = "https://cas.gcp.cdn.hf.co/blob/ab?X-Amz-Signature=one"
 RESOLVE_URL = "https://huggingface.co/a/b/resolve/main/m.gguf"
+JUDGED_REPO, HEADER_BYTES = next(iter(hub_store.JUDGED_MODELS.items()))
+JUDGED_URL = f"https://huggingface.co/{JUDGED_REPO}/resolve/main/m.gguf"
+SIZES_URL = "https://huggingface.co/api/models/{}?blobs=true"
+CONFIG_URL = "https://huggingface.co/a/b/resolve/main/config.json"
 
 # Read at import, before a fixture replaces it.
 BROWSERS_OF_THE_RUN = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
@@ -90,7 +96,58 @@ def test_the_description_of_a_repository_is_recorded(tmp_path: Path) -> None:
     assert answer.body == b"# Words"
 
 
-@pytest.mark.parametrize("url", [FILE_URL, RESOLVE_URL])
+@pytest.mark.parametrize(("url", "size"), [(JUDGED_URL, HEADER_BYTES + 1), (RESOLVE_URL, 1)])
+def test_only_the_header_of_a_judged_model_file_is_recorded(
+    tmp_path: Path, url: str, size: int
+) -> None:
+    with pytest.raises(hub_store.Unrecordable, match="is a file download"):
+        hub_store.save(tmp_path, f"GET {url}", _answer(206, bytes(size)))
+    assert hub_store.load(tmp_path, f"GET {url}") is None
+    hub_store.save(tmp_path, f"GET {JUDGED_URL}", _answer(206, bytes(HEADER_BYTES)))
+    kept = hub_store.load(tmp_path, f"GET {JUDGED_URL}")
+    assert kept == _answer(206, bytes(HEADER_BYTES))
+
+
+def _part(wanted: str, method: str = "GET") -> hub_store.Answer:
+    """The answer to a read of a 100-byte model file whose first 10 bytes are kept."""
+    kept = _answer(206, b"0123456789", **{"content-range": "bytes 0-9/100"})
+    return hub_store.file_answer(kept, method, wanted)
+
+
+def test_a_read_inside_the_kept_start_of_a_model_file_gets_those_bytes() -> None:
+    answer = _part("bytes=2-5")
+    assert answer == hub_store.Answer(206, {"content-range": "bytes 2-5/100"}, b"2345")
+
+
+@pytest.mark.parametrize(
+    ("wanted", "span", "body"),
+    [
+        ("bytes=8-11", "bytes 8-11/100", b"89\0\0"),
+        ("bytes=98-500", "bytes 98-99/100", b"\0\0"),
+        ("bytes=95-", "bytes 95-99/100", bytes(5)),
+    ],
+)
+def test_zeros_stand_for_the_weights_after_a_whole_header(
+    wanted: str, span: str, body: bytes
+) -> None:
+    assert _part(wanted) == hub_store.Answer(206, {"content-range": span}, body)
+
+
+@pytest.mark.parametrize("wanted", ["bytes=100-120", ""])
+def test_a_read_that_names_no_bytes_of_a_model_file_fails(wanted: str) -> None:
+    assert _part(wanted).status == 404
+
+
+def test_a_head_request_for_a_model_file_gets_its_size() -> None:
+    answer = _part("", method="HEAD")
+    assert (answer.status, answer.headers["content-length"], answer.body) == (200, "100", b"")
+
+
+def test_a_model_file_that_the_hub_refused_stays_refused() -> None:
+    assert hub_store.file_answer(_answer(401), "GET", "bytes=0-5").status == 401
+
+
+@pytest.mark.parametrize("url", [FILE_URL, CONFIG_URL])
 @pytest.mark.parametrize("status", [200, 206, 302, 403])
 def test_a_file_download_of_any_size_is_not_recorded(tmp_path: Path, url: str, status: int) -> None:
     key = hub_store.request_key("GET", url)
@@ -156,7 +213,7 @@ class _Hub:
     env: ClassVar[dict[str, str]] = {"HTTPS_PROXY": "http://proxy"}
     checked: ClassVar[list[Path]] = []
 
-    def __init__(self, scenario_id: str, work: Path) -> None:
+    def __init__(self, scenario_id: str, work: Path, *, broken_model: str) -> None:
         self.work = work
 
     def __enter__(self) -> _Hub:
@@ -223,7 +280,9 @@ class _Response:
         return cls(status, content, headers)
 
 
-def _addon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bool) -> ModuleType:
+def _addon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bool, broken: str = ""
+) -> ModuleType:
     """The proxy addon, loaded beside stand-ins for the modules that the proxy gives it."""
     proxy_package = ModuleType("mitmproxy")
     proxy_package.__dict__["http"] = SimpleNamespace(Response=_Response, HTTPFlow=object)
@@ -232,6 +291,7 @@ def _addon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bool) -> Mod
     monkeypatch.setenv(hub_store.DIR_ENV, str(tmp_path / "answers"))
     monkeypatch.setenv(hub_store.FAILURES_ENV, str(tmp_path / "failures.txt"))
     monkeypatch.setenv(hub_store.RECORD_ENV, "1" if record else "")
+    monkeypatch.setenv(hub_store.BROKEN_ENV, broken)
     spec = importlib.util.spec_from_file_location("hub_addon_under_test", hub.ADDON)
     assert spec is not None
     assert spec.loader is not None
@@ -240,8 +300,11 @@ def _addon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bool) -> Mod
     return addon
 
 
-def _flow(url: str, method: str = "GET", response: _Response | None = None) -> Any:
-    request = SimpleNamespace(method=method, pretty_url=url)
+def _flow(
+    url: str, method: str = "GET", response: _Response | None = None, wanted: str = ""
+) -> Any:
+    headers = {"range": wanted} if wanted else {}
+    request = SimpleNamespace(method=method, pretty_url=url, headers=headers)
     return SimpleNamespace(request=request, response=response, metadata={})
 
 
@@ -292,13 +355,118 @@ def test_a_replay_saves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert hub_store.load(tmp_path / "answers", f"GET {LISTING}") is None
 
 
+class _FromHub(io.BytesIO):
+    """What the Hub sends for a part of a model file."""
+
+    status = 206
+    headers: ClassVar[dict[str, str]] = {"Content-Range": "bytes 0-65535/70000"}
+
+
+def test_a_recording_run_keeps_the_header_of_a_judged_model_and_answers_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=True)
+    asked: list[Any] = []
+
+    def urlopen(request: Any, timeout: float) -> _FromHub:
+        asked.append(request)
+        return _FromHub(b"GGUF".ljust(HEADER_BYTES + 1, b"x"))
+
+    monkeypatch.setattr(addon.urllib.request, "urlopen", urlopen)
+    for wanted, body in [("bytes=0-3", b"GGUF"), ("bytes=4-5", b"xx")]:
+        flow = _flow(JUDGED_URL, wanted=wanted)
+        addon.request(flow)
+        assert (flow.response.status_code, flow.response.content) == (206, body)
+    sizes = _flow(JUDGED_URL, "HEAD")
+    addon.request(sizes)
+    assert sizes.response.headers["content-length"] == "70000"
+    assert [r.get_header("Range") for r in asked] == [f"bytes=0-{HEADER_BYTES - 1}"]
+    kept = hub_store.load(tmp_path / "answers", f"GET {JUDGED_URL}")
+    assert kept is not None
+    assert len(kept.body) == HEADER_BYTES
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "failures"),
+    [
+        (
+            401,
+            404,
+            f"not recorded: GET {JUDGED_URL} is a file download\n"
+            f"no recorded answer: GET {JUDGED_URL}\n",
+        ),
+        (
+            429,
+            404,
+            f"not recorded: the Hub answered 429 to GET {JUDGED_URL}\n"
+            f"no recorded answer: GET {JUDGED_URL}\n",
+        ),
+    ],
+)
+def test_a_recording_run_keeps_no_refusal_of_a_judged_model_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, status: int, failures: str
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=True)
+    (tmp_path / "failures.txt").write_text("", encoding="utf-8")
+
+    def urlopen(request: Any, timeout: float) -> _FromHub:
+        raise urllib.error.HTTPError(JUDGED_URL, code, "no", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(addon.urllib.request, "urlopen", urlopen)
+    flow = _flow(JUDGED_URL, wanted="bytes=0-3")
+    addon.request(flow)
+    assert flow.response.status_code == status
+    assert (tmp_path / "failures.txt").read_text(encoding="utf-8") == failures
+
+
+@pytest.mark.parametrize(
+    ("url", "wanted"),
+    [(JUDGED_URL, "bytes=0-3"), (RESOLVE_URL, ""), (SIZES_URL.format(JUDGED_REPO), "")],
+)
+def test_a_replay_refuses_a_judged_model_or_a_download_that_was_not_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, wanted: str
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=False)
+    flow = _flow(url, wanted=wanted)
+    addon.request(flow)
+    assert flow.response.status_code == 404
+    failures = (tmp_path / "failures.txt").read_text(encoding="utf-8")
+    assert failures == f"no recorded answer: GET {url}\n"
+
+
+@pytest.mark.parametrize("record", [True, False])
+@pytest.mark.parametrize(
+    ("url", "wanted"), [(RESOLVE_URL, "bytes=0-3"), (SIZES_URL.format("a/b"), "")]
+)
+def test_the_hub_of_a_run_has_no_other_model_to_judge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, wanted: str, record: bool
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=record)
+    flow = _flow(url, wanted=wanted)
+    addon.request(flow)
+    assert flow.response.status_code == 404
+    addon.response(flow)
+    assert not (tmp_path / "failures.txt").exists()
+    assert not (tmp_path / "answers").exists()
+
+
+def test_a_replay_answers_for_the_broken_model_of_a_scenario(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    addon = _addon(tmp_path, monkeypatch, record=False, broken="a/b")
+    flow = _flow(RESOLVE_URL, wanted="bytes=0-255")
+    addon.request(flow)
+    assert flow.response.status_code == 206
+    assert flow.response.content == hub_store.broken_model().body.ljust(256, b"\0")
+
+
 def test_a_recording_run_reports_an_answer_that_it_cannot_keep(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     addon = _addon(tmp_path, monkeypatch, record=True)
-    addon.response(_flow(RESOLVE_URL, response=_Response(200, b"x", {})))
+    addon.response(_flow(CONFIG_URL, response=_Response(200, b"x", {})))
     failures = (tmp_path / "failures.txt").read_text(encoding="utf-8")
-    assert failures == f"not recorded: GET {RESOLVE_URL} is a file download\n"
+    assert failures == f"not recorded: GET {CONFIG_URL} is a file download\n"
 
 
 def test_every_recorded_answer_names_its_own_file() -> None:

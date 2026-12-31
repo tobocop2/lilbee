@@ -28,7 +28,7 @@ from lilbee.core.config import cfg
 from lilbee.data import export as export_mod
 from lilbee.data.export import DatasetFormat, load_page_dataset
 from lilbee.data.store import Store
-from lilbee.mcp_server import _CANCEL, export_dataset, set_http_mounted
+from lilbee.mcp_server import _CANCEL, export_dataset, init, set_http_mounted
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
 from tests._mcp_client import mcp_client
@@ -216,6 +216,21 @@ class TestTheFolderOfAnMcpExport:
         written = library / EXPORTS / "pages.jsonl"
         assert json.loads(reply.content[0].text)["output"] == str(written)
         assert _sources_in(written) == set(SOURCES)
+
+    def test_an_export_after_an_init_goes_into_the_library_of_the_project(
+        self, tmp_path, monkeypatch
+    ):
+        project = tmp_path / "project"
+        project.mkdir()
+        monkeypatch.setattr(svc_mod, "reset_services", lambda: None)
+
+        init(str(project))
+        result = export_dataset("pages.jsonl")
+
+        written = project / ".lilbee" / EXPORTS / "pages.jsonl"
+        assert Path(result["output"]) == written.resolve()
+        assert _sources_in(written) == set(SOURCES)
+        assert os.listdir(project) == [".lilbee"]
 
     async def test_a_client_session_cannot_name_a_path_outside(self, tmp_path, exports, outside):
         target = outside / "pages.jsonl"
@@ -470,8 +485,10 @@ class TestTheWordsOfAFailedExport:
         raise PermissionError(errno.EACCES, "Access is denied", self._PATH)
 
     def test_an_agent_reads_the_plain_path(self, monkeypatch):
-        monkeypatch.setattr(dataset_mod, "export_to_new_file", self._refuse)
-        assert export_dataset("pages.parquet")["error"] == self._WORDS
+        path = str(dataset_mod.exports_folder() / "pages\\1.parquet")
+        failure = PermissionError(errno.EACCES, "Access is denied", path)
+        monkeypatch.setattr(dataset_mod, "export_to_new_file", mock.Mock(side_effect=failure))
+        assert export_dataset("pages.parquet")["error"] == f"Access is denied: {path}"
 
     def test_the_command_prints_the_plain_path(self, monkeypatch):
         monkeypatch.setattr(dataset_mod, "export_to_path", self._refuse)

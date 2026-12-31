@@ -11,6 +11,7 @@ import pytest
 from litestar.testing import AsyncTestClient
 
 from lilbee.app.services import set_services
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client
 from lilbee.core.config import cfg
 from lilbee.core.security import PathTraversalError
 from lilbee.runtime.progress import EventType, WikiPageEvent, WikiPhase, WikiPhaseEvent
@@ -924,13 +925,15 @@ class TestWikiEnabled:
             resp = await client.post("/api/wiki/build", headers=_h())
         assert resp.status_code == 201
         events = _sse_events(resp.text)
-        assert events == [("error", {"message": "provider unreachable"})]
+        assert events == [("error", {"message": UNEXPECTED_FAILURE_MESSAGE})]
 
     async def test_build_stream_reports_a_build_with_no_pages_as_an_error_event(self, monkeypatch):
         from lilbee.wiki.stats import WikiBuildError
 
         def fake_build(config, on_progress, cancel):
-            raise WikiBuildError("No wiki pages were written: all 2 model calls failed.")
+            raise for_client(
+                WikiBuildError("No wiki pages were written: all 2 model calls failed.")
+            )
 
         monkeypatch.setattr("lilbee.server.handlers.wiki.run_full_build", fake_build)
         async with AsyncTestClient(_create_app()) as client:

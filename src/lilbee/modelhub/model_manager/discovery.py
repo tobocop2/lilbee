@@ -35,6 +35,7 @@ from lilbee.providers.local_servers.config_urls import (
 )
 from lilbee.providers.model_ref import format_remote_ref, matching_listed_ref
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
+from lilbee.providers.server_registry import is_loopback_url
 
 log = logging.getLogger(__name__)
 
@@ -43,8 +44,8 @@ _EMBEDDING_FAMILIES = frozenset({"bert", "nomic-bert", "e5", "bge"})
 _CLASSIFY_DEFAULT_TIMEOUT_S = 5.0
 
 
-@lru_cache(maxsize=1)
-def _discovery_client() -> httpx.Client:
+@lru_cache(maxsize=2)
+def _discovery_client(trust_env: bool) -> httpx.Client:
     """One shared client for the local-server discovery probes.
 
     ``httpx.get`` builds a fresh ``Client`` per call, and every ``Client``
@@ -52,16 +53,17 @@ def _discovery_client() -> httpx.Client:
     catalog re-runs discovery on tab activations and refreshes, which made
     ``ssl.create_default_context`` 16% of a real-terminal TUI py-spy session.
     One client builds it once and reuses connections between probes (same
-    pattern as the engine probes in ``fleet.swap_manager``). Unlike those
-    loopback-only probes, ``trust_env`` stays on: these base URLs are
-    user-configurable and a LAN server may sit behind a proxy.
+    pattern as the engine probes in ``fleet.swap_manager``). ``trust_env`` is off
+    for a server on this computer and on for a LAN server, which may sit behind a proxy.
+    Both read the certificate variables.
     """
-    return httpx.Client()
+    return httpx.Client(trust_env=trust_env, verify=httpx.create_ssl_context())
 
 
 def _http_get(url: str, *, timeout: float, headers: dict[str, str] | None = None) -> httpx.Response:
     """GET via the shared discovery client (module seam; tests stub here)."""
-    return _discovery_client().get(url, timeout=timeout, headers=headers)
+    client = _discovery_client(not is_loopback_url(url))
+    return client.get(url, timeout=timeout, headers=headers)
 
 
 def _classify_remote_task(name: str, family: str) -> ModelTask:
@@ -97,6 +99,16 @@ def classify_remote_models(
     wrong shape yields ``[]`` so read-only callers stay responsive when the
     backend is down. A list entry that is not an object is skipped.
     """
+    return ask_server_models(base_url, spec, timeout=timeout) or []
+
+
+def ask_server_models(
+    base_url: str,
+    spec: LocalServerSpec,
+    *,
+    timeout: float = _CLASSIFY_DEFAULT_TIMEOUT_S,
+) -> list[RemoteModel] | None:
+    """:func:`classify_remote_models`, but ``None`` when the server cannot be asked."""
     discover = _DISCOVERY_BY_KEY[spec.key]
     return discover(base_url, spec.display_name, timeout)
 
@@ -114,7 +126,7 @@ def classify_all_remote_models(
 
 def _discover_via_ollama_tags(
     base_url: str, provider: BackendName, timeout: float
-) -> list[RemoteModel]:
+) -> list[RemoteModel] | None:
     """Classify models from Ollama's ``/api/tags`` using family metadata."""
     try:
         resp = _http_get(f"{base_url}/api/tags", timeout=timeout)
@@ -122,10 +134,10 @@ def _discover_via_ollama_tags(
         raw_models = listing_entries(resp.json(), "models", "name")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
-        return []
+        return None
     if raw_models is None:
         log.debug("Unexpected reply shape from the model listing")
-        return []
+        return None
 
     result: list[RemoteModel] = []
     for model in raw_models:
@@ -152,7 +164,7 @@ def _discover_via_ollama_tags(
 
 def _discover_via_openai_models(
     base_url: str, provider: BackendName, timeout: float
-) -> list[RemoteModel]:
+) -> list[RemoteModel] | None:
     """Classify models from an OpenAI-compatible ``/v1/models`` endpoint.
 
     These servers report only ids (no family), so task detection runs off the
@@ -168,10 +180,10 @@ def _discover_via_openai_models(
         raw_models = listing_entries(resp.json(), "data", "id")
     except Exception:
         log.debug("Failed to classify remote models", exc_info=True)
-        return []
+        return None
     if raw_models is None:
         log.debug("Unexpected reply shape from the model listing")
-        return []
+        return None
 
     result: list[RemoteModel] = []
     for model in raw_models:
@@ -193,7 +205,7 @@ def _discover_via_openai_models(
 
 # Listing strategy per local-server routing key. Module-level so it stays a
 # single source of truth as servers are added to the registry.
-_DISCOVERY_BY_KEY: dict[str, Callable[[str, BackendName, float], list[RemoteModel]]] = {
+_DISCOVERY_BY_KEY: dict[str, Callable[[str, BackendName, float], list[RemoteModel] | None]] = {
     OLLAMA.key: _discover_via_ollama_tags,
     LM_STUDIO.key: _discover_via_openai_models,
 }
@@ -301,8 +313,8 @@ class KnownModelCache:
     def resolve(self, model: str) -> str | None:
         """Resolve *model* to its canonical ref, or None if unknown.
 
-        Accepts the canonical ref with its repo in any letter case, an Ollama
-        ``name:tag`` shorthand, and the clean
+        Accepts the canonical ref with its repo in any letter case, the ref of a local
+        server by that server's own name rule, an Ollama ``name:tag`` shorthand, and the clean
         agent-facing id (:func:`agent_model_id`) an agent config pins in place of
         the full GGUF path, and an absolute path to a GGUF file on disk, which the
         fleet loads without a manifest. The clean id resolves only when exactly one known ref
@@ -317,9 +329,9 @@ class KnownModelCache:
         if install_state(model, get_services().registry) is InstallState.LOOSE_FILE:
             return model
         if "/" not in model and ":" in model:
-            prefixed = OLLAMA.qualify(model)
-            if prefixed in refs:
-                return prefixed
+            held = matching_listed_ref(OLLAMA.qualify(model), refs)
+            if held is not None:
+                return held
         aliased = [ref for ref in refs if agent_model_id(ref) == model]
         if len(aliased) == 1:
             return aliased[0]

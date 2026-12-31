@@ -72,8 +72,9 @@ HOSTS: dict[str, HostCaps] = {
 
 EVERY_ENGINE = {name: adapter.formats for name, adapter in ADAPTERS.items()}
 
-# The product rule: auto picks llama.cpp, and mlx on Apple Silicon. Every other engine is opt-in.
-# The set is written here, not read from the coverage table or from the code under test.
+# The product rule for gguf and mlx: auto picks llama.cpp, and mlx on Apple Silicon. Every other
+# engine is opt-in for these formats. The sets are written here, not read from the code under test.
+HOST_ORDER_FORMATS = (ModelFormat.GGUF, ModelFormat.MLX)
 AUTO_PICKS = frozenset({EngineName.LLAMA, EngineName.MLX})
 OPT_IN = frozenset(EngineName) - AUTO_PICKS
 MLX_HOSTS = frozenset({"mac-m1pro"})
@@ -123,7 +124,7 @@ def test_an_opt_in_engine_can_serve_on_some_hardware_class() -> None:
 @pytest.mark.parametrize("host_name", sorted(HOSTS))
 def test_auto_picks_only_llama_and_mlx_on_any_hardware_class(host_name: str) -> None:
     host = HOSTS[host_name]
-    for role, fmt in itertools.product(ROLES, ModelFormat):
+    for role, fmt in itertools.product(ROLES, HOST_ORDER_FORMATS):
         pick = _auto(host, role, fmt)
         assert pick is None or pick in AUTO_PICKS, (role, fmt, pick)
         if pick is EngineName.MLX:
@@ -149,27 +150,44 @@ def test_auto_leaves_out_an_engine_that_has_no_record_on_a_device(
     assert _auto(host, WorkerRole.CHAT, ModelFormat.GGUF) is EngineName.LLAMA
 
 
-LLAMA_FOR_EVERY_ROLE = {role.value: {"gguf": "llama.cpp"} for role in WorkerRole}
+_MISTRAL_ST = {"safetensors": "mistral.rs"}
+_TEI_ST = {"safetensors": "tei"}
+_OVMS = {"openvino": "ovms"}
+_LEMONADE = {"xdna": "lemonade"}
+_GGUF = {"gguf": "llama.cpp"}
 
+
+def _picks(**by_role: dict[str, str]) -> dict[str, dict[str, str]]:
+    """The llama.cpp gguf default of every role, with *by_role* added."""
+    return {role.value: {**_GGUF, **by_role.get(role.value, {})} for role in WorkerRole}
+
+
+_MAC = _picks(embed=_MISTRAL_ST, rerank=_TEI_ST, chat=_MISTRAL_ST, vision=_MISTRAL_ST)
+_LINUX = _picks(
+    embed={**_MISTRAL_ST, **_OVMS, **_LEMONADE},
+    rerank={**_TEI_ST, **_OVMS},
+    chat={**_MISTRAL_ST, **_OVMS, **_LEMONADE},
+    vision={**_MISTRAL_ST, **_OVMS},
+)
+# TEI has no Windows build, so no engine reranks safetensors there.
+_WINDOWS = {**_LINUX, "rerank": {**_GGUF, **_OVMS}}
 
 # The default for each role, by format, on each fixture file. Mac M1 Pro reads macOS, so mlx models
-# go to mlx; mac-arm64 has no macOS version read, so it skips mlx. Every other class gets llama.cpp.
+# go to mlx; mac-arm64 has no macOS version read, so it skips mlx.
 DEFAULTS: dict[str, dict[str, dict[str, str]]] = {
     "mac-m1pro": {
-        "embed": {"gguf": "llama.cpp", "mlx": "mlx"},
-        "rerank": {"gguf": "llama.cpp", "mlx": "mlx"},
-        "chat": {"gguf": "llama.cpp", "mlx": "mlx"},
-        "vision": {"gguf": "llama.cpp"},
+        **_MAC,
+        **{role: {**_MAC[role], "mlx": "mlx"} for role in ("embed", "rerank", "chat")},
     },
-    "home-xeon-1070ti": LLAMA_FOR_EVERY_ROLE,
-    "gcp-epyc-nogpu": LLAMA_FOR_EVERY_ROLE,
-    "mac-arm64": LLAMA_FOR_EVERY_ROLE,
-    "windows-amd64": LLAMA_FOR_EVERY_ROLE,
-    "no-accel-linux": LLAMA_FOR_EVERY_ROLE,
-    "intel-core-ultra-linux": LLAMA_FOR_EVERY_ROLE,
-    "amd-xdna2-linux": LLAMA_FOR_EVERY_ROLE,
-    "amd-generation-unread-linux": LLAMA_FOR_EVERY_ROLE,
-    "qualcomm-datacentre-linux": LLAMA_FOR_EVERY_ROLE,
+    "mac-arm64": _MAC,
+    "windows-amd64": _WINDOWS,
+    "home-xeon-1070ti": _LINUX,
+    "gcp-epyc-nogpu": _LINUX,
+    "no-accel-linux": _LINUX,
+    "intel-core-ultra-linux": _LINUX,
+    "amd-xdna2-linux": _LINUX,
+    "amd-generation-unread-linux": _LINUX,
+    "qualcomm-datacentre-linux": _LINUX,
 }
 
 

@@ -27,6 +27,7 @@ from lilbee.providers.fleet.engines.tei import TEI
 from lilbee.providers.fleet.launch import InstanceLaunch
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.fleet.swap_manager import SwapGroup
+from lilbee.providers.local_servers import LocalServerSpec
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_llm_provider import SdkLLMProvider
 from lilbee.retrieval.embedder import Embedder
@@ -102,7 +103,7 @@ class _EmbedProvider(FleetProvider):
         profile = engine.request_profile(WorkerRole.EMBED)
         self._clients = {WorkerRole.EMBED: [LlamaServerClient(url, "m", profile=profile)]}
 
-    def list_models(self) -> list[str]:
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
         return [_MODEL]
 
 

@@ -329,21 +329,58 @@ IK_LLAMA_ARCHS: frozenset[str] = frozenset(
 MISTRALRS_GGUF_ARCHS: frozenset[str] = frozenset(
     {
         "bloom",
+        "deepseek2",
         "falcon",
+        "gemma",
+        "gemma2",
+        "glm4",
+        "glm4moe",
+        "gpt-oss",
         "gpt2",
         "gptj",
         "gptneox",
+        "granite",
+        "granitehybrid",
+        "granitemoe",
+        "hunyuan-dense",
+        "hunyuan-moe",
+        "lfm2",
+        "lfm2moe",
         "llama",
         "mamba",
         "mistral3",
         "mpt",
         "phi2",
         "phi3",
+        "phimoe",
         "qwen2",
         "qwen3",
+        "qwen35",
+        "qwen35moe",
         "qwen3moe",
+        "qwen3next",
+        "qwen4exp",
         "rwkv",
+        "smollm3",
         "starcoder2",
+    }
+)
+
+MISTRALRS_GGUF_VISION_ARCHS: frozenset[str] = frozenset(
+    {
+        "gemma3",
+        "gemma3n",
+        "gemma4",
+        "lfm2",
+        "llama",
+        "llama4",
+        "mistral3",
+        "muse-glimmer",
+        "qwen2vl",
+        "qwen35",
+        "qwen35moe",
+        "qwen3vl",
+        "qwen3vlmoe",
     }
 )
 

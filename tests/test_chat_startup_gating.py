@@ -16,6 +16,7 @@ from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.chat import _engine_status_text, _Turn
 from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
+from lilbee.core.remedy import engine_command
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
 from tests._lilbee_app_test_host import LilbeeAppHost
@@ -256,6 +257,7 @@ async def test_each_engine_wait_toasts_the_free_memory_warning(
         await pilot.pause()
         screen = app.screen
         seen_at_wait: list[bool] = []
+        expected = [True] if says_progress else []
 
         def _wait(*, on_progress, **_kwargs):
             if says_progress:
@@ -275,9 +277,14 @@ async def test_each_engine_wait_toasts_the_free_memory_warning(
                 assert await asyncio.to_thread(screen._await_chat_engine, turn)
             else:
                 getattr(screen, path)()
-            await wait_until(pilot, lambda: _LOW_NOTICE in _warning_toasts())
+            # The worker notes what it saw only after the toast is up.
+            await wait_until(
+                pilot,
+                lambda: _LOW_NOTICE in _warning_toasts() and seen_at_wait == expected,
+                timeout=30.0,
+            )
         assert _warning_toasts() == [_LOW_NOTICE]
-        assert seen_at_wait == ([True] if says_progress else [])
+        assert seen_at_wait == expected
 
 
 async def test_await_engine_cancelled_wait_stays_silent(_warming_services):
@@ -425,7 +432,7 @@ def test_active_chat_warm_snapshot_never_probes_the_engine():
 
 @pytest.mark.asyncio
 async def test_chat_without_a_model_shows_the_empty_state() -> None:
-    """No chat model means a disabled input that says why, not a dead prompt."""
+    """No chat model leaves the input on for commands, and it says what to do next."""
     cfg.lancedb_dir.mkdir(parents=True, exist_ok=True)
     services = make_mock_services()
     set_services(services)
@@ -436,10 +443,10 @@ async def test_chat_without_a_model_shows_the_empty_state() -> None:
             app.chat_is_ready = False
             await pilot.pause()
             inp = app.screen.query_one("#chat-input", ChatInput)
-            assert inp.disabled
+            assert not inp.disabled
             assert inp.placeholder == msg.CHAT_INPUT_NO_MODEL
             welcome = app.screen.query_one("#chat-welcome")
-            assert msg.CHAT_WELCOME_NO_MODEL_HINT in str(welcome.render())
+            assert msg.CHAT_STEP_PICK_MODEL in str(welcome.render())
 
             app.chat_is_ready = True
             await pilot.pause()
@@ -448,3 +455,22 @@ async def test_chat_without_a_model_shows_the_empty_state() -> None:
             assert msg.CHAT_WELCOME_HINT in str(welcome.render())
     finally:
         set_services(None)
+
+
+async def test_a_failed_engine_load_shows_the_words_of_the_app(_warming_services):
+    """The engine's own advice names the app's command in the answer bubble."""
+    _warming_services.provider.warm_progress.return_value = WarmProgress(
+        phase=WarmPhase.ERROR, error="Run " + engine_command("list") + "."
+    )
+    app = _ChatHost()
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        widget = mock.MagicMock()
+        with (
+            mock.patch("lilbee.app.placement.chat_engine_ready", return_value=False),
+            mock.patch("lilbee.app.placement.wait_chat_ready", return_value=False),
+        ):
+            assert await asyncio.to_thread(app.screen._await_chat_engine, _turn(widget)) is False
+        rendered = widget.append_content.call_args[0][0]
+        assert "Run /engine list." in rendered
+        assert "lilbee engine list" not in rendered

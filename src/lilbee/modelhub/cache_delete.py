@@ -14,11 +14,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from filelock import FileLock
-
-from lilbee.catalog.download import extended_path
+from lilbee.catalog.download import repo_is_downloading
 from lilbee.catalog.formats import WEIGHT_SUFFIXES
 from lilbee.catalog.transfers import is_recorded, note_transfer
+from lilbee.core.client_text import for_client
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +25,6 @@ _MAX_LINK_HOPS = 40
 _BLOBS_DIR = "blobs"
 # Folders that hold only bookkeeping: nothing in them keeps a repo folder alive.
 _BOOKKEEPING_DIRS = frozenset({"refs", ".no_exist"})
-_LOCKS_DIR = ".locks"
 # The library logs each file it cannot delete, with a traceback, under this name.
 _LIBRARY_DELETE_LOGGER = "huggingface_hub.utils._cache_manager"
 # What an operating system answers for a file that a program holds open.
@@ -43,7 +41,10 @@ def removal_refusal(
 ) -> ModelRemoveError:
     """The sentence for one file of *ref* that the file system keeps."""
     hint = " Stop the program that uses the model, then remove it again." if in_use else ""
-    return ModelRemoveError(f"Could not delete {path} of {ref}: {reason}.{hint}")
+    return for_client(
+        ModelRemoveError(f"Could not delete {path} of {ref}: {reason}.{hint}"),
+        f"Could not delete a file of {ref}. Check the server logs for details.",
+    )
 
 
 @dataclass(frozen=True)
@@ -196,11 +197,9 @@ def _restore(root: Path, repo_dir: Path, links: dict[Path, str]) -> None:
 def _prune(repo_dir: Path) -> None:
     """Remove the empty folders of *repo_dir*, and all of it once it holds no model file.
 
-    Every folder stays while a download holds one of the repo's file locks.
-    A download takes its first lock after it makes its folders; nothing guards
-    that gap.
+    Every folder stays while a download holds one of the repo's locks.
     """
-    if not repo_dir.is_dir() or repo_dir.is_symlink() or _downloading(repo_dir):
+    if not repo_dir.is_dir() or repo_dir.is_symlink() or repo_is_downloading(repo_dir):
         return
     # A linked folder is content: the walk does not enter it.
     walk = [
@@ -216,14 +215,3 @@ def _prune(repo_dir: Path) -> None:
             folder.rmdir()
         except OSError:
             continue
-
-
-def _downloading(repo_dir: Path) -> bool:
-    """True while a download holds one of its file locks for *repo_dir*."""
-    for lock in (repo_dir.parent / _LOCKS_DIR / repo_dir.name).glob("*.lock"):
-        try:
-            with FileLock(extended_path(lock), timeout=0):
-                pass
-        except (OSError, NotImplementedError):  # held (Timeout), or the file system cannot say
-            return True
-    return False

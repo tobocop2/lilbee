@@ -76,7 +76,7 @@ def engine_section(facts: ModelFacts) -> Content:
     """The Engine section of model info: the current engine, then the others that load it."""
     heading = Content.styled(msg.MODEL_INFO_ENGINE_HEADING, "bold")
     if facts.engine_problem:
-        return Content.assemble(heading, "\n", facts.engine_problem)
+        return Content.assemble(heading, "\n", msg.in_app(facts.engine_problem))
     lines = [heading]
     if facts.engine is not None:
         lines.append(

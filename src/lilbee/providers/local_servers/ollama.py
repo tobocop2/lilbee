@@ -13,5 +13,6 @@ OLLAMA = LocalServerSpec(
     default_base_url="http://localhost:11434",
     url_patterns=("localhost:11434", "127.0.0.1:11434", "ollama"),
     appends_latest_tag=True,
+    ignores_name_case=True,
     supports_show=True,
 )

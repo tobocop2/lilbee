@@ -42,7 +42,7 @@ from lilbee.providers.fleet.binary import (
     resolve_llama_swap,
 )
 from lilbee.providers.fleet.engine_install import engine_install_hint
-from lilbee.providers.fleet.engine_store import EngineStore, engines_root
+from lilbee.providers.fleet.engine_store import EngineStore, MissingPackError, engines_root
 from lilbee.providers.fleet.engines import LLAMA, proof
 from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.llama import _PACK_VERSION
@@ -390,6 +390,13 @@ def test_the_served_by_version_is_the_version_the_engine_list_shows(
         provider._log_served(WorkerRole.CHAT, "org/chat-GGUF/chat.gguf", served)
     line = f"served by engine=llama.cpp version={listed[0]} build={ENGINE_LLAMA_CPP_REF} role=chat"
     assert line in caplog.text
+
+
+def test_a_test_that_fakes_no_download_installs_no_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    publish(monkeypatch, "0" * 64)
+    with pytest.raises(MissingPackError) as refused:
+        first_use.first_use_tool(EngineTool.LLAMA_SERVER.value)
+    assert str(refused.value.__cause__) == "tests reach no network"
 
 
 def test_installing_the_pack_reports_bytes_and_retries_and_honours_cancel(

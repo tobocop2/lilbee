@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 from typing import Final, NamedTuple, NotRequired, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, field_validator
+
+from lilbee.core.client_text import ClientFacing
+from lilbee.core.remedy import Step, remedy
 
 # How often readers re-check the manifest for new versions from other processes.
 # Zero means strong consistency (every read checks); higher values reduce disk I/O
@@ -73,6 +78,7 @@ class HeldRecord(NamedTuple):
     file_hash: str
     reason: str
     inputs: str = ""
+    client_reason: str = ""
 
 
 # The reason a removal records, shown with the held-out file.
@@ -481,6 +487,15 @@ class MemorySource(StrEnum):
 # ``"agent:<id>"`` namespaces. The prefix lives only here so it is never hand-spliced.
 LOCAL_OWNER = "local"
 AGENT_OWNER_PREFIX = "agent:"
+# Parts the readable start of an agent's owner from the digest of its exact id.
+OWNER_DIGEST_MARK = "#"
+_OWNER_DIGEST_CHARS = 12
+# The one owner of the agents that give no id.
+ANONYMOUS_OWNER = f"{AGENT_OWNER_PREFIX}{OWNER_DIGEST_MARK}anonymous"
+# The ids a slug names in full: ASCII words with one separator between two of them.
+_PLAIN_AGENT_ID = re.compile(r"[A-Za-z0-9]+(?:[ ._-][A-Za-z0-9]+)*")
+# The slug of an id with no ASCII letter and no digit.
+_NO_SLUG = "generic"
 
 # Memory pseudo-source values on SearchChunk: ``"memory:<id>"`` with a
 # ``"memory"`` content type. Built by retrieval, never stored in the chunks
@@ -490,8 +505,18 @@ MEMORY_CONTENT_TYPE = "memory"
 
 
 def agent_owner(agent_id: str) -> str:
-    """Owner string for an agent identity (``"opencode"`` -> ``"agent:opencode"``)."""
-    return f"{AGENT_OWNER_PREFIX}{agent_id}"
+    """Owner string for an agent identity (``"Open Code"`` -> ``"agent:open-code"``).
+
+    An id that a slug does not name in full also carries a digest of the exact id.
+    """
+    if not agent_id:
+        return ANONYMOUS_OWNER
+    slug = re.sub(r"[^a-z0-9]+", "-", agent_id.lower()).strip("-") or _NO_SLUG
+    owner = f"{AGENT_OWNER_PREFIX}{slug}"
+    if _PLAIN_AGENT_ID.fullmatch(agent_id):
+        return owner
+    digest = hashlib.sha256(agent_id.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{owner}{OWNER_DIGEST_MARK}{digest[:_OWNER_DIGEST_CHARS]}"
 
 
 def is_agent_owner(owner: str) -> bool:
@@ -515,6 +540,7 @@ class MemoryRow(BaseModel):
     Built from a LanceDB row via ``MemoryRow(**row)`` (which coerces the ``kind``
     and ``source`` strings to enums) and written back via ``model_dump(mode="json")``.
     Extra keys like a search ``_distance`` are ignored on construction.
+    ``owner_exact`` is None on a row whose owner more than one agent id can share.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -528,6 +554,7 @@ class MemoryRow(BaseModel):
     vector: list[float] = Field(repr=False)
     created_at: str
     updated_at: str
+    owner_exact: bool | None = None
 
 
 class StoreMeta(TypedDict):
@@ -560,10 +587,10 @@ class IndexMismatch(BaseModel):
     current_model: str
     current_dim: int
     adoptable: bool
-    message: str
+    message: SkipValidation[str]
 
 
-class EmbeddingModelMismatchError(RuntimeError):
+class EmbeddingModelMismatchError(ClientFacing, RuntimeError):
     """Raised when stored vectors were built with a different embedder than ``cfg``.
 
     Carries the persisted and configured refs and dims so each surface renders its
@@ -605,14 +632,17 @@ class EmbeddingModelMismatchError(RuntimeError):
             return (
                 f"This index was built with embedding model '{self.persisted_model}', "
                 f"but lilbee is configured to use '{self.current_model}'. Configure lilbee "
-                f"to use '{self.persisted_model}' to search this index, or run `lilbee "
-                f"rebuild` to rebuild it under '{self.current_model}'."
+                f"to use '{self.persisted_model}' to search this index, or run "
+                + remedy(Step.REBUILD, "`lilbee rebuild`")
+                + f" to rebuild it under '{self.current_model}'."
             )
         return (
             f"This index was built with embedding model '{self.persisted_model}' "
             f"(dim {self.persisted_dim}), which differs from the current "
             f"'{self.current_model}' (dim {self.current_dim}). The dimensions differ. "
-            f"Run `lilbee rebuild` to rebuild the index under '{self.current_model}'."
+            "Run "
+            + remedy(Step.REBUILD, "`lilbee rebuild`")
+            + f" to rebuild the index under '{self.current_model}'."
         )
 
 
@@ -635,7 +665,9 @@ class EmbeddingEngineChangedError(EmbeddingModelMismatchError):
         message = (
             "The embedding engine now gives different vectors than the ones stored in this "
             f"index (distance {self.distance:.3f}), so search and ingest stop. Rebuild the "
-            "index with `lilbee rebuild`, or switch back to the earlier engine."
+            "index with "
+            + remedy(Step.REBUILD, "`lilbee rebuild`")
+            + ", or switch back to the earlier engine."
         )
         if not self.verified:
             message += (

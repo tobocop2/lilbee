@@ -13,6 +13,7 @@ from pathlib import Path
 
 from lilbee.app.services import get_services
 from lilbee.core import settings
+from lilbee.core.client_text import joined, recorded, rewritten, sentence
 from lilbee.core.config import Config, active_config
 from lilbee.core.config.enums import OcrMode
 from lilbee.core.system import DiskSpelling, disk_path
@@ -30,25 +31,19 @@ from lilbee.data.store.types import RemoveResult
 from lilbee.data.types import is_under
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.lock import (
-    LibraryUnlockableError,
-    LockingUnsupportedError,
+    LibraryRefusedError,
     refuse_where_a_sync_cannot_lock,
 )
 
 _ADD_CANCELLED = "Add cancelled."
 _ADD_CANCELLED_ONE = "Add cancelled. {name} was not added."
 _ADD_CANCELLED_MANY = "Add cancelled. {names} were not added."
-_ALSO_HIT_ERROR = " It also hit an error: {error}."
+_ALSO_HIT_ERROR = " It also hit an error: "
 _CANCEL_ERRORS = (asyncio.CancelledError, TaskCancelledError, KeyboardInterrupt)
-# What an add, a remove or a sync raises when another lilbee process or a data
-# root it cannot lock keeps it from starting.
-LIBRARY_REFUSALS = (
-    LibraryUnlockableError,
-    LockingUnsupportedError,
-)
-# What a sync adds to those: the embed engine cannot take a chunk (its window is
-# smaller, or it cannot finish starting at that size). Each message says what to do.
-SYNC_REFUSALS = (*LIBRARY_REFUSALS, EmbedWindowError)
+# What keeps a sync from starting: the library refuses the change, or the embed engine
+# cannot take a chunk (its window is smaller, or it cannot finish starting at that
+# size). Each message says what to do.
+SYNC_REFUSALS = (LibraryRefusedError, EmbedWindowError)
 
 
 @dataclass
@@ -554,6 +549,11 @@ def forget_roots(names: list[str]) -> list[str]:
     return unregistered
 
 
+def _named(exc: BaseException) -> str:
+    """The text of *exc*, or its type when it has none."""
+    return rewritten(recorded(exc), lambda side: side or type(exc).__name__)
+
+
 @dataclass
 class AddRollback:
     """What an interrupted add did not add, and any error it hit once stopped."""
@@ -572,7 +572,9 @@ class AddRollback:
     def message(self, nothing_dropped: str) -> str:
         """Why the add stopped, naming what it did not add and any error it also hit."""
         stopped = self._stopped(nothing_dropped)
-        return stopped if self.error is None else stopped + _ALSO_HIT_ERROR.format(error=self.error)
+        if self.error is None:
+            return stopped
+        return joined(stopped, _ALSO_HIT_ERROR, sentence(self.error))
 
     def note_error(self, exc: BaseException) -> None:
         """Log and name *exc*, raised once the add was stopped; a cancel names its cause."""
@@ -580,10 +582,10 @@ class AddRollback:
             # A cancel that took a failed write carries that error as its cause.
             carried = exc.__cause__
             if carried is not None and not isinstance(carried, _CANCEL_ERRORS):
-                self.error = str(carried) or type(carried).__name__
+                self.error = _named(carried)
             return
         log.warning("A stopped sync also hit an error", exc_info=exc)
-        self.error = str(exc) or type(exc).__name__
+        self.error = _named(exc)
 
     def registered(self, registration: RegisterResult, cancel: CancelSignal) -> None:
         """Take *registration* as what the add registered; its sync starts here."""
@@ -739,9 +741,16 @@ def _removal_holds(
             continue  # the root is gone; discovery won't resurrect these
         path = resolve_source_path(name)
         if path.is_file():
-            holds[name] = HeldRecord(HeldOut.REMOVED, file_hash(path), REMOVED_REASON)
+            holds[name] = HeldRecord(
+                HeldOut.REMOVED, file_hash(path), REMOVED_REASON, client_reason=REMOVED_REASON
+            )
         elif name in failed:
-            holds[name] = HeldRecord(HeldOut.REMOVED, failed[name].file_hash, REMOVED_REASON)
+            holds[name] = HeldRecord(
+                HeldOut.REMOVED,
+                failed[name].file_hash,
+                REMOVED_REASON,
+                client_reason=REMOVED_REASON,
+            )
     return holds
 
 

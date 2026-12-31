@@ -13,6 +13,7 @@ from litestar.testing import TestClient
 
 from lilbee.app.services import build_services, get_services, set_services
 from lilbee.cli.tui.screens import chat
+from lilbee.core.client_text import UNEXPECTED_FAILURE_MESSAGE, for_client, full_text
 from lilbee.core.config import cfg
 from lilbee.providers.backends.liter_llm import errors as liter_errors
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -25,7 +26,9 @@ from lilbee.retrieval.reasoning import StreamToken
 from lilbee.runtime.cancellation import CancelSignal
 from lilbee.server.app import create_app
 from lilbee.server.auth import session_manager
-from lilbee.server.chat_completions_api.errors import response_message
+from lilbee.server.chat_completions_api.errors import (
+    response_message,
+)
 from tests._chat_turn_rig import (
     MODEL,
     SURFACES,
@@ -223,7 +226,7 @@ async def test_the_log_holds_the_cause_of_a_refused_turn(turn_env, caplog, surfa
         shown = await _turn(surface)
 
     assert "seed store" not in shown
-    records = [r for r in caplog.records if r.name.endswith("chat_completions_api.errors")]
+    records = [r for r in caplog.records if r.name.startswith("lilbee.")]
     assert any("seed store is corrupt" in str(r.exc_info[1]) for r in records if r.exc_info)
 
 
@@ -264,8 +267,91 @@ async def test_the_log_holds_a_failure_that_is_not_from_a_provider(
 
     logged = [r for r in caplog.records if r.getMessage() == "Chat request failed"]
     assert any("seed store is gone" in str(r.exc_info[1]) for r in logged if r.exc_info)
-    if surface == "mcp-ask":
-        assert "seed store is gone" in shown, shown
+    assert "seed store is gone" not in shown, shown
+    assert UNEXPECTED_FAILURE_MESSAGE in shown, shown
+
+
+_PUBLIC = "The seed box is closed. Open it and ask again."
+
+
+def _lines_about(caplog, text: str) -> list[str]:
+    """The log lines that carry the error with *text*."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.exc_info and text in str(record.exc_info[1])
+    ]
+
+
+@pytest.mark.parametrize("surface", _NON_STREAMS)
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (
+            ProviderError(_PUBLIC, kind=ProviderErrorKind.CAPACITY, public_message=_PUBLIC),
+            "Chat backend failure (capacity)",
+        ),
+        (for_client(RuntimeError(_PUBLIC)), "Chat request failed"),
+    ],
+    ids=["provider", "other"],
+)
+async def test_a_failed_turn_is_logged_when_the_reply_holds_its_whole_reason(
+    turn_env, monkeypatch, caplog, surface: str, error: Exception, line: str
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(OneEngineProvider, "chat", broken)
+    with engine() as url:
+        set_services(build_services(cfg, provider=OneEngineProvider(url)))
+        shown = await _turn(surface)
+
+    assert _PUBLIC in shown, shown
+    assert _lines_about(caplog, _PUBLIC) == [line]
+
+
+@pytest.mark.parametrize("surface", ["api-chat-stream", "api-ask-stream"])
+async def test_a_failed_stream_logs_its_cause_once(
+    turn_env, monkeypatch, caplog, surface: str
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+    error = ProviderError(
+        f"broken at {_PATH}", kind=ProviderErrorKind.CONNECTION, public_message=_PUBLIC
+    )
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(OneEngineProvider, "chat", broken)
+    with engine() as url:
+        set_services(build_services(cfg, provider=OneEngineProvider(url)))
+        shown = await _turn(surface)
+
+    _assert_reason(shown, _PUBLIC)
+    assert _lines_about(caplog, _PATH) == ["Chat backend failure (connection)"]
+
+
+def test_a_search_that_waits_for_its_engine_logs_its_cause_once(
+    turn_env, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lilbee")
+
+    async def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise ProviderError(
+            f"waits for {_PATH}", kind=ProviderErrorKind.STARTING, public_message=_PUBLIC
+        )
+
+    monkeypatch.setattr("lilbee.server.handlers.search", _refuse)
+    with TestClient(create_app()) as client:
+        response = client.get(
+            "/api/search?q=seeds",
+            headers={"Authorization": f"Bearer {session_manager.token}"},
+        )
+
+    assert (response.status_code, response.json()["detail"]) == (503, _PUBLIC)
+    assert _lines_about(caplog, _PATH) == ["Search failed"]
 
 
 def _dead_engine_provider(url: str, tmp_path: Path) -> OneEngineProvider:
@@ -348,7 +434,7 @@ def test_a_failed_warm_names_its_reason_to_health_and_the_warm_stream(turn_env, 
         _assert_nothing_planted(shown)
         assert "did not load" in shown and "HTTP 502" in shown, shown
     local = provider.warm_progress()
-    assert local is not None and "planted-engine.log" in str(local.error)
+    assert local is not None and "planted-engine.log" in full_text(local.error)
 
 
 def test_a_failed_request_records_its_client_words_and_an_answer_drops_them(monkeypatch) -> None:
@@ -377,7 +463,7 @@ def test_an_answer_ends_the_failed_load_that_health_and_the_warm_stream_show(
 
         provider._load_answered(WorkerRole.CHAT, str(cfg.chat_model))
 
-    assert failed is not None and "did not load" in str(failed.for_client().error)
+    assert failed is not None and "did not load" in str(failed.error)
     assert provider.warm_progress() is None
     assert WorkerRole.CHAT not in provider._warm_errors
 
@@ -391,8 +477,8 @@ def test_a_failed_lazy_warm_keeps_the_engine_output_from_a_client() -> None:
 
     snapshot = provider.warm_progress()
     assert snapshot is not None
-    assert snapshot.for_client().error == "The engine stopped."
-    assert _PATH in str(snapshot.error)
+    assert snapshot.error == "The engine stopped."
+    assert _PATH in full_text(snapshot.error)
 
 
 def test_a_failed_preload_names_no_engine_output_to_a_client() -> None:
@@ -402,7 +488,7 @@ def test_a_failed_preload_names_no_engine_output_to_a_client() -> None:
 
     snapshot = provider.warm_progress()
     assert snapshot is not None
-    assert _PATH not in str(snapshot.for_client().error)
+    assert _PATH not in str(snapshot.error)
 
 
 def test_a_failed_preload_gives_a_client_the_reason_of_the_engine() -> None:
@@ -413,7 +499,7 @@ def test_a_failed_preload_gives_a_client_the_reason_of_the_engine() -> None:
 
     snapshot = provider.warm_progress()
     assert snapshot is not None
-    assert "No GPU answered." in str(snapshot.for_client().error)
+    assert "No GPU answered." in str(snapshot.error)
 
 
 @pytest.mark.parametrize("path", ["/api/search?q=seeds", "mcp-search"])
@@ -490,7 +576,7 @@ def test_a_refused_placement_query_names_its_reason() -> None:
     from lilbee.mcp_server import _placement_guard
 
     def _refuse() -> dict[str, object]:
-        raise ValueError("no such card")
+        raise for_client(ValueError("no such card"))
 
     assert "no such card" in str(_placement_guard(_refuse, (ValueError,)))
 

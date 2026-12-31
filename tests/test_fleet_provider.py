@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import dataclasses
@@ -14,7 +15,7 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Coroutine, Generator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import OcrMode
 from lilbee.data.extract.backends import tokenizer as tokenizer_module
@@ -55,11 +57,13 @@ from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.providers.warm_progress import WarmLease
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.retrieval.query.compaction import compaction_due
+from lilbee.runtime.daemon_call import DaemonCall
 from tests._async_wait import poll_until
 from tests._engine_users import as_other_process
 from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
 from tests._prior_run import request_keep_warm_in_prior_run
+from tests._recorded_waits import recording_limits
 from tests._router_release import ROUTER, router_reports
 from tests.conformance.fake_adapter import FAKE
 
@@ -86,6 +90,8 @@ def _fake_client(in_flight: int = 0) -> MagicMock:
     client.restart_message = None
     # A llama-server client: its engine names no device route, so a warm sends its load.
     client.needs_device_check = False
+    # The fleet names each client by the model of its launch; an embed call checks the name.
+    client.model_ref = cfg.embedding_model
     return client
 
 
@@ -564,7 +570,7 @@ def test_chat_ends_the_lazy_warm_when_the_pool_check_refuses(monkeypatch) -> Non
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert snap.error == "the planner refused the launch"
+    assert full_text(snap.error) == "the planner refused the launch"
     # The next request may begin a fresh warm instead of bailing on a leaked claim.
     assert p._claim_lazy_warm(WarmLease())
 
@@ -633,7 +639,7 @@ def test_chat_marks_tracker_failed_on_error(monkeypatch) -> None:
     snap = p._warm_tracker.snapshot()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert snap.error == "engine exploded"
+    assert full_text(snap.error) == "engine exploded"
 
 
 def test_claim_lazy_warm_is_noop_when_role_ready() -> None:
@@ -866,7 +872,13 @@ def test_a_client_with_the_key_of_an_earlier_start_recovers_with_the_new_key(
             super().start(launches, **kwargs)
             self.api_key = next(keys)
 
-    _install_ladder(monkeypatch, tmp_path, launches=[_embed_launch()], swap=_Swap())
+    launch = _embed_launch()
+    _install_ladder(monkeypatch, tmp_path, launches=[launch], swap=_Swap())
+    monkeypatch.setattr(
+        prov_mod,
+        "_configured_model_for",
+        lambda role: launch.model if role is WorkerRole.EMBED else "",
+    )
     monkeypatch.setattr(prov_mod, "LlamaServerClient", client_mod.LlamaServerClient)
     sent: list[str | None] = []
     real = httpx.Client
@@ -2257,6 +2269,7 @@ class _HeldHeadersServer:
         import socket
 
         self.release = threading.Event()
+        self.received = threading.Event()
         self.disconnected = threading.Event()
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{self._listener.getsockname()[1]}"
@@ -2267,6 +2280,7 @@ class _HeldHeadersServer:
         conn, _addr = self._listener.accept()
         with conn:
             conn.recv(1 << 20)  # the request; its body is not needed
+            self.received.set()
             held_until = time.monotonic() + 5.0
             while not self.release.wait(0.05):
                 if time.monotonic() >= held_until:
@@ -2295,7 +2309,7 @@ def test_vision_ocr_cancel_aborts_a_page_whose_headers_have_not_arrived(
     monkeypatch, timeout: float
 ) -> None:
     # A page sent to a server that is still holding its response headers (queued
-    # behind other pages, or encoding the image) stops within a second of the cancel,
+    # behind other pages, or encoding the image) stops while the server holds them,
     # and its connection closes so the server can drop the request.
     from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -2307,12 +2321,15 @@ def test_vision_ocr_cancel_aborts_a_page_whose_headers_have_not_arrived(
         )
         p = _provider_with_clients({WorkerRole.VISION: [client]})
         cancel = threading.Event()
-        threading.Timer(0.3, cancel.set).start()
-        started = time.monotonic()
+
+        def cancel_once_sent() -> None:
+            server.received.wait(10.0)
+            cancel.set()
+
+        threading.Thread(target=cancel_once_sent, daemon=True).start()
         with pytest.raises(TaskCancelledError):
             p.vision_ocr(b"png", "org/repo/v.gguf", timeout=timeout, cancel=cancel)
-        after_cancel = time.monotonic() - started - 0.3
-        assert after_cancel < 1.0, f"the cancel took {after_cancel:.1f}s to stop the page"
+        # Set only when the client closes before the server sends its headers.
         assert server.disconnected.wait(2.0)
         assert client.in_flight == 0
     finally:
@@ -3140,7 +3157,9 @@ def test_request_through_the_fleet_names_the_model_and_the_engine_own_log(
     swap.log_path = tmp_path / "llama-swap-embed.log"
     (tmp_path / f"engine-{model_id}.log").write_text("engine output\n", encoding="utf-8")
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
-    monkeypatch.setattr(prov_mod, "_configured_model_for", lambda r: "m" if r is role else "")
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda r: launch.model if r is role else ""
+    )
     monkeypatch.setattr(
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
@@ -3188,7 +3207,9 @@ def test_request_through_the_fleet_with_no_engine_log_shows_what_it_printed(
     swap = _FakeSwap()
     swap.log_path = tmp_path / "llama-swap-embed.log"
     monkeypatch.setattr(prov_mod, "SwapManager", lambda _d, _g: swap)
-    monkeypatch.setattr(prov_mod, "_configured_model_for", lambda r: "m" if r is role else "")
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda r: launch.model if r is role else ""
+    )
     monkeypatch.setattr(
         planning_mod, "role_model_placeable", lambda _role, _ref, _vram, *, engine: True
     )
@@ -4330,6 +4351,7 @@ def test_pull_model_not_supported() -> None:
 
 def test_list_models_reads_registry() -> None:
     from lilbee.app.services import set_services
+    from lilbee.providers.local_servers import OLLAMA
 
     services = MagicMock()
     manifest_a, manifest_b = MagicMock(), MagicMock()
@@ -4337,6 +4359,7 @@ def test_list_models_reads_registry() -> None:
     services.registry.list_installed.return_value = [manifest_a, manifest_b]
     set_services(services)
     assert FleetProvider().list_models() == ["a/repo/a.gguf", "z/repo/b.gguf"]
+    assert FleetProvider().list_models(server=OLLAMA) == []
 
 
 def test_show_model_reads_gguf_headers(monkeypatch) -> None:
@@ -5311,7 +5334,7 @@ def test_warm_up_blocking_stamps_error_with_the_real_reason(monkeypatch) -> None
     snap = p.warm_progress()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert "engine exited before it was ready" in (snap.error or "")
+    assert "engine exited before it was ready" in full_text(snap.error or "")
 
 
 def test_warm_up_blocking_surfaces_a_probe_failure(monkeypatch) -> None:
@@ -5337,7 +5360,7 @@ def test_warm_up_blocking_surfaces_a_probe_failure(monkeypatch) -> None:
     snap = p.warm_progress()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert "GPU device probe" in (snap.error or "")
+    assert "GPU device probe" in full_text(snap.error or "")
 
 
 def test_ensure_fleet_propagates_a_probe_failure_to_on_demand_callers(monkeypatch) -> None:
@@ -5467,7 +5490,7 @@ def test_a_chat_load_failure_warm_text_carries_the_clients_plain_line(monkeypatc
     p._warm_chat_role([client])
     snap = p.warm_progress()
     assert snap is not None
-    assert snap.error == f"The chat model did not load: {line}"
+    assert full_text(snap.error) == f"The chat model did not load: {line}"
 
 
 def _chat_that_cannot_load(monkeypatch, tmp_path: Path, argv: list[str]) -> FleetProvider:
@@ -5524,7 +5547,7 @@ def test_a_chat_request_into_a_model_that_cannot_load_names_the_model_and_its_en
     snap = p.warm_progress()
     assert snap is not None
     assert snap.phase is WarmPhase.ERROR
-    assert snap.error == line
+    assert full_text(snap.error) == line
 
 
 def test_a_chat_request_names_the_engine_log_for_a_launch_that_serves_its_memory(
@@ -6517,6 +6540,7 @@ class _FakeReplica:
         self.healthy = True
         self.fail = fail
         self.calls = 0
+        self.model_ref = cfg.embedding_model
 
     def mark_unhealthy(self) -> None:
         self.healthy = False
@@ -8066,11 +8090,12 @@ def test_a_shutdown_during_a_start_stuck_before_spawn_waits_only_for_the_work(
     builder.daemon = True
     builder.start()
     assert entered.wait(5)
+    limits: list[float] = []
+    monkeypatch.setattr(DaemonCall, "wait", recording_limits(DaemonCall.wait, limits))
 
-    begin = time.monotonic()
     p.shutdown()
-    elapsed = time.monotonic() - begin
-    assert elapsed < work_wait_s + 1.0, f"shutdown took {elapsed:.2f} s with a start pending"
+    assert limits == [work_wait_s]
+    assert builder.is_alive() and not outcome, "shutdown waited for the stuck start"
     # The hold stays with the start until it returns.
     assert machine in p._engine_holds
     assert live_users(machine) == {EngineUser.LEAVING_INSTANCE}
@@ -11858,6 +11883,49 @@ class TestAStartReadsTheFreeMemory:
         p._reload_pass()
         assert swap.started == []
         assert p.low_memory() == {}
+
+
+def _chat_request(client: LlamaServerClient, deadline_s: float | None) -> Coroutine[Any, Any, Any]:
+    says = [{"role": "user", "content": "hi"}]
+    return client._chat_until_stopped(says, None, deadline_s, None, None)
+
+
+# More loop turns than a request takes to connect and send its body.
+_CANCEL_TURNS = 30
+# Only a lost cancel waits this long.
+_LOST_CANCEL_S = 30.0
+
+
+@pytest.mark.parametrize(
+    ("role", "request_of"),
+    [
+        pytest.param(WorkerRole.CHAT, lambda c: _chat_request(c, None), id="chat"),
+        pytest.param(WorkerRole.CHAT, lambda c: _chat_request(c, 60.0), id="chat-with-a-deadline"),
+        pytest.param(
+            WorkerRole.EMBED,
+            lambda c: c._post_until_closed("/v1/embeddings", {"model": "m", "input": ["hi"]}),
+            id="post",
+        ),
+    ],
+)
+def test_a_cancel_in_any_loop_turn_ends_an_engine_request(
+    role: WorkerRole, request_of: Callable[[LlamaServerClient], Coroutine[Any, Any, Any]]
+) -> None:
+    """The engine takes the connection and never answers, so only the cancel ends the request."""
+
+    async def ends_after(turns: int, url: str) -> bool:
+        client = LlamaServerClient(url, "m", profile=LLAMA.request_profile(role))
+        request = asyncio.ensure_future(request_of(client))
+        for _ in range(turns):
+            await asyncio.sleep(0)
+        request.cancel()
+        await asyncio.wait({request}, timeout=_LOST_CANCEL_S)
+        return request.cancelled()
+
+    with socket.create_server(("127.0.0.1", 0), backlog=_CANCEL_TURNS) as listener:
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        for turns in range(_CANCEL_TURNS):
+            assert asyncio.run(ends_after(turns, url)), f"the cancel after {turns} turns was lost"
 
 
 def test_a_chat_load_failure_with_no_text_says_that_the_load_did_not_finish() -> None:

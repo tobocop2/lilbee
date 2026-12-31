@@ -19,6 +19,7 @@ from lilbee.app.ingest import RegisterResult, register_sources
 from lilbee.app.settings import SCANNED_PAGES_LABEL
 from lilbee.app.status import IndexStatus, StatusResult, chat_ctx_display
 from lilbee.cli import theme
+from lilbee.core.client_text import FULL_SIDE, full_text, full_texts
 from lilbee.core.config import cfg
 from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.text import strip_control_characters
@@ -67,6 +68,7 @@ _SYNC_SKIPPED = "Skipped the sync before the answer. %s"
 
 def json_output(data: dict) -> None:
     """Print a JSON object to stdout, with the text of an ``error`` field redacted."""
+    data = full_texts(data)
     error = data.get("error")
     if isinstance(error, str):
         data = {**data, "error": redact_output(error)}
@@ -251,7 +253,8 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
     yield _label_line("Reranker", reranker)
     for served in status.serving:
         yield _label_line(
-            f"{served.role.value.capitalize()} engine", f"{served.engine} {served.version}"
+            f"{served.role.value.capitalize()} engine",
+            full_text(served.notice or f"{served.engine} {served.version}"),
         )
     if status.chat_ctx is not None:
         yield _label_line(
@@ -268,7 +271,8 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
         held.add_column("File", style=theme.ACCENT)
         held.add_column("Reason", style=theme.MUTED)
         for skipped in status.skipped:
-            held.add_row(Text(strip_control_characters(skipped.filename)), Text(skipped.reason))
+            name = strip_control_characters(skipped.filename)
+            held.add_row(Text(name), Text(full_text(skipped.reason)))
         yield held
         hidden = status.skipped_total - len(status.skipped)
         more = f" ({hidden} more not shown)" if hidden > 0 else ""
@@ -371,14 +375,20 @@ GRAPH_NOT_BUILT_MESSAGE = "Concept graph not built yet. Run 'lilbee sync' to bui
 """The line ``topics`` prints when documents are indexed and the concept graph is missing."""
 
 
+def _printed(detail: object) -> str:
+    """The full text of *detail*, an error or a string, redacted for the terminal."""
+    # A caller passes the error itself or its text.
+    return redact_output(full_text(detail) if isinstance(detail, str) else str(detail))
+
+
 def print_prefixed(con: PlainConsole, prefix: str, detail: object, *, style: str) -> None:
     """Print *prefix* in *style*, then *detail* as redacted literal text (never markup)."""
-    con.print(Text.assemble((prefix, style), redact_output(str(detail))), soft_wrap=True)
+    con.print(Text.assemble((prefix, style), _printed(detail)), soft_wrap=True)
 
 
 def print_error_text(con: PlainConsole, detail: object, *, style: str = theme.ERROR) -> None:
     """Print *detail* as redacted literal text in *style* (never markup)."""
-    con.print(Text(redact_output(str(detail)), style=style), soft_wrap=True)
+    con.print(Text(_printed(detail), style=style), soft_wrap=True)
 
 
 def register_paths(
@@ -470,7 +480,7 @@ def sync_result_to_json(result: object) -> dict:
 
     if not isinstance(result, SyncResult):
         raise TypeError(f"Expected SyncResult, got {type(result).__name__}")
-    return {"command": "sync", **result.model_dump()}
+    return {"command": "sync", **result.model_dump(context=FULL_SIDE)}
 
 
 def auto_sync(

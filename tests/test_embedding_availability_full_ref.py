@@ -11,6 +11,7 @@ import pytest
 from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
 from lilbee.core.config import cfg
+from lilbee.providers.local_servers import LM_STUDIO, OLLAMA, LocalServerSpec
 from lilbee.providers.model_ref import listing_contains, parse_model_ref
 from lilbee.retrieval.embedder import Embedder, is_model_available
 from lilbee.server.handlers import models as handlers
@@ -23,6 +24,19 @@ LOCAL_ONLY = ["acme/embed-gguf"]
 def provider() -> MagicMock:
     provider = MagicMock()
     provider.list_models.return_value = list(LOCAL_ONLY)
+    return provider
+
+
+@pytest.fixture
+def two_servers() -> MagicMock:
+    """A provider over Ollama and LM Studio, which hold a name in two spellings."""
+    names = {OLLAMA: ["Team-Model:V1"], LM_STUDIO: ["TEAM-MODEL:V1", "OnlyStudio"]}
+
+    def list_models(*, server: LocalServerSpec | None = None) -> list[str]:
+        return names[server] if server else [name for listed in names.values() for name in listed]
+
+    provider = MagicMock()
+    provider.list_models.side_effect = list_models
     return provider
 
 
@@ -75,17 +89,21 @@ class TestSharedCheck:
         assert listing_contains(parse_model_ref(ref), [listed], fold=True) is True
 
     @pytest.mark.parametrize(
-        ("ref", "listed"),
+        ("ref", "listed", "held"),
         [
-            ("ollama/Nomic-Embed:v1", "nomic-embed:v1"),
-            ("ollama/nomic embed:v1", "nomic-embed:v1"),
-            ("acme/Embed-GGUF/Embed-Q4.gguf", "acme/embed-gguf/embed-q4.gguf"),
+            ("ollama/Nomic-Embed:v1", "nomic-embed:v1", True),
+            ("ollama/nomic-embed:v1", "Nomic-Embed:V1", True),
+            ("ollama/Nomic-Embed", "nomic-embed:latest", True),
+            ("ollama/nomic embed:v1", "nomic-embed:v1", False),
+            ("lm_studio/Nomic-Embed", "nomic-embed", False),
+            ("openai/GPT-4o", "gpt-4o", False),
+            ("acme/Embed-GGUF/Embed-Q4.gguf", "acme/embed-gguf/embed-q4.gguf", False),
         ],
     )
-    def test_without_folding_a_case_or_space_difference_is_a_different_name(
-        self, ref: str, listed: str
+    def test_without_folding_the_server_decides_about_letter_case(
+        self, ref: str, listed: str, held: bool
     ) -> None:
-        assert listing_contains(parse_model_ref(ref), [listed], fold=False) is False
+        assert listing_contains(parse_model_ref(ref), [listed], fold=False) is held
 
     def test_folding_does_not_make_a_different_name_match(self) -> None:
         ref = parse_model_ref("ollama/Nomic-Embed:v1")
@@ -123,6 +141,20 @@ class TestEmbedderSite:
     ) -> None:
         provider.list_models.return_value = [listed]
         assert is_model_available(stored, provider) is True
+
+    @pytest.mark.parametrize(
+        ("ref", "held"),
+        [
+            ("ollama/team-model:v1", True),
+            ("lm_studio/OnlyStudio", True),
+            ("ollama/OnlyStudio", False),
+            ("ollama/onlystudio", False),
+        ],
+    )
+    def test_a_name_of_the_other_server_does_not_count(
+        self, two_servers: MagicMock, ref: str, held: bool
+    ) -> None:
+        assert is_model_available(ref, two_servers) is held
 
     def test_the_function_the_screens_call_agrees(self, provider: MagicMock) -> None:
         assert is_model_available(REMOTE, provider) is False
@@ -195,19 +227,70 @@ class TestServerSelectionSite:
         )
 
     @pytest.mark.parametrize(
-        ("selected", "listed"),
+        ("selected", "listed", "stored"),
         [
-            ("ollama/Nomic-Embed:v1", "nomic-embed:v1"),
-            ("ollama/nomic embed:v1", "nomic-embed:v1"),
-            ("ollama/nomic-embed:v1", "Nomic-Embed:v1"),
+            ("ollama/Nomic-Embed:v1", ["nomic-embed:v1"], "ollama/nomic-embed:v1"),
+            ("ollama/nomic-embed:v1", ["Nomic-Embed:v1"], "ollama/Nomic-Embed:v1"),
+            ("ollama/Nomic-Embed", ["nomic-embed:latest"], "ollama/nomic-embed:latest"),
+            ("ollama/nomic:v1", ["Nomic:v1", "nomic:v1"], "ollama/nomic:v1"),
+            ("ollama/acme/nomic:v1", ["Acme/Nomic:V1"], "ollama/Acme/Nomic:V1"),
         ],
     )
-    def test_a_case_or_space_difference_is_refused(
+    def test_an_ollama_name_in_another_case_takes_the_listed_spelling(
+        self, monkeypatch: pytest.MonkeyPatch, selected: str, listed: list[str], stored: str
+    ) -> None:
+        self._services(monkeypatch, listed)
+        assert handlers._require_model_available(selected) == stored
+
+    @pytest.mark.parametrize(
+        ("selected", "listed"),
+        [
+            ("ollama/nomic embed:v1", "nomic-embed:v1"),
+            ("ollama/acme", "acme/nomic-embed:v1"),
+            ("lm_studio/Nomic-Embed", "nomic-embed"),
+        ],
+    )
+    def test_a_name_the_server_does_not_hold_is_refused(
         self, monkeypatch: pytest.MonkeyPatch, selected: str, listed: str
     ) -> None:
         self._services(monkeypatch, [listed])
         with pytest.raises(ValueError, match="is not available"):
             handlers._require_model_available(selected)
+
+    @pytest.mark.parametrize(
+        ("selected", "stored"),
+        [
+            ("ollama/team-model:v1", "ollama/Team-Model:V1"),
+            ("ollama/TEAM-MODEL:V1", "ollama/Team-Model:V1"),
+            ("lm_studio/TEAM-MODEL:V1", "lm_studio/TEAM-MODEL:V1"),
+            ("lm_studio/OnlyStudio", "lm_studio/OnlyStudio"),
+        ],
+    )
+    def test_the_spelling_comes_from_the_server_of_the_ref(
+        self, monkeypatch: pytest.MonkeyPatch, two_servers: MagicMock, selected: str, stored: str
+    ) -> None:
+        services = SimpleNamespace(provider=two_servers)
+        monkeypatch.setattr(handlers, "get_services", lambda: services)
+        assert handlers._require_model_available(selected) == stored
+
+    @pytest.mark.parametrize(
+        "selected",
+        ["ollama/onlystudio", "ollama/OnlyStudio", "lm_studio/Team-Model:V1"],
+    )
+    def test_a_name_that_only_the_other_server_holds_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, two_servers: MagicMock, selected: str
+    ) -> None:
+        services = SimpleNamespace(provider=two_servers)
+        monkeypatch.setattr(handlers, "get_services", lambda: services)
+        with pytest.raises(ValueError, match="is not available"):
+            handlers._require_model_available(selected)
+
+    def test_a_hosted_ref_with_a_listed_bare_name_is_kept_as_typed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(cfg, "openai_api_key", "")
+        self._services(monkeypatch, ["gpt-4o"])
+        assert handlers._require_model_available("openai/gpt-4o") == "openai/gpt-4o"
 
     def test_a_similar_local_model_does_not_make_the_remote_one_available(
         self, monkeypatch: pytest.MonkeyPatch

@@ -102,11 +102,11 @@ class TokenCountError(ProviderError):
     """The embedder failed to count tokens while chunks were sized."""
 
     def __init__(self) -> None:
-        super().__init__(
+        message = (
             "The embedding model failed to count tokens while sizing chunks, so the text "
-            "was not indexed. Check that the embedding model is running, then try again.",
-            kind=ProviderErrorKind.CONNECTION,
+            "was not indexed. Check that the embedding model is running, then try again."
         )
+        super().__init__(message, kind=ProviderErrorKind.CONNECTION, public_message=message)
 
 
 class _ProviderTokenizers:

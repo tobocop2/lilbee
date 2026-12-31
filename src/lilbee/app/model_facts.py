@@ -15,6 +15,7 @@ from lilbee.catalog.formatting import clean_display_name, derive_param_count, ex
 from lilbee.catalog.hf_client import hub_page_url
 from lilbee.catalog.refs import canonical_ref, parse_model_ref
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import TwoSided, recorded, rewritten
 from lilbee.core.config import cfg
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.fleet.engines.choice import AUTO, NoEngineError
@@ -42,12 +43,13 @@ class ModelFacts(BaseModel):
     size_estimated: bool = True
     min_ram_gb: float | None = None
     downloads: int | None = None
-    installed: bool = False
+    installed: bool | None = False
+    """None when the server or provider that holds the model cannot be asked."""
     file: str = ""
     link: str = ""
     engine: engine_service.EngineOption | None = None
     other_engines: list[engine_service.EngineOption] = []
-    engine_problem: str = ""
+    engine_problem: TwoSided = ""
 
 
 def model_facts(
@@ -55,12 +57,13 @@ def model_facts(
     *,
     known: CatalogModel | None = None,
     remote: RemoteModel | None = None,
-    installed_elsewhere: bool = False,
+    installed_elsewhere: bool | None = False,
 ) -> ModelFacts:
     """The facts of *ref* from the listing row and the server row a caller holds.
 
     Reads the registry and the engines, never the network. *installed_elsewhere* says
-    that another program holds the model, which the registry cannot see.
+    whether another program holds the model, which the registry cannot see, or None
+    when that program cannot be asked.
     """
     registry = ModelRegistry(cfg.models_dir)
     ref = registry.installed_ref(canonical_ref(ref))
@@ -69,7 +72,7 @@ def model_facts(
     facts = ModelFacts(
         ref=ref,
         name=ref,
-        installed=manifest is not None or installed_elsewhere or remote is not None,
+        installed=manifest is not None or remote is not None or installed_elsewhere,
         link=hub_page_url(repo) if repo else "",
     )
     if known is not None:
@@ -104,7 +107,7 @@ def _clean_values(facts: ModelFacts) -> None:
     facts.name = clean_value(facts.name)
     facts.parameters = clean_value(facts.parameters)
     facts.quantization = clean_value(facts.quantization)
-    facts.engine_problem = clean_value(facts.engine_problem)
+    facts.engine_problem = rewritten(facts.engine_problem, clean_value)
 
 
 def _fill_from_listing(facts: ModelFacts, known: CatalogModel) -> None:
@@ -130,7 +133,7 @@ def _fill_engines(facts: ModelFacts) -> None:
     try:
         current = engine_for_ref(facts.ref, cfg).name
     except NoEngineError as exc:
-        facts.engine_problem = str(exc)
+        facts.engine_problem = recorded(exc)
         return
     for option in engine_service.engine_options(facts.ref):
         if option.name == current:

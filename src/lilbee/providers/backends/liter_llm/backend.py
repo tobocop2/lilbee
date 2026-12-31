@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import DEFAULT_HTTP_TIMEOUT
 from lilbee.providers import availability
 from lilbee.providers.backends.liter_llm.client import _client, _require_sdk
@@ -65,6 +66,7 @@ from lilbee.providers.sdk_backend import (
     SdkToolCallDelta,
     StreamChunk,
 )
+from lilbee.providers.server_registry import is_loopback_url
 from lilbee.runtime.asyncio_loop import request_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
@@ -189,15 +191,19 @@ class LiterLlmBackend:
     def count_chat_tokens(self, ref: ProviderModelRef, text: str) -> int:
         """Count *text* with ``liter_llm.count_tokens`` for a model listed in ``_OWN_TOKENIZER``."""
         if ref.provider != _OWN_TOKENIZER_PROVIDER or not ref.name.startswith(_OWN_TOKENIZER):
-            raise NotImplementedError(f"liter-llm has no tokenizer of {ref.for_display()}'s own")
+            raise for_client(
+                NotImplementedError(f"liter-llm has no tokenizer of {ref.for_display()}'s own")
+            )
         if ref.name in self._failed_tokenizers:
-            raise ProviderError(f"Token count for {ref.for_display()} failed earlier")
+            raise for_client(ProviderError(f"Token count for {ref.for_display()} failed earlier"))
         liter_llm = _require_sdk()
         try:
             return int(liter_llm.count_tokens(ref.name, text))
         except liter_llm.LiterLlmError as exc:
             self._failed_tokenizers.add(ref.name)
-            raise ProviderError(f"Token count for {ref.for_display()} failed: {exc}") from exc
+            raise for_client(
+                ProviderError(f"Token count for {ref.for_display()} failed: {exc}")
+            ) from exc
 
     def configure_logging(self, *, suppress_debug: bool) -> None:
         """Do nothing: liter-llm prints no debug banner, so there is nothing to suppress."""
@@ -363,12 +369,12 @@ class LiterLlmBackend:
         # 0..n-1, so anything else is refused rather than silently mis-paired.
         expected = len(request.inputs)
         if [item.index for item in ordered] != list(range(expected)):
-            raise ProviderError(
+            message = (
                 f"Embedding response does not match the request: expected {expected} "
                 f"vectors indexed 0-{expected - 1}, got {len(ordered)}. The endpoint "
-                "returned an incomplete or misindexed batch.",
-                kind=ProviderErrorKind.SERVER,
+                "returned an incomplete or misindexed batch."
             )
+            raise ProviderError(message, kind=ProviderErrorKind.SERVER, public_message=message)
         return EmbeddingResult(
             vectors=[list(item.embedding) for item in ordered], model=response.model or None
         )
@@ -440,13 +446,19 @@ class LiterLlmBackend:
     def _list_ollama_models(base_url: str) -> list[str]:
         """List models via the Ollama ``/api/tags`` endpoint."""
         try:
-            resp = httpx.get(f"{base_url}/api/tags", timeout=DEFAULT_HTTP_TIMEOUT)
+            url = f"{base_url}/api/tags"
+            resp = httpx.get(
+                url,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                trust_env=not is_loopback_url(url),
+                verify=httpx.create_ssl_context(),
+            )
             resp.raise_for_status()
             names = _entry_names(resp.json(), "models", "name")
         except (httpx.HTTPError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ProviderError(f"Cannot list models: {exc}") from exc
+            raise for_client(ProviderError(f"Cannot list models: {exc}")) from exc
         if names is None:
-            raise ProviderError("Cannot list models: unexpected reply shape")
+            raise for_client(ProviderError("Cannot list models: unexpected reply shape"))
         return names
 
     @staticmethod
@@ -456,8 +468,13 @@ class LiterLlmBackend:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         try:
+            url = openai_models_url(base_url)
             resp = httpx.get(
-                openai_models_url(base_url), headers=headers, timeout=DEFAULT_HTTP_TIMEOUT
+                url,
+                headers=headers,
+                timeout=DEFAULT_HTTP_TIMEOUT,
+                trust_env=not is_loopback_url(url),
+                verify=httpx.create_ssl_context(),
             )
             resp.raise_for_status()
             names = _entry_names(resp.json(), "data", "id")
@@ -483,9 +500,11 @@ class LiterLlmBackend:
         """
         spec = detect_local_server(base_url.rstrip("/"))
         server = spec.display_name if spec is not None else "This server"
-        raise ProviderError(
-            f"{server} doesn't download models over the network. "
-            f"Add the model in its own app, then pick it here.",
+        raise for_client(
+            ProviderError(
+                f"{server} doesn't download models over the network. "
+                f"Add the model in its own app, then pick it here.",
+            )
         )
 
     def show_model(self, model: str, *, base_url: str) -> dict[str, Any] | None:
@@ -507,6 +526,8 @@ class LiterLlmBackend:
                 f"{clean_base}/api/show",
                 json={"name": ollama_name},
                 timeout=DEFAULT_HTTP_TIMEOUT,
+                trust_env=not is_loopback_url(clean_base),
+                verify=httpx.create_ssl_context(),
             )
             resp.raise_for_status()
             data = resp.json()

@@ -11,6 +11,7 @@ from litestar.response import Stream
 from litestar.status_codes import HTTP_200_OK
 
 from lilbee.app.analyze import AnalyzeRequest, server_directory, validate_request
+from lilbee.core.client_text import client_text
 from lilbee.server.handlers import analyze as handlers
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.models import AnalyzeRequestBody, AnalyzeResponse, AnalyzeStateResponse
@@ -49,7 +50,7 @@ async def analyze_route(data: AnalyzeRequestBody | None = None) -> Stream:
         request = _request(data if data is not None else AnalyzeRequestBody())
         await asyncio.to_thread(validate_request, request)
     except ValueError as exc:
-        raise ValidationException(str(exc)) from exc
+        raise ValidationException(client_text(exc)) from exc
     return Stream(handlers.analyze_stream(request), media_type=SSE_MEDIA_TYPE)
 
 

@@ -2,8 +2,9 @@
 
 from enum import StrEnum
 
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, SkipValidation, computed_field
 
+from lilbee.core.client_text import TwoSided
 from lilbee.core.config.enums import OcrMode
 
 
@@ -219,7 +220,7 @@ class CrawlPageFailedEvent(BaseModel):
     """Emitted when a crawled page yields nothing to save, with the reason why."""
 
     url: str
-    reason: str
+    reason: TwoSided
 
 
 class CrawlDoneEvent(BaseModel):
@@ -247,7 +248,7 @@ class SyncWaitEvent(BaseModel):
     *holder* and *pid* name the running sync; both are None when it cannot be read.
     """
 
-    message: str
+    message: SkipValidation[str]
     holder: str | None = None
     pid: int | None = None
 
@@ -266,7 +267,7 @@ ANY_ENGINE_LOAD_MESSAGE = (
 class EngineLoadEvent(BaseModel):
     """Emitted when a sync starts to wait for the embedding engine to load."""
 
-    message: str
+    message: SkipValidation[str]
 
 
 class SetupStartEvent(BaseModel):
@@ -282,7 +283,7 @@ class SetupProgressEvent(BaseModel):
     component: str
     downloaded_bytes: int
     total_bytes: int | None = None
-    detail: str = ""
+    detail: SkipValidation[str] = ""
 
 
 class SetupDoneEvent(BaseModel):
@@ -290,7 +291,7 @@ class SetupDoneEvent(BaseModel):
 
     component: str
     success: bool
-    error: str | None = None
+    error: TwoSided | None = None
 
 
 class WikiPhase(StrEnum):

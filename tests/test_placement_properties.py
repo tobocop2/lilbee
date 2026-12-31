@@ -35,6 +35,9 @@ from lilbee.providers.roles import WorkerRole
 
 _GB = 1024**3
 
+# The tests check arithmetic, not speed: a pause of the process is not a failure.
+_UNTIMED = settings(deadline=None)
+
 # Device pools as the planner sees them: a handful of cards with free bytes.
 _free_bytes = st.floats(min_value=0.0, max_value=200 * _GB, allow_nan=False, allow_infinity=False)
 _pools = st.dictionaries(st.integers(min_value=0, max_value=7), _free_bytes, min_size=1, max_size=8)
@@ -49,21 +52,25 @@ _multi_pools = st.dictionaries(
 # of it.
 
 
+@_UNTIMED
 @given(ctx=st.integers(min_value=1, max_value=1 << 22), steps=st.integers(0, 12))
 def test_a_shift_never_exceeds_what_it_was_given(ctx: int, steps: int) -> None:
     assert planning._shifted(ctx, steps) <= ctx
 
 
+@_UNTIMED
 @given(ctx=st.integers(min_value=1, max_value=1 << 22), steps=st.integers(0, 12))
 def test_a_shift_is_never_zero_or_negative(ctx: int, steps: int) -> None:
     assert planning._shifted(ctx, steps) >= 1
 
 
+@_UNTIMED
 @given(ctx=st.integers(min_value=1, max_value=1 << 22), steps=st.integers(1, 12))
 def test_more_steps_never_serve_a_larger_context(ctx: int, steps: int) -> None:
     assert planning._shifted(ctx, steps) <= planning._shifted(ctx, steps - 1)
 
 
+@_UNTIMED
 @given(ctx=st.integers(min_value=planning.MIN_DOWNSHIFT_CTX, max_value=1 << 22))
 def test_a_context_above_the_floor_never_falls_below_it(ctx: int) -> None:
     for steps in range(12):
@@ -71,7 +78,7 @@ def test_a_context_above_the_floor_never_falls_below_it(ctx: int) -> None:
 
 
 @given(ctx=st.integers(min_value=1, max_value=1 << 22))
-@settings(max_examples=50)
+@settings(deadline=None, max_examples=50)
 def test_the_ladder_terminates_from_any_base(ctx: int) -> None:
     # record_ctx_downshift promises False means the retry would ask for the
     # same thing again, so walking it must reach a fixed point and stop.
@@ -95,12 +102,14 @@ def test_the_ladder_terminates_from_any_base(ctx: int) -> None:
 # chosen silently mis-splits.
 
 
+@_UNTIMED
 @given(pool=_multi_pools)
 def test_every_part_is_positive(pool: dict[int, float]) -> None:
     for ratio in _split_ratio_candidates(sorted(pool), pool):
         assert all(part >= 1 for part in ratio)
 
 
+@_UNTIMED
 @given(pool=_multi_pools)
 def test_every_candidate_covers_exactly_the_chosen_cards(pool: dict[int, float]) -> None:
     devices = sorted(pool)
@@ -108,6 +117,7 @@ def test_every_candidate_covers_exactly_the_chosen_cards(pool: dict[int, float])
         assert len(ratio) == len(devices)
 
 
+@_UNTIMED
 @given(pool=_multi_pools)
 def test_candidates_are_distinct_proportions(pool: dict[int, float]) -> None:
     # Two candidates in lowest terms that are equal are the same split asked
@@ -117,6 +127,7 @@ def test_candidates_are_distinct_proportions(pool: dict[int, float]) -> None:
     assert len(normalised) == len(set(normalised))
 
 
+@_UNTIMED
 @given(pool=_multi_pools)
 def test_the_ladder_is_bounded(pool: dict[int, float]) -> None:
     from lilbee.providers.fleet.placement import _MAX_RATIO_CANDIDATES
@@ -124,6 +135,7 @@ def test_the_ladder_is_bounded(pool: dict[int, float]) -> None:
     assert len(_split_ratio_candidates(sorted(pool), pool)) <= _MAX_RATIO_CANDIDATES
 
 
+@_UNTIMED
 @given(pool=_multi_pools)
 def test_shifting_preserves_the_card_count_and_positivity(pool: dict[int, float]) -> None:
     devices = sorted(pool)
@@ -133,6 +145,7 @@ def test_shifting_preserves_the_card_count_and_positivity(pool: dict[int, float]
     assert all(part >= 1 for part in shifted)
 
 
+@_UNTIMED
 @given(ratio=st.lists(st.integers(min_value=1, max_value=1024), min_size=1, max_size=8))
 def test_normalising_is_idempotent_and_preserves_proportion(ratio: list[int]) -> None:
     once = _normalized(tuple(ratio))
@@ -145,17 +158,20 @@ def test_normalising_is_idempotent_and_preserves_proportion(ratio: list[int]) ->
 # them arbitrarily.
 
 
+@_UNTIMED
 @given(needed=st.integers(min_value=1, max_value=400 * _GB), pool=_pools)
 def test_it_only_ever_returns_cards_it_was_given(needed: int, pool: dict[int, float]) -> None:
     assert set(_tight_device_group(needed, pool)) <= set(pool)
 
 
+@_UNTIMED
 @given(needed=st.integers(min_value=1, max_value=400 * _GB), pool=_pools)
 def test_it_never_repeats_a_card(needed: int, pool: dict[int, float]) -> None:
     group = _tight_device_group(needed, pool)
     assert len(group) == len(set(group))
 
 
+@_UNTIMED
 @given(needed=st.integers(min_value=1, max_value=400 * _GB), pool=_pools)
 def test_a_non_empty_pool_always_yields_somewhere_to_put_it(
     needed: int, pool: dict[int, float]
@@ -163,6 +179,7 @@ def test_a_non_empty_pool_always_yields_somewhere_to_put_it(
     assert _tight_device_group(needed, pool)
 
 
+@_UNTIMED
 @given(needed=st.integers(min_value=1, max_value=400 * _GB), pool=_pools)
 def test_one_card_is_returned_only_when_one_card_is_enough(
     needed: int, pool: dict[int, float]
@@ -183,7 +200,7 @@ def test_one_card_is_returned_only_when_one_card_is_enough(
     committed=st.integers(min_value=0, max_value=500 * _GB),
     extra=st.integers(min_value=0, max_value=500 * _GB),
 )
-@settings(max_examples=60)
+@settings(deadline=None, max_examples=60)
 def test_more_already_committed_never_turns_a_refusal_into_an_admission(
     ram: int, committed: int, extra: int
 ) -> None:
@@ -204,7 +221,7 @@ def test_more_already_committed_never_turns_a_refusal_into_an_admission(
     ram=st.integers(min_value=1, max_value=200 * _GB),
     committed=st.integers(min_value=0, max_value=200 * _GB),
 )
-@settings(max_examples=60)
+@settings(deadline=None, max_examples=60)
 def test_the_refusal_is_the_plan_total_against_the_machine(ram: int, committed: int) -> None:
     # Monotonicity alone is satisfied by a bound that ignores what is already
     # committed, since it then answers the same either way. This pins the
@@ -218,6 +235,7 @@ def test_the_refusal_is_the_plan_total_against_the_machine(ram: int, committed: 
     assert refused == (committed + ram > total)
 
 
+@_UNTIMED
 @given(ram=st.integers(min_value=1, max_value=500 * _GB))
 def test_nothing_offloading_is_never_refused(ram: int) -> None:
     # The host figure describes memory nobody will allocate when the engine
@@ -233,6 +251,7 @@ def test_nothing_offloading_is_never_refused(ram: int) -> None:
 # an estimate above itself.
 
 
+@_UNTIMED
 @given(
     estimated=st.integers(min_value=0, max_value=500 * _GB),
     floor=st.integers(min_value=0, max_value=500 * _GB),
@@ -244,12 +263,14 @@ def test_only_estimates_below_a_known_floor_are_rejected(estimated: int, floor: 
         assert floor > 0
 
 
+@_UNTIMED
 @given(estimated=st.integers(min_value=1, max_value=500 * _GB))
 def test_an_unknown_floor_rejects_nothing(estimated: int) -> None:
     assume(estimated > 0)
     assert not planning._estimate_is_implausible(estimated=estimated, floor=0)
 
 
+@_UNTIMED
 @given(
     weights=st.integers(min_value=1, max_value=200 * _GB),
     headroom=st.integers(min_value=0, max_value=300 * _GB),

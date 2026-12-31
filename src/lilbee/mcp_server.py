@@ -9,9 +9,7 @@ import inspect
 import json
 import logging
 import os
-import re
 import threading
-import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -20,12 +18,11 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar, cast
-from weakref import WeakKeyDictionary
 
 import anyio
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.tools import Tool
-from mcp.types import CallToolResult, ContentBlock, TextContent
+from mcp.types import CallToolResult, ContentBlock, InitializeRequestParams, TextContent
 from mcp.types import Tool as MCPTool
 from pydantic import BaseModel, Field
 
@@ -39,6 +36,7 @@ from lilbee.app.analyze import (
     tip_state,
 )
 from lilbee.app.config_follow import ConfigFileFollower
+from lilbee.app.local_root import create_local_root, refresh_gitignore
 from lilbee.app.memory import (
     MEMORY_DISABLED_HINT,
     forget,
@@ -49,6 +47,7 @@ from lilbee.app.memory import (
 )
 from lilbee.app.placement import (
     PLACEMENT_READ_ERRORS,
+    PROBE_FAILED_MESSAGE,
     PlacementView,
     get_placement,
     get_planned_placement,
@@ -58,9 +57,9 @@ from lilbee.app.placement import (
 )
 from lilbee.app.presets import (
     add_preset,
+    client_failure_text,
     edit_preset,
     engines_refused_message,
-    failure_text,
     list_presets,
     remove_preset,
 )
@@ -70,7 +69,6 @@ from lilbee.app.services import (
     follow_config_long_running,
     get_services,
     logged_services_build,
-    loop_takes_signals,
     reset_store,
     set_server_exit_hook,
 )
@@ -83,7 +81,7 @@ from lilbee.app.session_sources import (
 from lilbee.app.settings import (
     SettingInfo,
     apply_settings_update,
-    config_write_failure_message,
+    client_config_failure_message,
     fill_empty_chat_model,
     get_setting,
     ignored_settings_warning,
@@ -93,8 +91,10 @@ from lilbee.app.settings import (
     requires_services_reset,
     reset_settings,
 )
+from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.runnable import hidden_summary
 from lilbee.catalog.types import ModelSource
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg, validate_ocr_options
 from lilbee.core.config.context import request_config_scope
 from lilbee.core.config.enums import CrawlRenderMode, OcrMode, SettingCaller
@@ -103,11 +103,12 @@ from lilbee.core.health_warnings import HealthWarning, warnings_payload
 from lilbee.core.profile_files import ProfileFolder, ProfileStore, ProfileValidation
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.core.settings import (
+    ConfigReadFailedError,
     ReadOnlyConfigError,
     overlay_persisted_settings,
     restrict_root,
 )
-from lilbee.core.system import LOCAL_ROOT_DIRNAME, canonical_data_root
+from lilbee.core.system import LOCAL_ROOT_DIRNAME, canonical_data_root, disk_path
 from lilbee.crawler import (
     crawler_available,
     crawler_unavailable_message,
@@ -141,8 +142,8 @@ from lilbee.providers.server_registry import ConfigReadError
 from lilbee.runtime.asyncio_loop import hold_exit, run_main, run_waking_on_signals
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
-from lilbee.runtime.hardware import FitLevel, fit_budget, make_fit_filter, make_fit_warmup
-from lilbee.runtime.lock import ResetRefusedError
+from lilbee.runtime.hardware import FitChip, FitLevel, level_of, make_fit_filter
+from lilbee.runtime.lock import LibraryRefusedError, ResetRefusedError
 from lilbee.runtime.progress import (
     UPGRADE_HEADLINE,
     CrawlPageFailedEvent,
@@ -267,6 +268,20 @@ def _offload_sync(fn: _F) -> _F:
     return cast("_F", _runner)
 
 
+def _served(fn: _F) -> _F:
+    """*fn* as the server runs it: off the loop, with a refused write as its error reply."""
+    runner = _offload_sync(fn)
+
+    @functools.wraps(fn)
+    async def _answered(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await runner(*args, **kwargs)
+        except LibraryRefusedError as exc:
+            return _failure(exc)
+
+    return cast("_F", _answered)
+
+
 # (handler, wire name override, gate) applied by build_mcp_server per instance.
 _REGISTRATIONS: list[tuple[Callable[..., Any], str | None, Callable[[], bool] | None]] = []
 
@@ -277,7 +292,7 @@ def _tool(fn: _F) -> _F:
     Returns the original callable so in-process callers (tests, the stdio
     fallback) keep the synchronous API while the schema sees the offloaded form.
     """
-    _REGISTRATIONS.append((_offload_sync(fn), None, None))
+    _REGISTRATIONS.append((_served(fn), None, None))
     return fn
 
 
@@ -293,7 +308,7 @@ def _tool_named(name: str) -> Callable[[_F], _F]:
         when = _engines_enabled
 
     def deco(fn: _F) -> _F:
-        _REGISTRATIONS.append((_offload_sync(fn), name, when))
+        _REGISTRATIONS.append((_served(fn), name, when))
         return fn
 
     return deco
@@ -310,7 +325,7 @@ def _tool_if(when: Callable[[], bool]) -> Callable[[_F], _F]:
         raise TypeError("_tool_if takes a zero-arg callable, evaluated per build")
 
     def deco(fn: _F) -> _F:
-        _REGISTRATIONS.append((_offload_sync(fn), None, when))
+        _REGISTRATIONS.append((_served(fn), None, when))
         return fn
 
     return deco
@@ -393,11 +408,10 @@ def _failure(exc: BaseException) -> dict[str, Any]:
 
 
 def _wiki_run_errors() -> tuple[type[Exception], ...]:
-    """The refusals and failures a wiki tool reports as its error."""
-    from lilbee.app.ingest import LIBRARY_REFUSALS
+    """The failures a wiki tool reports as its error."""
     from lilbee.wiki.stats import WikiBuildError
 
-    return (*LIBRARY_REFUSALS, ProviderError, WikiBuildError)
+    return (ProviderError, WikiBuildError)
 
 
 def _wiki_tool(fn: _F) -> _F:
@@ -405,7 +419,6 @@ def _wiki_tool(fn: _F) -> _F:
 
     A live server keeps the tool surface it was built with, so every handler
     re-reads ``cfg.wiki`` and refuses once the setting is turned off at runtime.
-    A write that cannot lock the library returns the refusal as its error.
     """
 
     if inspect.iscoroutinefunction(fn):
@@ -507,6 +520,7 @@ _ASK_NO_CHAT_MODEL = "No chat model is installed. Call the model_pull tool to in
 _ASK_LOADING = "The chat model is still loading. Retry in a minute."
 _ASK_LOAD_FAILED = "The chat model failed to load"
 _ASK_NOT_READY = "The answer is not ready. Retry the question."
+ASK_CUT_MESSAGE = "The answer was cut before it was ready. Retry the question."
 
 
 def _ask_refusal() -> str | None:
@@ -543,15 +557,18 @@ async def _answer_then_release(
             question, top_k=top_k, chunk_type=chunk_type, cancel=cancel
         )
         return await asyncio.to_thread(_ask_reply, result)
-    except TaskCancelledError:
-        return {}  # the call has ended, so nobody reads this reply
+    except TaskCancelledError as exc:
+        if cancel.is_set():
+            return {}  # the call has ended, so nobody reads this reply
+        log.warning("Chat request failed", exc_info=exc)
+        return _error(ASK_CUT_MESSAGE)
     except EmbeddingModelMismatchError as exc:
         return _embedding_mismatch_error(exc)
     except ProviderError as exc:
         return _error(response_message(exc))
     except Exception as exc:
         log.warning("Chat request failed", exc_info=exc)
-        return _failure(exc)
+        return _error(client_words(exc))
     finally:
         await concurrency.release_chat_slot()
 
@@ -597,7 +614,10 @@ def status() -> dict[str, Any]:
     upgrade = get_services().store.upgrade_progress()
     if upgrade is not None:
         return {"detail": UPGRADE_HEADLINE, "upgrade": upgrade.model_dump(mode="json")}
-    result = gather_status().model_dump()
+    gathered = gather_status()
+    for served in gathered.serving:
+        served.notice = served.notice and _name_tools(served.notice)
+    result = gathered.model_dump()
     drift = index_drift_warning()
     result["warnings"] = warnings_payload(name_warnings([drift] if drift else [], _name_tools))
     return result
@@ -702,7 +722,7 @@ async def _crawl_add_urls(
             # event loop like the sibling crawl tool does.
             await anyio.to_thread.run_sync(require_valid_crawl_url, url)
         except ValueError as exc:
-            errors.append(f"{without_userinfo(url)}: {exc}")
+            errors.append(f"{without_userinfo(url)}: {client_text(exc)}")
             continue
         # add fetches single pages (depth=0); site crawls go through the crawl tool
         try:
@@ -714,7 +734,7 @@ async def _crawl_add_urls(
                 login=crawl_login([url]),
             )
         except CrawlEngineRefusedError as exc:
-            errors.append(f"{without_userinfo(url)}: {exc}")
+            errors.append(f"{without_userinfo(url)}: {client_text(exc)}")
             continue
         crawled_count += len(crawled_paths)
     return crawled_count, errors
@@ -893,33 +913,32 @@ def init(path: str = "") -> dict[str, Any]:
         )
     # Canonical so this vault keys the same lock paths a CLI or server process
     # would derive for the same directory.
-    base = canonical_data_root(path) if path else canonical_data_root(Path.cwd())
-    root = base / LOCAL_ROOT_DIRNAME
+    folder = canonical_data_root(path or Path.cwd()) / LOCAL_ROOT_DIRNAME
 
-    created = False
-    if not root.is_dir():
-        (root / "documents").mkdir(parents=True)
-        (root / "data").mkdir(parents=True)
-        (root / ".gitignore").write_text("data/\n", encoding="utf-8")
-        created = True
+    created = not folder.is_dir()
+    if created:
+        create_local_root(folder)
+    else:
+        refresh_gitignore(folder)
+    root = canonical_data_root(folder)  # needs the folder to exist
 
     # Switch MCP session to this project's KB. Overlay any persisted
     # config.toml so per-vault model / generation settings take effect,
     # matching the CLI's --data-dir behaviour. The environment stays as it
     # is: a request thread must not write it. The file gives this session only
     # what an agent can set.
-    restrict_root(base, SettingCaller.AGENT)
-    if base != cfg.data_root:
+    restrict_root(root, SettingCaller.AGENT)
+    if disk_path(root) != disk_path(cfg.data_root):
         cfg.linked_roots = {}  # the linked folders belong to the library that the session leaves
-    cfg.data_root = base
+    cfg.data_root = root
     cfg.documents_dir = root / "documents"
     cfg.data_dir = root / "data"
     cfg.lancedb_dir = root / "data" / "lancedb"
-    ignored = overlay_persisted_settings(base)
+    ignored = overlay_persisted_settings(root)
     app_services.reset_services()
 
     result: dict[str, Any] = {"command": "init", "path": str(root), "created": created}
-    warning = ignored_settings_warning(base, ignored)
+    warning = ignored_settings_warning(root, ignored)
     if warning is not None:
         result["warning"] = warning
     return result
@@ -931,12 +950,9 @@ async def remove(names: list[str]) -> dict[str, Any]:
 
     Source files are never deleted. A folder removes everything indexed beneath
     it; a glob (``*``/``?``/``[]``) removes every match."""
-    from lilbee.app.ingest import LIBRARY_REFUSALS, remove_documents_durably
+    from lilbee.app.ingest import remove_documents_durably
 
-    try:
-        result = await anyio.to_thread.run_sync(remove_documents_durably, names)
-    except LIBRARY_REFUSALS as exc:
-        return _failure(exc)
+    result = await anyio.to_thread.run_sync(remove_documents_durably, names)
     return {"command": "remove", "removed": result.removed, "not_found": result.not_found}
 
 
@@ -1069,7 +1085,7 @@ def session_add_message(
     except (SessionNotFoundError, SessionOwnershipError, LocatorError) as exc:
         return _failure(exc)
     except ValueError as exc:
-        return _error(f"invalid role {role!r}: {exc}")
+        return _error(f"invalid role {role!r}: {client_text(exc)}")
     return {"id": session_id, "added": True}
 
 
@@ -1112,18 +1128,31 @@ def session_delete(session_id: str) -> dict[str, Any]:
     return {"id": session_id, "deleted": True}
 
 
+def _export_failure(exc: Exception) -> dict[str, Any]:
+    """The failure reply of an export, which names a refused path only in the exports folder."""
+    from lilbee.app.dataset import exports_folder, refused_path_text
+
+    if (
+        isinstance(exc, OSError)
+        and exc.filename is not None
+        and Path(exc.filename).is_relative_to(exports_folder())
+    ):
+        return _error(refused_path_text(exc))
+    return _failure(exc)
+
+
 @_tool
 def export_dataset(output: str, fmt: str = "", source: str = "") -> dict[str, Any]:
     """Write the per-page {source, page, text} dataset to the exports folder.
 
     ``output``: new .parquet/.jsonl file name, not a path; ``source`` limits to one file.
     """
-    from lilbee.app.dataset import DatasetError, export_failure_text, export_to_new_file
+    from lilbee.app.dataset import DatasetError, export_to_new_file
 
     try:
         summary = export_to_new_file(output, fmt, source or None, cancel=_caller_cancelled())
     except (DatasetError, OSError) as exc:  # OSError: folder unwritable or library unreadable
-        return _error(export_failure_text(exc))
+        return _export_failure(exc)
     return summary.model_dump()
 
 
@@ -1182,7 +1211,7 @@ def reset(confirm: bool = False) -> dict[str, Any]:
     except ResetRefusedError as exc:
         return _failure(exc)
     except (FileLockUnavailableError, ReadOnlyConfigError) as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     # Reopen LanceDB against the empty data dir; keep providers loaded.
     reset_store()
     return result
@@ -1310,6 +1339,7 @@ async def _run_wiki_job(
     trailing_steps: int,
 ) -> dict[str, Any]:
     """Run a wiki job off the loop, sending its phase and page events as MCP progress."""
+
     loop = asyncio.get_running_loop()
     sent = 0
     total: float | None = None
@@ -1503,7 +1533,7 @@ def settings_set(updates: dict[str, Any]) -> dict[str, Any]:
     except (ValueError, TypeError, ConfigReadError) as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     return {
         "command": "settings_set",
         "updated": result.updated,
@@ -1522,7 +1552,7 @@ def settings_reset(keys: list[str]) -> dict[str, Any]:
     except (ValueError, TypeError) as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     return {
         "command": "settings_reset",
         "updated": result.updated,
@@ -1575,7 +1605,7 @@ def _profile_call(operation: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     except ValueError as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(profiles.file_failure_message(exc))
+        return _error(profiles.client_file_failure_message(exc))
 
 
 def _profile_store() -> ProfileStore:
@@ -1802,7 +1832,7 @@ async def analyze(
     except ValueError as exc:
         return _failure(exc)
     except OSError as exc:
-        return _error(profiles.file_failure_message(exc))
+        return _error(profiles.client_file_failure_message(exc))
     return AnalyzeResponse.from_report(report).model_dump(mode="json")
 
 
@@ -1836,6 +1866,15 @@ def model_list(source: str = "", task: str = "") -> dict[str, Any]:
     return list_models_data(source=src, task=parsed_task).model_dump()
 
 
+def _kept_fits() -> Callable[[CatalogModel], FitChip | None]:
+    """The fit of a catalog row, from the answers kept on this computer."""
+    from lilbee.app.fit import fit_judge
+
+    kept = fit_judge().kept()
+    installed = {m.ref for m in get_services().registry.list_installed()}
+    return lambda model: kept.of_row(model, installed)
+
+
 @_tool
 def catalog_browse(
     task: str = "",
@@ -1848,11 +1887,10 @@ def catalog_browse(
     limit: int = 20,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Browse the model catalog. ``task``: chat/embedding/vision/rerank.
-    ``size``: small/medium/large/huge, by parameter count.
-    ``max_fit``: fits/tight/wont_run, worst fit to keep.
+    """Browse the catalog. ``task``: chat/embedding/vision/rerank.
+    ``size``: small/medium/large/huge, by parameters.
+    ``max_fit``: fits/tight/wont_run, worst to keep; unjudged models stay.
     ``sort``: featured/downloads/name/size_asc/size_desc."""
-    from lilbee.catalog.compat import LayoutProbes
     from lilbee.catalog.query import get_catalog
     from lilbee.catalog.types import (
         CatalogSize,
@@ -1868,9 +1906,7 @@ def catalog_browse(
         parsed_max_fit = FitLevel(max_fit) if max_fit else None
     except ValueError as exc:
         return _failure(exc)
-    # The rows here carry no fit chip; only the filter needs the uncached GPU probe.
-    budget = fit_budget() if parsed_max_fit is not None else None
-    probes = LayoutProbes(get_services().hf_client)
+    fit_of = _kept_fits()
     try:
         result = get_catalog(
             task=parsed_task,
@@ -1878,8 +1914,7 @@ def catalog_browse(
             size=parsed_size,
             installed=installed,
             featured=featured,
-            fit_filter=make_fit_filter(parsed_max_fit, budget, probes.of_model),
-            warm_fit=make_fit_warmup(budget, probes.prefetch),
+            fit_filter=make_fit_filter(parsed_max_fit, fit_of),
             sort=parsed_sort,
             limit=limit,
             offset=offset,
@@ -1911,6 +1946,7 @@ def catalog_browse(
                 "description": m.description,
                 "architecture": m.architecture,
                 "compat": m.compat.value,
+                "fit": level_of(fit_of(m)),
                 "safety_stripped": m.safety_stripped,
                 "listed_by": m.listed_by,
                 "formats": sorted(f.value for f in m.formats),
@@ -2010,6 +2046,7 @@ async def model_pull(
         except (RuntimeError, PermissionError, NoEngineError, ReadOnlySourceError) as exc:
             return _failure(exc)
         result = await asyncio.to_thread(with_role_adopted, result)
+
     return result.model_dump()
 
 
@@ -2214,67 +2251,29 @@ def _client_name(ctx: Context | None) -> str:
     """The MCP client's self-reported name from the initialize handshake, or empty."""
     if ctx is None:
         return ""
-    params = ctx.session.client_params
-    return params.clientInfo.name if params is not None else ""
-
-
-def _slug(value: str) -> str:
-    """Lowercase, hyphenated id fragment; falls back to ``generic`` when empty."""
-    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-    return slug or "generic"
-
-
-# Per-connection fallback ids for agents that report no identity. Keyed by the
-# live MCP session so each connection gets a distinct, stable namespace instead
-# of every unidentified agent colliding on a shared one. WeakKeyDictionary drops
-# entries once the session is collected, so this does not grow unbounded. The
-# lock guards the get-or-create because sync tool handlers run on the offload
-# threadpool, so concurrent connections (and weakref-removal callbacks) can
-# touch the mapping from different threads.
-_ANON_OWNER_IDS: WeakKeyDictionary[object, str] = WeakKeyDictionary()
-_ANON_OWNER_LOCK = threading.Lock()
-
-
-def _anon_owner_id(ctx: Context | None) -> str:
-    """A stable per-connection id for an agent that reported no identity.
-
-    Without this, two unidentified agents would both slug to ``generic`` and
-    share a memory namespace; keying on the session keeps them isolated.
-    """
-    if ctx is None:
-        return "anonymous"
-    session = ctx.session
-    with _ANON_OWNER_LOCK:
-        existing = _ANON_OWNER_IDS.get(session)
-        if existing is None:
-            existing = f"anon-{uuid.uuid4().hex[:12]}"
-            _ANON_OWNER_IDS[session] = existing
-        return existing
+    params: InitializeRequestParams | None = ctx.session.client_params
+    return params.client_info.name if params is not None else ""
 
 
 def _derive_owner(agent_id: str, ctx: Context | None) -> str:
     """Resolve the calling agent's stable owner namespace.
 
     Precedence: explicit ``agent_id`` argument, then the ``LILBEE_AGENT_ID`` env var
-    (pinned in the client's MCP config), then the MCP client name, then a stable
-    per-connection fallback so unidentified agents never share a namespace.
+    (pinned in the client's MCP config), then the MCP client name. Agents that give
+    none of them have one owner together.
     """
-    explicit = agent_id or os.environ.get("LILBEE_AGENT_ID", "")
-    resolved = explicit or _client_name(ctx)
-    if resolved:
-        return agent_owner(_slug(resolved))
-    return agent_owner(_slug(_anon_owner_id(ctx)))
+    return agent_owner(agent_id or os.environ.get("LILBEE_AGENT_ID", "") or _client_name(ctx))
 
 
 def _embedding_mismatch_error(exc: EmbeddingModelMismatchError) -> dict[str, Any]:
     """The structured error of an index that the embedder no longer matches."""
     if isinstance(exc, EmbeddingEngineChangedError):
-        return {**_error(str(exc)), "code": SseErrorCode.EMBEDDING_MISMATCH}
+        return {**_error(client_text(exc)), "code": SseErrorCode.EMBEDDING_MISMATCH}
     # Structured so an agent can offer to adopt the index's embedder rather than
     # parse prose out of a generic error. Names the embedder, which the HTTP
     # search route keeps out of its generic 503.
     return {
-        **_error(str(exc)),
+        **_error(client_text(exc)),
         "code": "INDEX_EMBEDDER_MISMATCH",
         "persisted_model": exc.persisted_model,
         "persisted_dim": exc.persisted_dim,
@@ -2366,8 +2365,11 @@ def _placement_guard(
     try:
         return serialize()
     except FileLockUnavailableError as exc:
-        return _error(config_write_failure_message(exc))
+        return _error(client_config_failure_message(exc))
     except errors as exc:
+        if isinstance(exc, OSError) and not isinstance(exc, ConfigReadFailedError):
+            log.error("GPU probe failed", exc_info=exc)
+            return _error(PROBE_FAILED_MESSAGE)
         return _failure(exc)
 
 
@@ -2446,7 +2448,7 @@ def _preset_result(action: Callable[[], BaseModel]) -> dict[str, Any]:
     try:
         return action().model_dump(mode="json")
     except (ValueError, OSError) as exc:
-        return _error(failure_text(exc))
+        return _error(client_failure_text(exc))
 
 
 def _preset_read_refused() -> dict[str, Any] | None:
@@ -2557,14 +2559,18 @@ def _engine_result(action: Callable[[], BaseModel]) -> dict[str, Any]:
     try:
         return action().model_dump(mode="json")
     except engine_service.EngineInstallRefusedError as exc:
-        return {**_error(str(exc)), "code": SseErrorCode.ENGINE_INSTALL_REFUSED}
+        return {**_error(client_text(exc)), "code": SseErrorCode.ENGINE_INSTALL_REFUSED}
     except (engine_service.EngineRefusedError, engine_service.EngineNotSavedError) as exc:
         return _failure(exc)
     except engine_service.EngineNotAppliedError as exc:
-        return {**_error(str(exc)), "code": engine_service.NOT_APPLIED_CODE, "saved": True}
+        return {
+            **_error(client_words(exc)),
+            "code": engine_service.NOT_APPLIED_CODE,
+            "saved": True,
+        }
     except engine_service.EmbedConfirmRequiredError as exc:
         return {
-            **_error(f"{exc} Pass confirm_embed_change=true to confirm."),
+            **_error(f"{client_text(exc)} Pass confirm_embed_change=true to confirm."),
             "code": engine_service.CONFIRM_CODE,
             "library": exc.library,
             "documents": exc.documents,
@@ -2596,7 +2602,7 @@ def engine_list_tool() -> dict[str, Any]:
         return refused
     return _engine_result(
         lambda: EngineBuildsResponse.model_validate(
-            name_engine_list(engine_service.engine_list().payload(), _name_tools)
+            name_engine_list(engine_service.engine_list().payload(client_text), _name_tools)
         )
     )
 
@@ -2762,19 +2768,16 @@ async def _serve_stdio(server: LilbeeMCP) -> None:
         wait = _STOP_REPLY_S if server.calls_in_work else 0.0
         loop.call_soon_threadsafe(loop.call_later, wait, leave)
 
-    # The loop takes the signals, so the exit is raised by a loop callback and never
-    # inside a task step.
-    with loop_takes_signals(loop):
-        set_server_exit_hook(take_stop)
-        try:
-            await server.run_stdio_async()
-        except Exception:
-            if not owed:
-                raise
-            # A client that has gone fails the reply; the signal still sets the status.
-            log.debug("The stdio run failed after the stop signal.", exc_info=True)
-        finally:
-            set_server_exit_hook(None)
+    set_server_exit_hook(take_stop)
+    try:
+        await server.run_stdio_async()
+    except Exception:
+        if not owed:
+            raise
+        # A client that has gone fails the reply; the signal still sets the status.
+        log.debug("The stdio run failed after the stop signal.", exc_info=True)
+    finally:
+        set_server_exit_hook(None)
     # The run ended inside the reply time: the process still ends with the signal's status.
     if owed:
         raise SystemExit(owed[0])

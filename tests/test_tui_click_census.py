@@ -443,9 +443,7 @@ class _PickerHost(LilbeeAppHost):
         yield Static("")
 
     def on_mount(self) -> None:
-        self.push_screen(
-            ModelPickerModal(scope="chat", options=_picker_rows(40), pick_later=lambda ref: None)
-        )
+        self.push_screen(ModelPickerModal(scope="chat", options=_picker_rows(40)))
 
 
 @pytest.mark.asyncio

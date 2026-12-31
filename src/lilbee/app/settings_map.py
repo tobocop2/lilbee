@@ -8,6 +8,7 @@ from enum import StrEnum
 from lilbee.app.themes import DARK_THEMES
 from lilbee.core.config.model import CLEARABLE_MODEL_FIELDS
 from lilbee.core.config.schema import field_value_set
+from lilbee.core.remedy import Step, remedy
 
 
 class RenderStyle(StrEnum):
@@ -56,10 +57,6 @@ class SettingDef:
     var: use it for transport/server knobs that aren't relevant to a
     typical TUI session.
 
-    ``tab`` names the dedicated settings tab that shows a ``hidden``
-    setting with its own control (the Engines tab, for example). The
-    settings reference prints that tab in its TUI column.
-
     ``advanced`` keeps the setting shown, but folded into a collapsed
     section at the bottom of its tab: use it for a setting a normal
     user never needs to get good results (engine internals, timeouts,
@@ -74,7 +71,6 @@ class SettingDef:
     help_text: str = ""
     choices: tuple[str, ...] | None = None
     hidden: bool = False
-    tab: str | None = None
     advanced: bool = False
     # List editors validate each line as a regex only when this is set; flag-style
     # lists (e.g. crawl_browser_extra_args) would be wrongly rejected otherwise.
@@ -297,7 +293,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         nullable=False,
         group=SettingGroup.INGEST,
         help_text=(
-            "Most documents lilbee analyze reads; more are sampled evenly down to this many."
+            "Most documents "
+            + remedy(Step.ANALYZE, "lilbee analyze")
+            + " reads; more are sampled evenly down to this many."
             " Code, image and archive files are counted, not read. Raise it to cover more"
             " documents for a slower run. The default is not yet measured on large corpora"
         ),
@@ -644,17 +642,6 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         help_text="Drop candidates whose raw reranker score is below this (unset = off)",
         advanced=True,
     ),
-    "choose_engine_on_pick": SettingDef(
-        bool,
-        nullable=False,
-        group=SettingGroup.MODELS,
-        help_text=(
-            "Ask which engine runs a model when you pick it in the model picker "
-            "(off = the picked model uses its saved engine, or auto)"
-        ),
-        hidden=True,
-        tab="Engines",
-    ),
     "show_reasoning": SettingDef(
         bool,
         nullable=False,
@@ -809,7 +796,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.WIKI,
         help_text=(
             "Touched-page cap for auto-update after sync. "
-            "Beyond this count, run `lilbee wiki update` manually."
+            "Beyond this count, run "
+            + remedy(Step.WIKI_BUILD, "`lilbee wiki update`")
+            + " manually."
         ),
         advanced=True,
     ),
@@ -1588,7 +1577,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         str,
         nullable=False,
         group=SettingGroup.SYSTEM,
-        help_text="Local documents root that lilbee sync ingests (blank = data_root/documents)",
+        help_text="Local documents root that "
+        + remedy(Step.SYNC, "lilbee sync")
+        + " ingests (blank = data_root/documents)",
     ),
     "vault_base": SettingDef(
         str,

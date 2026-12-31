@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.crawler.task import (
     _MAX_COMPLETED_TASKS,
@@ -164,7 +165,7 @@ class TestRunCrawl:
 
         await run_crawl(task)
         assert task.status == TaskStatus.FAILED
-        assert "network error" in task.error
+        assert "network error" in full_text(task.error)
         assert task.finished_at != ""
 
     @pytest.mark.parametrize("fails", [True, False], ids=["failed", "complete"])
@@ -196,7 +197,7 @@ class TestRunCrawl:
 
         await run_crawl(task)
         assert task.status == TaskStatus.FAILED
-        assert task.error == CRAWLER_MISSING_MESSAGE
+        assert full_text(task.error) == CRAWLER_MISSING_MESSAGE
         assert task.finished_at != ""
 
     @patch("lilbee.data.ingest.sync", new_callable=AsyncMock, return_value=MagicMock())

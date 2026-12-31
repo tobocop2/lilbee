@@ -8,6 +8,7 @@ from dataclasses import replace
 from enum import StrEnum
 from typing import Any, Literal, TypeGuard
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import ReasoningMode
 from lilbee.providers.reasoning import SplitItem, ThinkTagSplitter, split_think_tags
 from lilbee.server.anthropic_api.models import (
@@ -236,12 +237,17 @@ def _image_from_block(block: ImageBlockParam | UnknownBlockParam) -> ImageBlock:
     source = block.source if isinstance(block, ImageBlockParam) else {}
     kind = source.get("type")
     if kind == "url":
-        raise ValueError(
-            "An image given as a URL is not supported. "
-            'Send the image as base64 with source type "base64"; the server does not fetch URLs.'
+        raise for_client(
+            ValueError(
+                "An image given as a URL is not supported. "
+                'Send the image as base64 with source type "base64"; '
+                "the server does not fetch URLs."
+            )
         )
     if kind != "base64":
-        raise ValueError(f'Image source type {kind!r} is not supported. Send source type "base64".')
+        raise for_client(
+            ValueError(f'Image source type {kind!r} is not supported. Send source type "base64".')
+        )
     return image_block(source.get("media_type"), source.get("data"))
 
 
@@ -300,7 +306,7 @@ def _tool_choice_from_request(
         return None
     if choice.type == "tool":
         if not choice.name:
-            raise ValueError(_TOOL_CHOICE_NAME_REQUIRED)
+            raise for_client(ValueError(_TOOL_CHOICE_NAME_REQUIRED))
         return CanonicalToolChoice(mode="tool", tool_name=choice.name)
     mode = _ANTHROPIC_CHOICE_MODES[choice.type]
     return CanonicalToolChoice(mode=mode)  # type: ignore[arg-type]

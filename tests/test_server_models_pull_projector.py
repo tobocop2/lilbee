@@ -12,6 +12,7 @@ import pytest
 from lilbee.app import models as app_models
 from lilbee.catalog.download import ListingFailedError, ListingOfflineError, ProjectorListingError
 from lilbee.catalog.types import ModelTask
+from lilbee.core.client_text import for_client
 from lilbee.server import handlers
 
 REF = "acme/Vision-GGUF"
@@ -114,7 +115,7 @@ async def test_a_real_fault_on_a_repeat_safetensors_pull_is_an_error(
 ) -> None:
     _stub_entry(monkeypatch)
     monkeypatch.setattr(app_models, "_vision_projector_missing", lambda _r: False)
-    failed = ListingFailedError("Cannot query files for acme/vision: HTTP 503")
+    failed = for_client(ListingFailedError("Cannot query files for acme/vision: HTTP 503"))
     events = await _pull_events(installed=True, ref="acme/vision#safetensors", pull_error=failed)
     assert events == [("error", {"message": str(failed)})]
 

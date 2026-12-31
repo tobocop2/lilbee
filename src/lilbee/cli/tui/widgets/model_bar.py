@@ -39,6 +39,7 @@ from lilbee.cli.tui.pill import pill
 from lilbee.cli.tui.screens.settings_widgets import model_field_to_picker_scope
 from lilbee.cli.tui.thread_safe import call_from_thread
 from lilbee.cli.tui.widgets.model_pick import apply_model_pick, config_key_for_scope
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode
 from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
@@ -415,7 +416,7 @@ class ModelPickerButton(Static, can_focus=True):
         # modal (ref "" disables it) so disabling isn't only a pill click.
         if self._is_nullable() and getattr(cfg, self._key):
             options.append(ModelOption(label=msg.MODEL_PICKER_TURN_OFF, ref=""))
-        modal = ModelPickerModal(scope=self._scope, options=options, pick_later=self._apply_pick)
+        modal = ModelPickerModal(scope=self._scope, options=options)
         self.app.push_screen(modal, self._on_picker_dismissed)
 
     def _on_picker_dismissed(self, ref: str | None) -> None:
@@ -425,6 +426,8 @@ class ModelPickerButton(Static, can_focus=True):
     def _apply_pick(self, ref: str | None) -> None:
         """Put the picked model in the role; a late pick leaves the focus where the user is."""
         if ref is not None and ref == getattr(cfg, self._key):
+            # Nothing to write, and still the newest pick of the user.
+            self.app.model_picks.picked_again(self._key)
             return
         # Chat swaps reset services in _commit_after_change -> apply_model_change,
         # so the helper must not also reload the chat worker (double teardown).
@@ -854,13 +857,13 @@ class ModelBar(Widget, can_focus=False):
         """Repaint the engine chips and the fallback notices from the engine service."""
         views = [v for v in engine_service.roles() if v.model.strip()]
         chips = engine_line(views)
-        notices = list(dict.fromkeys(v.notice for v in views if v.notice))
+        notices = list(dict.fromkeys(full_text(v.notice) for v in views if v.notice))
         with contextlib.suppress(NoMatches):
             line = self.query_one(f"#{_ENGINE_CHIPS_ID}", EngineLine)
             line.update(chips)
             line.set_class(engine_line_tells_something(views), "-visible")
             notice = self.query_one(f"#{_ENGINE_NOTICE_ID}", Static)
-            notice.update("\n".join(notices))
+            notice.update("\n".join(map(msg.in_app, notices)))
             notice.set_class(bool(notices), "-visible")
 
     def _refresh_cloud_warning(self) -> None:

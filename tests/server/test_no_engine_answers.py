@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from litestar import get
 
+from lilbee.core.client_text import for_client
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.server import app as app_module
@@ -38,7 +39,7 @@ def test_a_route_with_no_handler_of_its_own_answers_400_with_the_text() -> None:
 
 
 def test_any_bad_request_provider_failure_answers_400_with_its_text() -> None:
-    error = ProviderError(_REFUSAL, kind=ProviderErrorKind.BAD_REQUEST)
+    error = for_client(ProviderError(_REFUSAL, kind=ProviderErrorKind.BAD_REQUEST))
     assert _app_status(error) == (400, _REFUSAL)
 
 

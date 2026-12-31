@@ -15,9 +15,11 @@ import httpx
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.runtime.daemon_call import DaemonCall
 from tests import _fake_sdk as fakes
 from tests._exit_probe import assert_probe_exits
 from tests._gguf_fixture import needs_gguf_parser as _needs_gguf_parser
+from tests._recorded_waits import recording_limits
 from tests._sys_modules import inject_modules
 from tests.conftest import without_lilbee_env
 
@@ -614,6 +616,19 @@ class TestRoutingProvider:
 
         result = rp.list_models()
         assert result == ["local.gguf", "ollama/qwen3:8b"]
+
+    @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
+    def test_list_models_of_one_server_holds_no_native_model(self, _refs: mock.MagicMock) -> None:
+        from lilbee.providers.local_servers import OLLAMA
+
+        rp = self._make_provider()
+        mock_sdk = mock.MagicMock()
+        mock_sdk.available.return_value = True
+        mock_sdk.list_models.return_value = ["qwen3:8b"]
+        rp._sdk_provider = mock_sdk
+
+        assert rp.list_models(server=OLLAMA) == ["qwen3:8b"]
+        mock_sdk.list_models.assert_called_once_with(server=OLLAMA)
 
     @mock.patch("lilbee.providers.fleet.provider.installed_model_refs", return_value=["local.gguf"])
     def test_list_models_remote_error_returns_native_only(self, _refs: mock.MagicMock) -> None:
@@ -3591,30 +3606,35 @@ class TestSdkLLMProviderVisionOcr:
         assert exc_info.value is error
         assert str(exc_info.value) == "backend refused the image"
 
-    def test_timeout_frees_caller_without_waiting_for_hung_call(self) -> None:
+    def test_timeout_frees_caller_without_waiting_for_hung_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # On timeout the caller must be freed at the deadline, not blocked until
         # the hung call returns.
         import threading
-        import time
 
         from lilbee.providers.base import ProviderError
 
         provider = self._make_provider()
         release = threading.Event()
+        returned = threading.Event()
 
         def hung_chat(*_args, **_kwargs):
             release.wait(timeout=10)
+            returned.set()
             return "too late"
 
-        start = time.monotonic()
+        limits: list[float] = []
+        monkeypatch.setattr(DaemonCall, "wait", recording_limits(DaemonCall.wait, limits))
         with (
             mock.patch.object(provider, "chat", side_effect=hung_chat),
             pytest.raises(ProviderError, match=r"timed out after 0\.1s"),
         ):
             provider.vision_ocr(b"\x89PNG", "ollama/llava:7b", "p", timeout=0.1)
-        elapsed = time.monotonic() - start
+        freed_first = not returned.is_set()
         release.set()  # let the orphaned worker finish
-        assert elapsed < 2.0  # freed at the deadline, not blocked on the 10s call
+        assert limits == [0.1]
+        assert freed_first  # freed at the deadline, not blocked on the hung call
 
     def test_process_exits_while_a_timed_out_ocr_call_never_answers(self, tmp_path) -> None:
         # Interpreter exit must not join the thread of an OCR call that timed out.

@@ -22,7 +22,6 @@ import os
 import re
 import struct
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import lru_cache
 from http import HTTPStatus
 from pathlib import Path
@@ -35,6 +34,10 @@ from lilbee._hub_load import hub_load
 log = logging.getLogger(__name__)
 
 GGUF_HEADER_PROBE_BYTES = 65536
+# A file that states its tokenizer first holds its layer count megabytes in. Only a file
+# of few tensors, which can be a drafter, is worth that second read.
+_DEEP_PROBE_BYTES = 16 * 1024**2
+_FEW_TENSORS = 256
 GGUF_MAGIC = b"GGUF"
 GGUF_ARCH_KEY = "general.architecture"
 GGUF_TYPE_KEY = "general.type"
@@ -52,33 +55,19 @@ BAD_HUB_ADDRESS = (
 )
 
 
-class ExpertLayout(StrEnum):
-    """Whether a model routes tokens through experts, as its GGUF header says."""
-
-    DENSE = "dense"
-    SPARSE = "sparse"
-    UNKNOWN = "unknown"
-
-
 @dataclass(frozen=True)
 class GgufHeader:
     """What a GGUF file says it is. Empty fields mean the header was unreadable."""
 
     architecture: str = ""
     file_type: str = ""
-    expert_count: int = 0
+    tensor_count: int = 0
+    block_count: int = 0
 
     @property
     def is_model(self) -> bool:
         """True unless the header says the file holds no model weights."""
         return self.file_type not in NON_MODEL_GGUF_TYPES
-
-
-def header_layout(header: GgufHeader) -> ExpertLayout:
-    """UNKNOWN without an architecture, SPARSE with experts, else DENSE."""
-    if not header.architecture:
-        return ExpertLayout.UNKNOWN
-    return ExpertLayout.SPARSE if header.expert_count > 0 else ExpertLayout.DENSE
 
 
 def hub_address_problem() -> str:
@@ -97,8 +86,22 @@ def is_web_address(url: str) -> bool:
 
 def probe_header(blob_url: str) -> GgufHeader:
     """Read a GGUF blob's identifying header fields, empty on any failure."""
+    header = _probe_window(blob_url, GGUF_HEADER_PROBE_BYTES)
+    if not _layers_unread(header):
+        return header
+    deeper = _probe_window(blob_url, _DEEP_PROBE_BYTES)
+    return deeper if deeper.tensor_count else header
+
+
+def _layers_unread(header: GgufHeader) -> bool:
+    """True for a model file of few tensors whose layer count lies past the bytes read."""
+    return header.is_model and header.block_count == 0 and 0 < header.tensor_count < _FEW_TENSORS
+
+
+def _probe_window(blob_url: str, window: int) -> GgufHeader:
+    """The header fields in the first *window* bytes at *blob_url*, empty on any failure."""
     try:
-        headers = {"Range": f"bytes=0-{GGUF_HEADER_PROBE_BYTES - 1}"}
+        headers = {"Range": f"bytes=0-{window - 1}"}
         # follow_redirects: a HuggingFace ``/resolve/`` URL for an LFS-backed GGUF
         # 302-redirects to the CDN; without following it the probe reads the tiny
         # redirect body, the GGUF magic check fails, and every arch verdict is
@@ -123,7 +126,11 @@ def local_header(path: Path) -> GgufHeader:
     """The identifying header fields of a GGUF file on disk, read without the parser program."""
     try:
         with open(path, "rb") as handle:
-            return _parse_header(handle.read(GGUF_HEADER_PROBE_BYTES))
+            header = _parse_header(handle.read(GGUF_HEADER_PROBE_BYTES))
+            if _layers_unread(header):
+                handle.seek(0)
+                header = _parse_header(handle.read(_DEEP_PROBE_BYTES))
+            return header
     except OSError:
         return GgufHeader()
 
@@ -133,7 +140,7 @@ def local_header(path: Path) -> GgufHeader:
 _GGUF_TYPE_STRING = 8
 _GGUF_TYPE_ARRAY = 9
 _GGUF_SCALAR_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-# The integer value types an expert count may use, as struct formats.
+# The integer value types a layer count may use, as struct formats.
 _GGUF_INT_FORMATS = {4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
 # magic(4) + version(4) + tensor_count(8) + kv_count(8)
 _GGUF_HEADER_FIXED = 24
@@ -230,14 +237,8 @@ _WANTED_STRING_KEYS: dict[bytes, str] = {
     GGUF_ARCH_KEY.encode("utf-8"): _ARCHITECTURE_FIELD,
     GGUF_TYPE_KEY.encode("utf-8"): "file_type",
 }
-_EXPERT_COUNT_NAME = "expert_count"
-_EXPERT_COUNT_SUFFIX = f".{_EXPERT_COUNT_NAME}".encode()
+_BLOCK_COUNT_SUFFIX = ".block_count"
 _GGUF_MAGIC_LEN = 4
-
-
-def _expert_count_key(architecture: str) -> str:
-    """The metadata key that holds the expert count of *architecture*."""
-    return f"{architecture}.{_EXPERT_COUNT_NAME}"
 
 
 def _read_integer(cur: _HeaderCursor, value_type: int) -> int:
@@ -247,15 +248,15 @@ def _read_integer(cur: _HeaderCursor, value_type: int) -> int:
 
 
 def _collect_fields(cur: _HeaderCursor, kv_count: int) -> tuple[dict[str, str], dict[str, int]]:
-    """Walk the KV table; return the ``_WANTED_STRING_KEYS`` values and every ``*.expert_count``.
+    """Walk the KV table; return the ``_WANTED_STRING_KEYS`` values and every layer count.
 
     Keeps what it read when the probe window ends mid-table, so a header whose
     wanted keys precede a huge tokenizer array still resolves. Stops early once
-    the architecture and its own expert count are read. The first declaration of
+    the architecture and its own count are read. The first declaration of
     a wanted key wins.
     """
     found: dict[str, str] = {}
-    expert_counts: dict[str, int] = {}
+    counts: dict[str, int] = {}
     try:
         for _ in range(kv_count):
             key = cur.gguf_string()
@@ -263,30 +264,28 @@ def _collect_fields(cur: _HeaderCursor, kv_count: int) -> tuple[dict[str, str], 
             field = _WANTED_STRING_KEYS.get(key)
             if field is not None and value_type == _GGUF_TYPE_STRING:
                 found.setdefault(field, cur.gguf_string().decode("utf-8", errors="replace"))
-            elif key.endswith(_EXPERT_COUNT_SUFFIX) and value_type in _GGUF_INT_FORMATS:
-                expert_counts[key.decode("utf-8", errors="replace")] = _read_integer(
-                    cur, value_type
-                )
+            elif key.endswith(_BLOCK_COUNT_SUFFIX.encode()) and value_type in _GGUF_INT_FORMATS:
+                counts[key.decode("utf-8", errors="replace")] = _read_integer(cur, value_type)
             else:
                 _skip_value(cur, value_type)
             architecture = found.get(_ARCHITECTURE_FIELD)
-            if architecture is not None and _expert_count_key(architecture) in expert_counts:
+            if architecture is not None and f"{architecture}{_BLOCK_COUNT_SUFFIX}" in counts:
                 break
     except _TruncatedHeaderError:
         pass
-    return found, expert_counts
+    return found, counts
 
 
 def _parse_header(blob: bytes) -> GgufHeader:
     """Extract the identifying fields from a (possibly truncated) GGUF header.
 
-    Walks the metadata KV table directly, to the architecture's expert count or
+    Walks the metadata KV table directly, to the architecture's layer count or
     the end of the table or probe window. This deliberately avoids gguf-py's
     ``GGUFReader``, which parses the entire KV table up front: a real model's
     multi-megabyte tokenizer arrays run past the Range-GET probe window, so
     ``GGUFReader`` raises on the truncation before any field can be read. A
     malformed or too-short header yields whatever was read before the truncation.
-    A header cut before its expert count reads as having none.
+    A header cut before the layer count reads as having none.
     """
     if len(blob) < _GGUF_HEADER_FIXED or blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
         return GgufHeader()
@@ -295,10 +294,10 @@ def _parse_header(blob: bytes) -> GgufHeader:
     cur = _HeaderCursor(blob)
     cur.skip(_GGUF_MAGIC_LEN)
     cur.u32()  # version
-    cur.u64()  # tensor_count (the tensor-info table is never read)
-    strings, expert_counts = _collect_fields(cur, cur.u64())
-    architecture = strings.get(_ARCHITECTURE_FIELD, "")
-    return GgufHeader(**strings, expert_count=expert_counts.get(_expert_count_key(architecture), 0))
+    tensor_count = cur.u64()  # the tensor-info table is never read
+    strings, counts = _collect_fields(cur, cur.u64())
+    blocks = f"{strings.get(_ARCHITECTURE_FIELD, '')}{_BLOCK_COUNT_SUFFIX}"
+    return GgufHeader(**strings, tensor_count=tensor_count, block_count=counts.get(blocks, 0))
 
 
 _GGUF_ALIGNMENT_KEY = b"general.alignment"
@@ -321,8 +320,42 @@ def _tensor_bytes(dims: list[int], tensor_type: int) -> int:
     return math.prod(dims) * type_size // block
 
 
+class NotGgufError(ValueError):
+    """The bytes are no GGUF file, such as a web page that a server sent in its place."""
+
+
+class UnsoundHeaderError(ValueError):
+    """The bytes are not a GGUF header that this reader can size, however many follow."""
+
+
+def complete_header(blob: bytes, size: int) -> bytes | None:
+    """The header at the start of *blob*, or None while more bytes are needed.
+
+    Raises ``NotGgufError`` for bytes that are not a GGUF, and ``UnsoundHeaderError`` for a
+    layout this reader cannot size or tensors that end past a file of *size* bytes.
+    """
+    if len(blob) < _GGUF_HEADER_FIXED:
+        return None
+    if blob[:_GGUF_MAGIC_LEN] != GGUF_MAGIC:
+        raise NotGgufError("not a GGUF file")
+    try:
+        end, extent = _header_end_and_extent(blob)
+    except _UnsupportedLayoutError as exc:
+        raise UnsoundHeaderError("a layout that cannot be sized") from exc
+    except _TruncatedHeaderError:
+        return None
+    if extent > size:
+        raise UnsoundHeaderError("tensors past the end of the file")
+    return blob[:end]
+
+
 def _declared_extent(blob: _FileView) -> int:
-    """The file size a GGUF header declares: tensor data ends at the last tensor's end.
+    """The file size a GGUF header declares; see ``_header_end_and_extent`` for the errors."""
+    return _header_end_and_extent(blob)[1]
+
+
+def _header_end_and_extent(blob: bytes | _FileView) -> tuple[int, int]:
+    """Where a GGUF header ends, and the file size it declares.
 
     Raises ``_TruncatedHeaderError`` when the bytes end inside the header, and
     ``_UnsupportedLayoutError`` when the header holds something this reader cannot size.
@@ -347,11 +380,12 @@ def _declared_extent(blob: _FileView) -> int:
         tensor_type = cur.u32()
         offset = cur.u64()
         data_end = max(data_end, offset + _tensor_bytes(dims, tensor_type))
+    end = cur.position
     if tensor_count == 0:
-        return cur.position
+        return end, end
     if alignment <= 0:
         raise _UnsupportedLayoutError
-    return -(-cur.position // alignment) * alignment + data_end
+    return end, -(-end // alignment) * alignment + data_end
 
 
 def gguf_is_cut_off(path: Path) -> bool:

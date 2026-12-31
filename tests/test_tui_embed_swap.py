@@ -20,6 +20,7 @@ from lilbee.app.settings import SettingsUpdateResult, apply_settings_update, set
 from lilbee.catalog.types import KeyStatus, ModelTask
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.app import LilbeeApp
+from lilbee.cli.tui.pick_order import PickOrder
 from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.screens.catalog_utils import FrontierCatalogRow
 from lilbee.cli.tui.screens.chat import ChatScreen
@@ -1135,8 +1136,10 @@ def test_a_failed_config_undo_still_raises_the_first_error(
 
 
 def test_a_rollback_with_no_receipt_names_the_error_and_republishes() -> None:
-    app = mock.Mock()
-    _roll_back(app, "embedding_model", None, RuntimeError("fleet down"))
+    app = mock.Mock(model_picks=PickOrder())
+    pick = app.model_picks.add("embedding_model")
+    app.model_picks.loads(pick, None)
+    _roll_back(app, "embedding_model", pick, None, RuntimeError("fleet down"))
     app.notify.assert_called_once_with(
         msg.MODEL_SWAP_FAILED.format(error="fleet down"), severity="error"
     )

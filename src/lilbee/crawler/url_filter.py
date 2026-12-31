@@ -15,6 +15,7 @@ from lilbee.core.blocked_networks import (
     IpNetwork,
     blocked_form,
 )
+from lilbee.core.client_text import for_client
 
 # ada-url is in the optional ``crawler`` extra, so each function that needs it imports it on call.
 if TYPE_CHECKING:
@@ -91,7 +92,7 @@ def _checked_port(parsed: ParseResult) -> int | None:
     try:
         return parsed.port
     except ValueError as exc:
-        raise ValueError(INVALID_PORT_MESSAGE) from exc
+        raise for_client(ValueError(INVALID_PORT_MESSAGE)) from exc
 
 
 def validate_crawl_url(url: str) -> None:
@@ -101,30 +102,30 @@ def validate_crawl_url(url: str) -> None:
     parsed = urlparse(url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https"):
-        raise ValueError(f"Only http:// and https:// URLs are allowed, got {scheme}://")
+        raise for_client(ValueError(f"Only http:// and https:// URLs are allowed, got {scheme}://"))
 
     hostname = parsed.hostname
     if not hostname:
-        raise ValueError("URL has no hostname")
+        raise for_client(ValueError("URL has no hostname"))
     _checked_port(parsed)
 
     try:
         addr_infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror as exc:
-        raise ValueError(f"Cannot resolve hostname: {hostname}") from exc
+        raise for_client(ValueError(f"Cannot resolve hostname: {hostname}")) from exc
 
     networks = get_blocked_networks()
     for _family, _type, _proto, _canonname, sockaddr in addr_infos:
         ip = ipaddress.ip_address(sockaddr[0])
         blocked = blocked_form(ip, networks)
         if blocked is not None:
-            raise ValueError(f"Crawling private/reserved IP {blocked} is not allowed")
+            raise for_client(ValueError(f"Crawling private/reserved IP {blocked} is not allowed"))
 
 
 def require_valid_crawl_url(url: str) -> None:
     """Validate URL for crawling. Raises ValueError if invalid."""
     if not is_url(url):
-        raise ValueError("URL must start with http:// or https://")
+        raise for_client(ValueError("URL must start with http:// or https://"))
     validate_crawl_url(url)
 
 

@@ -59,24 +59,20 @@ def open_engine_picker(
     current: str | None,
     options: list[EngineOption],
     picked: Callable[[EngineOption | None], None],
-    notice: str | None,
-) -> bool:
-    """Open the engine picker only when two engines can be chosen; True while a picker is open.
+    notice: str,
+) -> None:
+    """Open the engine picker only when two engines can be chosen and none is open.
 
     With one engine to choose, *picked* gets that row and no picker opens. With none, the
     user sees *notice* when the model has no engine row, else the reason of each engine row.
-    A *notice* of None marks a model pick that is not an engine request: with fewer than
-    two engines to choose it opens nothing, says nothing and returns False.
     """
     if engine_picker_open(app):
-        return True
+        return
     engines = [option for option in options if option.name != AUTO]
     live = [option for option in engines if option.selectable]
     if len(live) >= _CHOICES_TO_ASK:
         app.push_screen(EnginePickerModal(title, subtitle, model, current, options), picked)
-        return True
-    if notice is None:
-        return False
+        return
     if live:
         picked(live[0])
     elif engines:
@@ -84,13 +80,12 @@ def open_engine_picker(
         app.notify(msg.ENGINE_PICKER_NONE_SELECTABLE.format(reasons=reasons), severity="warning")
     else:
         app.notify(notice, severity="warning")
-    return False
 
 
 class EnginePickerModal(Dialog[EngineOption | None]):
     """One engine per row; Enter returns its option, Esc returns None.
 
-    The list opens on the engine saved for the model, or on auto when none is saved,
+    The list opens on the engine saved for the model, or on the default when none is saved,
     so Enter alone keeps the saved choice.
     """
 

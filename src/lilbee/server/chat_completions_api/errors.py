@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from lilbee.core.client_text import client_text
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.server_registry import ConfigReadError
 from lilbee.server.chat_dispatch.dispatch import (
@@ -105,11 +106,15 @@ def classify_provider_error(exc: BaseException) -> ClassifiedError | None:
     generic fallback (internal_error 500 / service-unavailable 503).
     """
     if isinstance(exc, ModelNotFoundError):
-        return ClassifiedError(404, CompletionsErrorCode.MODEL_NOT_FOUND, name_routes(str(exc)))
+        return ClassifiedError(
+            404, CompletionsErrorCode.MODEL_NOT_FOUND, name_routes(client_text(exc))
+        )
     if isinstance(exc, ModelDoesNotSupportToolsError):
-        return ClassifiedError(400, CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, str(exc))
+        return ClassifiedError(
+            400, CompletionsErrorCode.MODEL_DOES_NOT_SUPPORT_TOOLS, client_text(exc)
+        )
     if isinstance(exc, ConfigReadError):
-        return ClassifiedError(503, CompletionsErrorCode.INTERNAL_ERROR, str(exc))
+        return ClassifiedError(503, CompletionsErrorCode.INTERNAL_ERROR, client_text(exc))
     if isinstance(exc, ProviderError):
         return _classify_provider_kind(exc)
     return None
@@ -122,10 +127,16 @@ def response_message(exc: ProviderError) -> str:
 
 
 def reply_text(exc: BaseException) -> str:
-    """The text of *exc* in a tool or stream reply that otherwise shows the error itself."""
-    if isinstance(exc, ProviderError) and exc.public_message is not None:
+    """The client words of *exc* in a tool or stream reply; the log keeps what they hide.
+
+    A provider failure with its own words for a client is logged with its kind.
+    """
+    raw = str(exc)
+    if isinstance(exc, ProviderError) and (
+        exc.public_message is not None or exc.client_message != raw
+    ):
         return response_message(exc)
-    return str(exc)
+    return client_text(exc)
 
 
 def _classify_provider_kind(exc: ProviderError) -> ClassifiedError | None:

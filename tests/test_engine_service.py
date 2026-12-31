@@ -17,6 +17,7 @@ from lilbee.catalog import runnable
 from lilbee.catalog.hf_client import HfClient
 from lilbee.catalog.runnable import judged, session_host
 from lilbee.catalog.types import ArchKey, ArchSet, ModelCompat
+from lilbee.cli.tui.messages import in_app
 from lilbee.core import settings
 from lilbee.core.config import Config, cfg
 from lilbee.core.config.enums import EngineSetting, SettingCaller
@@ -185,6 +186,7 @@ def test_use_refuses_an_engine_that_is_not_installed() -> None:
     with pytest.raises(engine_service.EngineRefusedError) as raised:
         engine_service.use(MLX_REF, "mlx")
     assert str(raised.value) == NOT_INSTALLED.format("mlx")
+    assert in_app(str(raised.value)).endswith("Run /engine list to see the installed engines.")
     assert _stored("engine_choices") is None
 
 
@@ -236,7 +238,7 @@ def test_the_role_view_of_a_role_with_no_engine_names_the_model_and_format() -> 
     assert (chat.engine, chat.model, chat.format) == (None, MLX_REF, "mlx")
     assert chat.notice == (
         "For chat: No installed engine loads the mlx format of org/repo#mlx. "
-        "Run lilbee engine list to see the installed engines."
+        "mlx loads it. Run lilbee engine install mlx."
     )
 
 
@@ -274,6 +276,8 @@ def test_the_unreadable_notice_comes_before_the_fallback_notice(with_mlx: None) 
         f"{UNREADABLE_NOTICE} Engine openvino is not installed. Using llama.cpp. "
         "Run lilbee engine list to see the installed engines."
     )
+    assert "Run /engine use to choose again." in in_app(chat.notice)
+    assert in_app(chat.notice).endswith("Run /engine list to see the installed engines.")
 
 
 def test_readable_stored_choices_carry_no_unreadable_notice(with_openvino: None) -> None:

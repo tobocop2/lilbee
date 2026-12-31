@@ -17,7 +17,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from lilbee.catalog.header_probe import ExpertLayout
 from lilbee.catalog.runnable import TASK_ROLE
 from lilbee.catalog.types import KeyStatus, ModelTask
 from lilbee.core.config import cfg
@@ -41,7 +40,7 @@ from lilbee.providers.local_servers.registry import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, format_remote_ref, parse_model_ref
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
-from lilbee.runtime.hardware import FitBudget, FitLevel, compute_fit, fit_budget
+from lilbee.runtime.hardware import FitLevel
 
 log = logging.getLogger(__name__)
 
@@ -155,20 +154,10 @@ def _first_available_api_chat_ref() -> str | None:
     return None
 
 
-def _fit_rank(size_bytes: int, budget: FitBudget | None) -> tuple[bool, int]:
-    """Sort key of a candidate: one that fits comes first, then the larger of two that fit.
-
-    A model too large for the computer ranks below every one that fits, the smallest first.
-    """
-    fits = budget is None or (
-        compute_fit(size_bytes, budget.pool(False, ExpertLayout.UNKNOWN)).level
-        is not FitLevel.WONT_RUN
-    )
-    return fits, size_bytes if fits else -size_bytes
-
-
 def _best_installed_local_ref(want: ModelTask) -> str | None:
-    """Return the largest registered local ref of task *want* that fits and has a default engine.
+    """Return the largest registered local ref of task *want* that runs here and has an engine.
+
+    When the planner serves none, the largest one that it has no answer for, else the smallest.
 
     Registered only, a narrower bar than the persisted ref clears: a
     substitute must be a ref every surface can name and the engine can load,
@@ -181,6 +170,7 @@ def _best_installed_local_ref(want: ModelTask) -> str | None:
     """
     # Function-local: the layers put app above modelhub, so this import reaches upward.
     from lilbee.app.engine_choice import has_engine
+    from lilbee.app.fit import fit_judge
 
     registry = ModelRegistry(cfg.models_dir)
     candidates = [
@@ -190,10 +180,17 @@ def _best_installed_local_ref(want: ModelTask) -> str | None:
         and install_state(manifest.ref, registry) is InstallState.REGISTERED
         and has_engine(cfg, manifest.ref, TASK_ROLE[want])
     ]
-    if not candidates:
-        return None
-    budget = fit_budget()
-    return max(candidates, key=lambda m: _fit_rank(m.disk_size_bytes, budget)).ref
+    ordered = sorted(candidates, key=lambda m: m.disk_size_bytes, reverse=True)
+    if len(ordered) <= 1:
+        return next((m.ref for m in ordered), None)
+    judge, unjudged = fit_judge(), []
+    for manifest in ordered:
+        chip = judge.check_installed(manifest.ref, TASK_ROLE[want])
+        if chip is None:
+            unjudged.append(manifest.ref)
+        elif chip.level is not FitLevel.WONT_RUN:
+            return manifest.ref
+    return next(iter(unjudged), ordered[-1].ref)
 
 
 def _canonicalize(original: str, *, allow_api: bool, want_task: ModelTask) -> CanonicalRef:

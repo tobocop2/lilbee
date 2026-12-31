@@ -1648,6 +1648,34 @@ class TestWalkReaches:
         assert walk_reaches(base, base / "gone" / "folder", rules)
         assert not walk_reaches(base, base / ".gone", rules)
 
+    def test_neither_enters_a_folder_of_lilbees_own_files(self, library, tmp_path, monkeypatch):
+        from lilbee.data.ingest.discovery import discover_dir, discover_files, walk_reaches
+        from lilbee.data.ingest.ignore import IgnoreRules
+        from lilbee.runtime.engine_lock import ENGINE_DIR_ENV
+
+        base = tmp_path / "tree"
+        cfg.data_dir = base / "library" / "data"
+        monkeypatch.setenv(ENGINE_DIR_ENV, str(base / "slot"))
+        files = [
+            "a.md",
+            "data/b.md",
+            "library/c.md",
+            "library/data/server.json",
+            "library/data/engine/llama-swap-chat.1.json",
+            "slot/llama-swap.state.chat.1.json",
+        ]
+        for name in files:
+            _write(base / name, "{}\n")
+        cfg.linked_roots = {"tree": str(base)}
+        rules = IgnoreRules.for_corpus(cfg.data_root)
+
+        reached = {name for name in files if walk_reaches(base, base / name, rules)}
+
+        walked = {key.removeprefix("tree/") for key in discover_files()}
+        assert reached == walked == {"a.md", "data/b.md", "library/c.md"}
+        assert set(discover_dir(base).files) == walked
+        assert not walk_reaches(base, cfg.data_dir, rules)
+
 
 class TestACancelledJsonAdd:
     async def test_it_names_the_folder_that_stays_and_what_it_took_in(self, library, notes, capsys):

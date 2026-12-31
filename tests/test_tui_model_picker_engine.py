@@ -1,16 +1,15 @@
-"""The model picker shows the engine of each model and asks for it when a model is picked."""
+"""The model picker shows the engine of each model; Enter uses the model and never asks."""
 
 from __future__ import annotations
 
 import json
-import threading
 from pathlib import Path
 from typing import Any, ClassVar
 from unittest import mock
 
 import pytest
 from textual.app import ComposeResult
-from textual.widgets import Checkbox, DataTable, Input, OptionList, Static, TabbedContent
+from textual.widgets import DataTable, Input, OptionList, Static, TabbedContent
 
 from lilbee.app import engine_service
 from lilbee.app.engine_service import EngineRow, EngineState
@@ -21,13 +20,7 @@ from lilbee.cli.tui.screens.model_picker import (
     ModelPickerModal,
 )
 from lilbee.cli.tui.screens.settings import SettingsScreen
-from lilbee.cli.tui.screens.settings_engines import (
-    CHOOSE_ID,
-    ENGINES_PANE_ID,
-    TABLE_ID,
-)
-from lilbee.cli.tui.task_queue import TaskStatus
-from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
+from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID, TABLE_ID
 from lilbee.cli.tui.widgets.model_bar import ModelBar, ModelOption, ModelPickerButton
 from lilbee.cli.tui.widgets.model_list import ModelList
 from lilbee.core import settings
@@ -75,13 +68,10 @@ class _PickerApp(LilbeeAppHost):
     def __init__(self) -> None:
         super().__init__()
         self.results: list[str | None] = []
-        self.later: list[str] = []
 
     def on_mount(self) -> None:
         self.push_screen(
-            ModelPickerModal(
-                scope="chat", options=list(self.options), pick_later=self.later.append
-            ),
+            ModelPickerModal(scope="chat", options=list(self.options)),
             self.results.append,
         )
 
@@ -102,7 +92,6 @@ def _engines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     cfg.reranker_model = ""
     cfg.preferred_engine = EngineSetting.AUTO
     cfg.engine_choices = None
-    cfg.choose_engine_on_pick = True
     fakes = (
         (EngineName.LLAMA, _Gguf()),
         (EngineName.OPENVINO, _Openvino()),
@@ -152,32 +141,69 @@ def _stored() -> dict[str, str]:
     return json.loads(cfg.engine_choices) if cfg.engine_choices else {}
 
 
-async def test_a_row_names_its_engine_and_says_when_lilbee_chose_it() -> None:
+async def test_a_row_with_no_saved_engine_says_default() -> None:
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         modal = await _open(app, pilot)
         first, second, browse = _rows(modal)
-        assert "Gemma" in first and "engine:  ■ llama.cpp  (auto)" in first
-        assert "Other" in second and "engine:  ■ llama.cpp  (auto)" in second
+        assert "Gemma" in first and "engine:  ■ llama.cpp  (default)" in first
+        assert "Other" in second and "engine:  ■ llama.cpp  (default)" in second
         assert "engine:" not in browse
 
 
-async def test_a_saved_engine_shows_without_the_auto_tag() -> None:
+async def test_a_saved_engine_other_than_the_default_says_your_pick() -> None:
     cfg.engine_choices = json.dumps({GGUF_REF: "openvino"})
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         first = _rows(await _open(app, pilot))[0]
-        assert "engine:  ■ openvino" in first
-        assert "(auto)" not in first
+        assert "engine:  ■ openvino  (your pick)" in first
+        assert "(default)" not in first
 
 
-async def test_a_preferred_engine_is_a_choice_so_it_shows_without_the_auto_tag() -> None:
+async def test_a_saved_engine_equal_to_the_default_says_default() -> None:
+    cfg.engine_choices = json.dumps({GGUF_REF: "llama.cpp"})
+    app = _PickerApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        first = _rows(await _open(app, pilot))[0]
+        assert "engine:  ■ llama.cpp  (default)" in first
+
+
+async def test_a_saved_engine_of_a_model_with_no_default_says_your_pick(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(choice.ADAPTERS, EngineName.MLX)
+    monkeypatch.setattr(_Openvino, "formats", frozenset({"gguf", "mlx"}))
+    cfg.engine_choices = json.dumps({MLX_REF: "openvino"})
+    _PickerApp.options = [ModelOption("Gemma", MLX_REF)]
+    app = _PickerApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        assert "engine:  ■ openvino  (your pick)" in _rows(await _open(app, pilot))[0]
+
+
+async def test_a_preferred_engine_is_a_choice_so_it_shows_with_no_word() -> None:
     cfg.preferred_engine = EngineSetting.OPENVINO
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         first = _rows(await _open(app, pilot))[0]
         assert "engine:  ■ openvino" in first
-        assert "(auto)" not in first
+        assert "(default)" not in first and "(your pick)" not in first
+
+
+@pytest.mark.parametrize(
+    ("preferred", "words"),
+    [(EngineSetting.AUTO, "  (default)"), (EngineSetting.OPENVINO, "")],
+    ids=["no-preference", "preferred-openvino"],
+)
+async def test_an_engine_lilbee_uses_instead_of_the_saved_one_is_not_your_pick(
+    preferred: EngineSetting, words: str
+) -> None:
+    cfg.preferred_engine = preferred
+    cfg.engine_choices = json.dumps({GGUF_REF: "ik_llama"})
+    app = _PickerApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        first = _rows(await _open(app, pilot))[0]
+        assert f"engine:  ■ llama.cpp{words}" in first
+        assert "(your pick)" not in first
 
 
 async def test_a_model_that_no_engine_loads_says_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -199,7 +225,7 @@ async def test_a_model_whose_installed_engine_is_not_chosen_says_to_choose_one(
         assert "engine: none chosen, press ctrl+l" in _rows(await _open(app, pilot))[0]
 
 
-async def test_a_remote_model_shows_no_engine_and_skips_the_engine_step() -> None:
+async def test_a_remote_model_shows_no_engine_and_is_used_at_once() -> None:
     _PickerApp.options = [ModelOption("GPT", REMOTE_REF)]
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
@@ -230,62 +256,25 @@ async def test_the_key_line_names_enter_and_both_engine_keys() -> None:
         modal = await _open(app, pilot)
         hint_widget = modal.query_one("#picker-hint")
         hint = str(hint_widget.render())
-        assert "Enter use model" in hint and "e or ctrl+l engine" in hint
+        assert "Enter use" in hint and "e or ctrl+l change engine" in hint
         assert hint_widget.region.height == 1
         assert len(hint) <= hint_widget.content_region.width
 
 
-async def test_enter_opens_the_engine_step_with_auto_highlighted_when_nothing_is_saved() -> None:
+@pytest.mark.parametrize("saved", [None, {GGUF_REF: "openvino"}], ids=["unsaved", "saved"])
+async def test_enter_uses_the_model_and_never_asks_for_an_engine(
+    saved: dict[str, str] | None,
+) -> None:
+    cfg.engine_choices = json.dumps(saved) if saved else None
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open(app, pilot)
-        await pilot.press("enter")
-        step = await _engine_step(app, pilot)
-        assert step.query_one(OptionList).highlighted == 0
-        assert app.results == []
-
-
-async def test_enter_enter_keeps_the_choice_the_user_saved() -> None:
-    cfg.engine_choices = json.dumps({GGUF_REF: "openvino"})
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _open(app, pilot)
-        await pilot.press("enter")
-        step = await _engine_step(app, pilot)
-        assert step.query_one(OptionList).highlighted == OPENVINO_ROW
         with mock.patch("lilbee.cli.tui.screens.model_picker.choose_for_model") as save:
             await pilot.press("enter")
             assert await wait_until(pilot, lambda: app.results == [GGUF_REF])
+        assert not isinstance(app.screen, EnginePickerModal)
         save.assert_not_called()
-        assert _stored() == {GGUF_REF: "openvino"}
-
-
-async def test_enter_enter_with_no_saved_engine_saves_nothing() -> None:
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _open(app, pilot)
-        await pilot.press("enter")
-        await _engine_step(app, pilot)
-        with mock.patch("lilbee.cli.tui.screens.model_picker.choose_for_model") as save:
-            await pilot.press("enter")
-            assert await wait_until(pilot, lambda: app.results == [GGUF_REF])
-        save.assert_not_called()
-        assert cfg.engine_choices is None
-
-
-async def test_another_engine_closes_the_picker_and_the_model_follows_the_save() -> None:
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _open(app, pilot)
-        await pilot.press("enter")
-        step = await _engine_step(app, pilot)
-        step.query_one(OptionList).highlighted = OPENVINO_ROW
-        await pilot.press("enter")
-        assert await wait_until(pilot, lambda: app.results == [None])
-        assert not isinstance(app.screen, ModelPickerModal | EnginePickerModal)
-        assert await wait_until(pilot, lambda: app.later == [GGUF_REF])
-        assert _stored() == {GGUF_REF: "openvino"}
-        assert app.results == [None]
+        assert _stored() == (saved or {})
 
 
 class _BarApp(LilbeeAppHost):
@@ -295,12 +284,8 @@ class _BarApp(LilbeeAppHost):
         yield ModelBar()
 
 
-async def test_picking_a_chat_model_and_an_engine_saves_the_roles() -> None:
-    """A chat model and its engine picked in the picker land in the settings and the roles.
-
-    Every readiness wait reads app state: the mounted widgets of a picker, the saved
-    settings once a write lands. No wait reads the screen.
-    """
+async def test_enter_in_the_model_bar_saves_the_chat_model_and_no_engine() -> None:
+    """A chat model picked with Enter lands in the settings and the role; no engine is saved."""
     app = _BarApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
@@ -316,51 +301,24 @@ async def test_picking_a_chat_model_and_an_engine_saves_the_roles() -> None:
         await pilot.press("down")
         assert await wait_until(pilot, lambda: models.highlighted == 1)
         await pilot.press("enter")
-        assert await wait_until(
-            pilot, lambda: isinstance(app.screen, EnginePickerModal) and subtree_mounted(app.screen)
-        )
-        await pilot.press("down", "down", "enter")
-        assert await wait_until(
-            pilot, lambda: not isinstance(app.screen, ModelPickerModal | EnginePickerModal)
-        )
-        assert await wait_until(pilot, lambda: _stored() == {OTHER_REF: "openvino"})
         assert await wait_until(pilot, lambda: cfg.chat_model == OTHER_REF)
+        assert not isinstance(app.screen, ModelPickerModal | EnginePickerModal)
         saved = settings.load(cfg.data_root)
         assert saved["chat_model"] == OTHER_REF
-        assert json.loads(str(saved["engine_choices"])) == {OTHER_REF: "openvino"}
+        assert "engine_choices" not in saved
         chat = next(view for view in engine_service.roles() if view.role is WorkerRole.CHAT)
-        assert (chat.model, chat.engine) == (OTHER_REF, "openvino")
+        assert (chat.model, chat.engine) == (OTHER_REF, "llama.cpp")
 
 
 async def test_escape_in_the_engine_step_returns_to_the_model_list_and_changes_nothing() -> None:
     app = _PickerApp()
     async with app.run_test(size=(120, 40)) as pilot:
         await _open(app, pilot)
-        await pilot.press("enter")
+        await pilot.press("ctrl+l")
         await _engine_step(app, pilot)
         await pilot.press("escape")
         await _back_on_list(app, pilot)
         assert app.results == []
-        assert cfg.engine_choices is None
-
-
-async def test_the_step_is_skipped_when_only_one_engine_can_load_the_file() -> None:
-    _PickerApp.options = [ModelOption("Gemma", MLX_REF)]
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _open(app, pilot)
-        await pilot.press("enter")
-        assert await wait_until(pilot, lambda: app.results == [MLX_REF])
-        assert cfg.engine_choices is None
-
-
-async def test_with_the_setting_off_enter_returns_the_model_at_once() -> None:
-    cfg.choose_engine_on_pick = False
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _open(app, pilot)
-        await pilot.press("enter")
-        assert await wait_until(pilot, lambda: app.results == [GGUF_REF])
         assert cfg.engine_choices is None
 
 
@@ -540,32 +498,6 @@ async def test_a_repaint_after_the_picker_closed_does_nothing() -> None:
         modal._repaint()
         await pilot.pause()
         assert app.results == [None]
-        assert app.later == []
-
-
-def _offer_openvino_for_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The engine step offers openvino as an engine that needs a download."""
-    monkeypatch.setattr(
-        engine_service,
-        "engine_options",
-        lambda _model, role=None: [
-            engine_service.EngineOption("auto", auto_now="llama.cpp"),
-            engine_service.EngineOption("llama.cpp", bundled=True, backend="metal"),
-            engine_service.EngineOption(
-                "openvino", installed=False, backend="cpu", download_bytes=180_000_000
-            ),
-        ],
-    )
-
-
-async def _pick_openvino_and_confirm_the_download(app: _PickerApp, pilot) -> None:
-    await _open(app, pilot)
-    await pilot.press("enter")
-    step = await _engine_step(app, pilot)
-    step.query_one(OptionList).highlighted = OPENVINO_ROW
-    await pilot.press("enter")
-    assert await wait_until(pilot, lambda: isinstance(app.screen, ConfirmDialog))
-    await pilot.press("y")
 
 
 def _engine_tasks(app: LilbeeAppHost) -> list[Any]:
@@ -573,121 +505,19 @@ def _engine_tasks(app: LilbeeAppHost) -> list[Any]:
     return [t for t in [*queue.active_tasks, *queue.history] if t.task_type == "engine"]
 
 
-async def test_an_engine_download_closes_the_picker_and_the_model_follows_the_install(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _offer_openvino_for_download(monkeypatch)
-    release = threading.Event()
-
-    def install(_name: str, **_kw: Any) -> engine_service.InstalledBuild:
-        assert release.wait(30)
-        return engine_service.InstalledBuild("openvino", "1", "cpu")
-
-    monkeypatch.setattr(engine_service, "install", install)
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _pick_openvino_and_confirm_the_download(app, pilot)
-        assert await wait_until(pilot, lambda: len(_engine_tasks(app)) == 1)
-        assert app.results == [None]
-        assert not any(isinstance(s, ModelPickerModal) for s in app.screen_stack)
-        assert app.later == []
-        assert cfg.engine_choices is None
-        # The user opens the picker again while the install runs: the late finish leaves it.
-        reopened = ModelPickerModal(
-            scope="chat", options=list(_PickerApp.options), pick_later=app.later.append
-        )
-        app.push_screen(reopened)
-        assert await wait_until(pilot, lambda: app.screen is reopened)
-        stack = list(app.screen_stack)
-        release.set()
-        assert await wait_until(pilot, lambda: app.later == [GGUF_REF])
-        assert _stored() == {GGUF_REF: "openvino"}
-        await pilot.pause()
-        assert list(app.screen_stack) == stack
-        assert app.results == [None]
-
-
-async def test_a_failed_engine_install_leaves_the_role_and_fails_the_task(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _offer_openvino_for_download(monkeypatch)
-
-    def install(_name: str, **_kw: Any) -> None:
-        raise engine_service.EngineInstallRefusedError("No pack of openvino is published yet.")
-
-    monkeypatch.setattr(engine_service, "install", install)
-    app = _PickerApp()
-    async with app.run_test(size=(120, 40)) as pilot:
-        await _pick_openvino_and_confirm_the_download(app, pilot)
-        assert await wait_until(
-            pilot, lambda: any(t.status is TaskStatus.FAILED for t in _engine_tasks(app))
-        )
-        assert _engine_tasks(app)[0].detail == "No pack of openvino is published yet."
-        await pilot.pause()
-        assert app.results == [None]
-        assert app.later == []
-        assert cfg.engine_choices is None
-
-
-async def _open_engines(app: _SettingsApp, pilot) -> Checkbox:
+async def _open_engines(app: _SettingsApp, pilot) -> None:
     screen = app.screen
     assert isinstance(screen, SettingsScreen)
     screen.query_one("#settings-tabs", TabbedContent).active = ENGINES_PANE_ID
     table = screen.query_one(f"#{TABLE_ID}", DataTable)
     assert await wait_until(pilot, lambda: table.row_count == 1)
-    return screen.query_one(f"#{CHOOSE_ID}", Checkbox)
 
 
-@pytest.fixture
-def one_engine_row(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_engines_tab_holds_no_checkbox(monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [EngineRow("llama.cpp", EngineState.BUNDLED, backend="metal")]
     monkeypatch.setattr(engine_service, "engine_rows", lambda *_a, **_k: list(rows))
-
-
-async def test_the_engines_tab_holds_the_setting_and_it_defaults_to_on(
-    one_engine_row: None,
-) -> None:
     app = _SettingsApp()
     async with app.run_test(size=(140, 50)) as pilot:
-        box = await _open_engines(app, pilot)
-        assert box.value is True
-        assert str(box.label) == msg.ENGINES_CHOOSE_ON_PICK_LABEL
-
-
-async def test_the_engines_tab_saves_the_setting(one_engine_row: None) -> None:
-    app = _SettingsApp()
-    async with app.run_test(size=(140, 50)) as pilot:
-        box = await _open_engines(app, pilot)
-        box.value = False
-        assert await wait_until(pilot, lambda: cfg.choose_engine_on_pick is False)
-        stored = (cfg.data_root / "config.toml").read_text(encoding="utf-8")
-        assert "choose_engine_on_pick = false" in stored
-
-
-async def test_a_refused_write_puts_the_box_back(one_engine_row: None) -> None:
-    app = _SettingsApp()
-    async with app.run_test(size=(140, 50)) as pilot:
-        box = await _open_engines(app, pilot)
-        with mock.patch.object(app, "set_setting", return_value=False):
-            box.value = False
-            assert await wait_until(pilot, lambda: box.value is True)
-        assert cfg.choose_engine_on_pick is True
-
-
-def test_the_setting_is_on_by_default() -> None:
-    assert type(cfg).model_fields["choose_engine_on_pick"].default is True
-
-
-async def test_the_box_follows_the_stored_value_on_reload(one_engine_row: None) -> None:
-    cfg.choose_engine_on_pick = False
-    app = _SettingsApp()
-    async with app.run_test(size=(140, 50)) as pilot:
-        box = await _open_engines(app, pilot)
-        assert box.value is False
-
-
-async def test_the_setting_is_hidden_from_the_models_tab(one_engine_row: None) -> None:
-    from lilbee.cli.tui.screens.settings_widgets import group_settings
-
-    keys = [key for items in group_settings().values() for key, _ in items]
-    assert "choose_engine_on_pick" not in keys
+        await _open_engines(app, pilot)
+        assert not app.screen.query(f"#{ENGINES_PANE_ID} Checkbox")
+        assert app.screen.query_one(f"#{TABLE_ID}", DataTable).row_count == 1

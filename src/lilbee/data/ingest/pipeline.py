@@ -36,7 +36,10 @@ from rich.progress import (
 
 from lilbee.app.services import get_services
 from lilbee.core import settings
+from lilbee.core.client_text import for_client, full_text, rewritten
 from lilbee.core.config import Config, active_config
+from lilbee.core.config.context import one_config_scope
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.vectors import Vector
 from lilbee.core.web_names import is_web_source
 from lilbee.data.extract.chunk import (
@@ -74,7 +77,12 @@ from lilbee.data.ingest.discovery import (
     resolve_source_path,
     resolve_source_root,
 )
-from lilbee.data.ingest.errors import OVERFLOW_REASON, error_reason, log_reason
+from lilbee.data.ingest.errors import (
+    OVERFLOW_REASON,
+    NoEmbeddingModelError,
+    error_reason,
+    log_reason,
+)
 from lilbee.data.ingest.fanout import (
     WORKER_LOG_NAME,
     ShardDone,
@@ -450,7 +458,7 @@ def _classify_file_change(
     """Decide one file's verdict: stat-unchanged, hash-unchanged, held out, or process."""
     content_type = classify_file(path)
     if content_type is None:
-        raise ValueError(f"Unsupported file slipped through discovery: {name}")
+        raise for_client(ValueError(f"Unsupported file slipped through discovery: {name}"))
     stored_stat = source_stat(record) if record is not None else None
     current_stat = _disk_stat(path)
     stale = record is not None and _title_is_stale(name, record, titles)
@@ -1154,7 +1162,7 @@ def _describe_failures(store: Store, names: Iterable[str]) -> list[SkippedSource
     """Each of *names* a failure holds out, with its reason, in order."""
     held = store.held_records()
     return [
-        SkippedSource(filename=name, reason=record.reason)
+        SkippedSource.held(name, record)
         for name in names
         if (record := held.get(name)) is not None and record.kind is HeldOut.FAILED
     ]
@@ -1246,7 +1254,14 @@ def _retry_reason(reason: str) -> str:
 
 def _failure_record(digest: str, reason: str, inputs: str) -> HeldRecord:
     """The hold of a failed file; an embedding overflow keeps the settings it overflowed under."""
-    return HeldRecord(HeldOut.FAILED, digest, reason, inputs if reason == OVERFLOW_REASON else "")
+    kept = inputs if reason == OVERFLOW_REASON else ""
+    return HeldRecord(HeldOut.FAILED, digest, full_text(reason), kept, str(reason))
+
+
+def _retry_record(digest: str, cause: str) -> HeldRecord:
+    """The hold of a file the next sync tries again."""
+    reason = rewritten(cause, _retry_reason)
+    return HeldRecord(HeldOut.RETRY, digest, full_text(reason), client_reason=str(reason))
 
 
 def _persist_failures(
@@ -1273,7 +1288,7 @@ def _persist_failures(
         if (fhash := pending_hashes.get(name))
     }
     held |= {
-        name: HeldRecord(HeldOut.RETRY, fhash, _retry_reason(cause))
+        name: _retry_record(fhash, cause)
         for name, cause in retry.items()
         if (fhash := pending_hashes.get(name))
     }
@@ -1338,9 +1353,12 @@ def _forced_rebuild_at_served_width(store: Any) -> bool:
     def embed(texts: list[str]) -> list[Vector]:
         try:
             if not embedder.embedding_available():
-                raise ProviderError(
-                    "The embedding model is not available, so the memories cannot be re-embedded.",
-                    kind=ProviderErrorKind.NOT_FOUND,
+                raise for_client(
+                    ProviderError(
+                        "The embedding model is not available, so the memories cannot be "
+                        "re-embedded.",
+                        kind=ProviderErrorKind.NOT_FOUND,
+                    )
                 )
             return embedder.embed_batch(texts)
         except Exception as error:
@@ -1355,8 +1373,11 @@ def _forced_rebuild_at_served_width(store: Any) -> bool:
 
 
 def _rebuild_stopped(error: Exception) -> RuntimeError:
-    return RuntimeError(
-        f"Rebuild stopped and the index is unchanged: the embedding model did not answer ({error})."
+    return for_client(
+        RuntimeError(
+            "Rebuild stopped and the index is unchanged: the embedding model did not answer "
+            f"({error})."
+        )
     )
 
 
@@ -1591,12 +1612,14 @@ def _require_embedding_model() -> None:
     """
     if not get_services().embedder.validate_model():
         ref = active_config().embedding_model
-        detail = (
-            f"'{ref}' is not available: pull it, or set a different embedding_model."
+        found = f"'{ref}' is not available: " if ref else "None is configured: "
+        advice = (
+            "pull it, or set a different embedding_model."
             if ref
-            else "None is configured: pull one and set embedding_model."
+            else "pull one and set embedding_model."
         )
-        raise RuntimeError(f"Ingest needs an embedding model. {detail}")
+        detail = found + remedy(Step.PICK_EMBEDDING_MODEL, advice)
+        raise for_client(NoEmbeddingModelError("Ingest needs an embedding model. " + detail))
     # A count through the embedder starts its engine, as the first chunk would, so the
     # window read next is the one the engine serves (TEI's /info), not the launch plan.
     # When the count fails, the engine is not up: each file then fails on its own count
@@ -1701,6 +1724,10 @@ async def _update_wiki(named: set[str], config: Config) -> None:
         log.warning("Wiki auto-update failed after sync", exc_info=True)
 
 
+class IngestWorkersError(ProviderError, RuntimeError):
+    """A fan-out whose workers failed; the full text names their logs."""
+
+
 def _worker_failure_message(failures: list[ShardDone], specs: list[ShardSpec]) -> str:
     """What a failed fan-out reports; the files its workers finished are in the index."""
     detail = "; ".join(
@@ -1735,7 +1762,13 @@ async def _sync_across_workers(
         if cancel is not None and cancel.is_set():
             raise asyncio.CancelledError
         if failures := [verdict for verdict in verdicts if verdict.error is not None]:
-            raise RuntimeError(_worker_failure_message(failures, specs))
+            raise IngestWorkersError(
+                _worker_failure_message(failures, specs),
+                public_message=(
+                    f"{len(failures)} ingest worker(s) failed. Check the server logs for details. "
+                    "Re-running sync continues from where they stopped."
+                ),
+            )
     except BaseException:
         await to_ingest_thread(_forget_missing_in_wiki)
         raise
@@ -1875,23 +1908,25 @@ async def sync(
     slice of the corpus to the index and leaves the corpus-wide passes to the parent.
     *started_by* names what started this sync, for the message a sync that waits for
     it shows; ``_marks_sync_running`` reads it.
+    The sync keeps the settings it starts with, except the ones it writes itself.
     """
     from lilbee.app.settings import reindex_values
 
-    token = _SYNC_CHUNK_SETTINGS.set(reindex_values(active_config()))
-    try:
-        return await _sync(
-            force_rebuild,
-            quiet,
-            on_progress=on_progress,
-            cancel=cancel,
-            retry_skipped=retry_skipped,
-            prune_ignored=prune_ignored,
-            shard=shard,
-            started_by=started_by,
-        )
-    finally:
-        _SYNC_CHUNK_SETTINGS.reset(token)
+    with one_config_scope():
+        token = _SYNC_CHUNK_SETTINGS.set(reindex_values(active_config()))
+        try:
+            return await _sync(
+                force_rebuild,
+                quiet,
+                on_progress=on_progress,
+                cancel=cancel,
+                retry_skipped=retry_skipped,
+                prune_ignored=prune_ignored,
+                shard=shard,
+                started_by=started_by,
+            )
+        finally:
+            _SYNC_CHUNK_SETTINGS.reset(token)
 
 
 async def _sync(
@@ -2021,7 +2056,13 @@ async def _sync(
     # A flush or engine failure is not a verdict on the file: it is planned again next sync.
     held = [name for name in (*failed, *skipped) if name not in retry_next]
     await to_ingest_thread(
-        _persist_failures, _store, pending_hashes, reasons, held, retry_next, shard
+        _persist_failures,
+        _store,
+        pending_hashes,
+        reasons,
+        held,
+        retry_next,
+        shard,
     )
 
     vanished = (
@@ -2634,6 +2675,7 @@ async def _collect_results(
                     continue
                 completed_count += 1
                 status = _classify_result(result, added, updated, failed, skipped, reasons, partial)
+
                 if (
                     retry_next is not None
                     and isinstance(result.error, ProviderError)

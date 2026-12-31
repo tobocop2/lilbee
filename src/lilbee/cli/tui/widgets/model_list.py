@@ -32,6 +32,7 @@ from lilbee.cli.tui.screens.catalog_utils import (
     NATIVE_BACKEND,
     CatalogRow,
     CatalogRowKind,
+    EngineTag,
     FrontierCatalogRow,
     LocalCatalogRow,
     row_key,
@@ -58,6 +59,10 @@ _INFO_MARK_HIT = 3
 # The hint starts at the indent of a row's second line, inside the left padding.
 _HINT_COLUMN = 4
 _HINT_STYLE = Style(dim=True, italic=True)
+_ENGINE_TAG_TEXT = {
+    EngineTag.DEFAULT: msg.MODEL_PICKER_ENGINE_DEFAULT,
+    EngineTag.PICK: msg.MODEL_PICKER_ENGINE_PICK,
+}
 
 
 class ModelListSection(NamedTuple):
@@ -66,6 +71,14 @@ class ModelListSection(NamedTuple):
     heading: str | None
     rows: list[CatalogRow]
     note: str = ""
+
+
+class _RowOption(Option):
+    """The option of one catalog row."""
+
+    def __init__(self, row: CatalogRow, option_id: str) -> None:
+        super().__init__(_render_row(row), id=option_id)
+        self.row = row
 
 
 class ModelList(ClampedOptionList):
@@ -162,7 +175,7 @@ class ModelList(ClampedOptionList):
             for row in section.rows:
                 option_id = f"row-{idx}"
                 self._row_by_option_id[option_id] = row
-                options.append(Option(_render_row(row), id=option_id))
+                options.append(_RowOption(row, option_id))
                 idx += 1
         return options
 
@@ -245,13 +258,12 @@ class ModelList(ClampedOptionList):
 
     @on(OptionList.OptionSelected)
     def _on_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option.id is None:
-            return
-        row = self._row_by_option_id.get(event.option.id)
-        if row is None:
+        # Textual types the option as Option. Its row is the one the user picked: a rebuild
+        # before this message lands gives the id to another row.
+        if not isinstance(event.option, _RowOption):
             return
         event.stop()
-        self.post_message(self.Selected(row))
+        self.post_message(self.Selected(event.option.row))
 
 
 def _overlay(strip: Strip, x: int, text: str, style: Style) -> Strip:
@@ -308,14 +320,17 @@ def _render_local_headline(row: LocalCatalogRow) -> list[Content]:
     ]
     if row.installed:
         parts.append(Content.styled("    installed", "$success italic"))
-    parts.extend(_fit_tag(row.fit))
+    if row.unchecked:
+        parts.append(Content.styled(f"    {msg.CATALOG_NOT_CHECKED}", "$text-muted"))
+    else:
+        parts.extend(_fit_tag(row.fit))
     parts.extend(_compat_tag(row.compat))
     parts.extend(_engine_tag(row))
     return parts
 
 
 def _engine_tag(row: LocalCatalogRow) -> list[Content]:
-    """The labelled engine of a picker row: ``engine: ■ llama.cpp (auto)``; empty off the picker."""
+    """The labelled engine of a picker row: ``engine: ■ llama.cpp (default)``; empty off it."""
     if row.engine is None:
         return []
     label = Content.styled(f"    {msg.MODEL_PICKER_ENGINE_LABEL} ", "$text-muted")
@@ -327,8 +342,8 @@ def _engine_tag(row: LocalCatalogRow) -> list[Content]:
         )
         return [label, Content.styled(reason, "$text-muted")]
     parts = [label, engine_pill(row.engine)]
-    if row.engine_auto:
-        parts.append(Content.styled(f" {msg.MODEL_PICKER_ENGINE_AUTO}", "$text-muted"))
+    if row.engine_tag is not None:
+        parts.append(Content.styled(f" {_ENGINE_TAG_TEXT[row.engine_tag]}", "$text-muted"))
     return parts
 
 

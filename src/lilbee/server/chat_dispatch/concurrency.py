@@ -6,6 +6,8 @@ import asyncio
 from collections import deque
 from functools import lru_cache
 
+from lilbee.core.client_text import ClientFacing
+
 # Default upper bound for waiting on a free chat slot before surfacing a real
 # "busy" response. Tuned to absorb the typical opencode retry storm (one user
 # turn can take 30-60s on slow local models) while still bounding the worst case
@@ -13,7 +15,7 @@ from functools import lru_cache
 DEFAULT_BUSY_WAIT_S = 60.0
 
 
-class ChatBusyError(Exception):
+class ChatBusyError(ClientFacing, Exception):
     """Raised when every chat slot is in use after waiting."""
 
 

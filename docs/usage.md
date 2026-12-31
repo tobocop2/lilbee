@@ -98,8 +98,11 @@ edge of the tabs is not drawn.
 
 ### First run
 
-A fresh install opens on the model catalog. Each card carries a fit chip that
-says whether the model runs on this machine. Pick a chat model and pull it; the
+A fresh install opens on the model catalog. lilbee checks the models
+it shows first, and the fit chip of a card says whether the model runs on this
+machine: `fits`, `tight` or `won't run`. A card that says `not checked`, or has no
+chip, is checked when you move to it. The terminal app asks before it downloads a
+model that does not run here. Pick a chat model and pull it; the
 first model you install becomes the active one, and a toast tells you chat is
 ready. A model that you pull from the command line, the HTTP API or MCP is also
 set when its role has no model, and the command says so. A pull never replaces a
@@ -482,11 +485,16 @@ lilbee engine stop
 It reports whether anything was running, frees the GPU immediately, and is safe
 to run at any time.
 
-A stop signal, such as `kill` or the hangup of a closed terminal, makes the TUI,
-`lilbee mcp` and `lilbee acp` stop the engine and exit within 30 seconds. On
-Linux and macOS the TUI also exits when its terminal is gone and no signal
-arrives. A second signal ends lilbee at once, or within 2 seconds if nothing reads
-its error output. Repeated hangups count as one.
+A stop signal, such as `kill` or the hangup of a closed terminal, makes each
+lilbee command stop the engine and exit within 30 seconds, and `lilbee serve`
+within 60 seconds. If `lilbee sync`, `lilbee add` or `lilbee rebuild` is writing
+a batch of files to your library at that moment, that write ends first, however
+long it takes. The signal can cut a write of another command, such as
+`lilbee remove` or `lilbee wiki build`, and `lilbee serve` cuts a write that still
+runs after 60 seconds. On Linux and macOS the TUI also exits when its terminal is
+gone and no signal arrives. A second signal ends lilbee at once, or within 2
+seconds if nothing reads its error output, and it can cut a write. Repeated
+hangups count as one.
 If an engine needs longer to stop, lilbee exits first and the engine ends about a
 second later. If the exit cuts a sync, the next sync does the rest.
 
@@ -512,7 +520,7 @@ lilbee engine install <engine>
 The [engine guide](engines/README.md) has the details:
 
 - [The engines](engines/README.md): what each engine is, the hardware it serves,
-  and which engines are opt-in.
+  and which engines `auto` chooses.
 - [How auto chooses an engine](engines/auto.md): the choice for each role and each
   kind of hardware.
 - [Choose the engine of a model](engines/choose.md): the CLI, the TUI, REST and MCP.
@@ -701,14 +709,30 @@ The server logs the current limit at startup when it is low enough to matter.
 Agents get their own [memory](#memory) through the `lilbee_memory_remember` and
 `lilbee_memory_recall` MCP tools (memory must be enabled first, e.g. the agent
 calls `lilbee_settings_set({"memory_enabled": true})`). An agent's memories are
-scoped to that agent and private by default: another agent won't see them, and
-they're never folded into the human TUI's prompt. An agent can recall its own
+scoped to the name of that agent and private by default: an agent with another
+name won't see them (the exceptions are below), and they're never folded into
+the human TUI's prompt. An agent can recall its own
 memories plus any of yours you've marked shared.
 
 Each agent's memories are namespaced by an owner like `agent:opencode`.
 lilbee derives the agent id from the MCP client name when it can, but pin it
-explicitly so it stays stable across sessions and clients. Set
-`LILBEE_AGENT_ID` in the agent's MCP server config:
+explicitly so it stays stable across sessions and clients. A name
+with signs, accents or letters of another alphabet also gets a short code at its
+end, so "Café" and "caf" have different owners.
+
+These agents share memories:
+
+- Agents whose names differ only in upper and lower case, or in a space, a dot, a
+  hyphen or an underscore between two words.
+- Agents that give no name. They have one owner, so each can read and delete the
+  memories of the others, and `memory_max_per_owner` counts them together.
+- Agents that shared an owner in an earlier version. They still share the memories
+  from that time. When one of them updates such a memory, lilbee stores the new
+  one and keeps the old one too. To delete the old one, use
+  `lilbee_memory_forget`.
+
+To give an agent an owner of its own, set `LILBEE_AGENT_ID` in its MCP server
+config:
 
 ```json
 {
@@ -960,6 +984,10 @@ Before you write a pattern, check what sync already excludes on its own:
 
 `LILBEE_IGNORE_DIRS` adds more directory names, comma-separated. It only
 adds names. There is no way to take a built-in name off the list.
+
+If a folder you add holds your library, lilbee also leaves files of its own out of
+the index. Those that an earlier version indexed stay in the index until you run
+`lilbee rebuild`, or `lilbee remove` with their names.
 
 ```bash
 LILBEE_IGNORE_DIRS=generated,fixtures lilbee sync
@@ -1510,8 +1538,8 @@ or empty value for these three variables and uses the default folder.
 
 Run `lilbee init` to create a `.lilbee/` directory in your project. It
 contains `documents/` (your indexed files), `data/` (the search index), a
-`.gitignore` that excludes derived data, and a commented `.lilbeeignore` to
-fill in.
+`.gitignore` that excludes `data/` and `exports/`, and a commented
+`.lilbeeignore` to fill in.
 
 ## Config file
 
@@ -1568,7 +1596,7 @@ the HTTP API, such as the Obsidian plugin, cannot change `llama_server_path`,
 lilbee. `lilbee add` and `lilbee remove` maintain `linked_roots`.
 
 When an agent opens a folder with `lilbee_init`, its session ignores these settings in the
-`config.toml` of that folder and names them in a warning.
+`.lilbee/config.toml` of that folder and names them in a warning.
 
 To use a Hugging Face mirror, set `HF_ENDPOINT` to its address before you start
 lilbee. The model catalog, the model downloads and `lilbee self-check` then use

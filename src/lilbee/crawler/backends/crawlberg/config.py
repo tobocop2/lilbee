@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, TypeVar
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config.enums import CrawlRenderMode
 from lilbee.crawler import bootstrap, url_filter
 from lilbee.crawler.bootstrap import ChromiumMissingError
@@ -218,7 +219,7 @@ def _headless_shell() -> str:
     """The path of Playwright's headless shell, the only Chrome a crawl launches."""
     executable = bootstrap.headless_shell_executable()
     if executable is None:
-        raise ChromiumMissingError(CHROMIUM_MISSING_MESSAGE)
+        raise for_client(ChromiumMissingError(CHROMIUM_MISSING_MESSAGE))
     return str(executable)
 
 

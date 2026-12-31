@@ -713,6 +713,17 @@ class TestListModels:
             ("lm_studio", "http://gpu-box:1234", "sk-lan"),
         ]
 
+    def test_a_named_server_is_the_only_one_asked(self) -> None:
+        from lilbee.providers.local_servers import LM_STUDIO, OLLAMA
+
+        backend = FakeBackend(list_models_result=["m"])
+        with mock.patch(
+            "lilbee.providers.sdk_llm_provider.configured_local_servers",
+            return_value=[(OLLAMA, "http://gpu-box:11434"), (LM_STUDIO, "http://gpu-box:1234")],
+        ):
+            assert SdkLLMProvider(backend).list_models(server=LM_STUDIO) == ["m"]
+        assert [server for server, _url, _key in backend.list_models_calls] == ["lm_studio"]
+
     def test_returns_empty_when_backend_says_not_supported(self) -> None:
         backend = FakeBackend(list_not_supported=True)
         provider = SdkLLMProvider(backend)

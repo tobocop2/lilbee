@@ -21,6 +21,7 @@ from typing import Any, Literal, overload
 
 import numpy as np
 
+from lilbee.core.client_text import for_client
 from lilbee.core.config import active_config
 from lilbee.core.vectors import Vector
 from lilbee.providers.base import (
@@ -44,7 +45,7 @@ from lilbee.providers.base import (
     require_role_ref,
 )
 from lilbee.providers.key_check import provider_api_key_in_use
-from lilbee.providers.local_servers import local_server_for_key
+from lilbee.providers.local_servers import LocalServerSpec, local_server_for_key
 from lilbee.providers.local_servers.config_urls import (
     base_url_for,
     configured_local_servers,
@@ -144,7 +145,7 @@ class SdkLLMProvider(LLMProvider):
             except ProviderError:
                 raise
             except Exception as exc:
-                raise ProviderError(f"Embedding failed: {exc}") from exc
+                raise for_client(ProviderError(f"Embedding failed: {exc}")) from exc
             vectors.extend(np.asarray(vec, dtype=np.float32) for vec in result.vectors)
         return vectors
 
@@ -232,10 +233,12 @@ class SdkLLMProvider(LLMProvider):
         route = _checked_route(ref, role)
         if tools and not self.supports_tools(model or active_config().chat_model):
             chosen = model or active_config().chat_model
-            raise ProviderError(
-                f"Model '{chosen}' does not support tool calls. Pick a different "
-                f"chat model that advertises tool support, or remove tools from "
-                f"the request.",
+            raise for_client(
+                ProviderError(
+                    f"Model '{chosen}' does not support tool calls. Pick a different "
+                    f"chat model that advertises tool support, or remove tools from "
+                    f"the request.",
+                )
             )
 
         def request_for(
@@ -316,7 +319,7 @@ class SdkLLMProvider(LLMProvider):
         except (ProviderError, TaskCancelledError):
             raise
         except Exception as exc:
-            raise ProviderError(f"Chat failed: {exc}") from exc
+            raise for_client(ProviderError(f"Chat failed: {exc}")) from exc
         return ChatResult(
             text=result.content,
             tool_calls=tuple(
@@ -392,7 +395,7 @@ class SdkLLMProvider(LLMProvider):
         except (ProviderError, TaskCancelledError):
             raise
         except Exception as exc:
-            raise ProviderError(f"Chat failed: {exc}") from exc
+            raise for_client(ProviderError(f"Chat failed: {exc}")) from exc
 
     def vision_ocr(
         self,
@@ -418,13 +421,15 @@ class SdkLLMProvider(LLMProvider):
                 name="vision-ocr",
             )
             if not call.wait(timeout):
-                raise ProviderError(_VISION_OCR_TIMEOUT_ERROR.format(timeout=timeout))
+                raise for_client(ProviderError(_VISION_OCR_TIMEOUT_ERROR.format(timeout=timeout)))
             result = call.result()
         else:
             result = self.chat(messages, stream=False, model=model, role=WorkerRole.VISION)
         if not isinstance(result, ChatResult):
-            raise ProviderError(
-                f"Vision OCR returned non-text response ({type(result).__name__}).",
+            raise for_client(
+                ProviderError(
+                    f"Vision OCR returned non-text response ({type(result).__name__}).",
+                )
             )
         return ocr_page_text(result)
 
@@ -432,14 +437,16 @@ class SdkLLMProvider(LLMProvider):
         """Hosted backends have no local OCR slots; the caller estimates."""
         return None
 
-    def list_models(self) -> list[str]:
-        """List models across every configured local server.
+    def list_models(self, *, server: LocalServerSpec | None = None) -> list[str]:
+        """List models across every configured local server, or of *server* alone.
 
         A single unreachable server is logged and skipped so its outage does not
         drop the models served by the other reachable servers.
         """
         names: list[str] = []
         for spec, base_url in configured_local_servers():
+            if server not in (None, spec):
+                continue
             try:
                 api_key = active_config().llm_api_key
                 names.extend(
@@ -465,7 +472,7 @@ class SdkLLMProvider(LLMProvider):
         except ProviderError:
             raise
         except Exception as exc:
-            raise ProviderError(f"Listing chat models failed: {exc}") from exc
+            raise for_client(ProviderError(f"Listing chat models failed: {exc}")) from exc
 
     def pull_model(self, model: str, *, on_progress: Callable[..., Any] | None = None) -> None:
         """Pull a model via the backend."""
@@ -473,13 +480,15 @@ class SdkLLMProvider(LLMProvider):
             base_url = _api_base_for(parse_model_ref(model)) or ""
             self._backend.pull_model(model, base_url=base_url, on_progress=on_progress)
         except NotImplementedError as exc:
-            raise ProviderError(
-                f"Cannot pull model '{model}': backend does not support pulling",
+            raise for_client(
+                ProviderError(
+                    f"Cannot pull model '{model}': backend does not support pulling",
+                )
             ) from exc
         except ProviderError:
             raise
         except Exception as exc:
-            raise ProviderError(f"Cannot pull model '{model}': {exc}") from exc
+            raise for_client(ProviderError(f"Cannot pull model '{model}': {exc}")) from exc
 
     def show_model(self, model: str) -> dict[str, Any] | None:
         """Return model metadata, or None when unsupported or not found."""
@@ -491,7 +500,7 @@ class SdkLLMProvider(LLMProvider):
         except ProviderError:
             raise
         except Exception as exc:
-            raise ProviderError(f"Showing model '{model}' failed: {exc}") from exc
+            raise for_client(ProviderError(f"Showing model '{model}' failed: {exc}")) from exc
 
     def get_capabilities(self, model: str) -> list[str]:
         """Return capability tags from ``show_model`` output, or ``[]``.

@@ -1,16 +1,22 @@
 """Tests for the ``_memories`` table: CRUD, dedup, eviction, recall, and rebuild."""
 
+import itertools
+import os
 import subprocess
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from unittest import mock
 
 import numpy as np
 import numpy.typing as npt
 import pytest
+from lancedb.table import LanceTable
 
+from lilbee.core.client_text import client_words
 from lilbee.core.config import MEMORIES_TABLE, cfg
 from lilbee.data.store import (
+    ANONYMOUS_OWNER,
     LOCAL_OWNER,
     EmbeddingModelMismatchError,
     MemoryKind,
@@ -18,11 +24,14 @@ from lilbee.data.store import (
     MemorySource,
     Store,
     agent_owner,
+    agent_recall_predicate,
     human_recall_predicate,
     is_agent_owner,
     lance_helpers,
+    owned_predicate,
 )
 from lilbee.runtime.lock import LibraryUnlockableError
+from tests._silent_embedder import SilentEmbedder
 
 LOCAL_PREDICATE = f"owner = '{LOCAL_OWNER}'"
 
@@ -35,6 +44,60 @@ class TestOwnerHelpers:
 
     def test_local_owner_is_not_an_agent(self):
         assert is_agent_owner(LOCAL_OWNER) is False
+
+
+# Agent ids that differ in letters, signs or alphabet.
+_AGENT_IDS = (
+    "",
+    " ",
+    "caf",
+    "Café",
+    "café",
+    "cafe\u0301",
+    "generic",
+    "anonymous",
+    "C",
+    "C++",
+    "C#",
+    ".NET",
+    "net",
+    "***",
+    "---",
+    "猫",
+    "犬",
+    "кот",
+    "γάτα",
+    "\u212a",
+    "k",
+    "\ud800",
+)
+
+
+class TestAgentOwner:
+    def test_each_agent_id_has_its_own_owner(self):
+        owners = {name: agent_owner(name) for name in _AGENT_IDS}
+        assert [
+            (a, b) for a, b in itertools.combinations(_AGENT_IDS, 2) if owners[a] == owners[b]
+        ] == []
+        assert all(is_agent_owner(owner) for owner in owners.values())
+
+    @pytest.mark.parametrize(
+        ("agent_id", "owner"),
+        [
+            ("Open Code", "agent:open-code"),
+            ("claude.ai", "agent:claude-ai"),
+            ("claude-code_2", "agent:claude-code-2"),
+        ],
+    )
+    def test_a_plain_id_is_its_slug(self, agent_id, owner):
+        assert agent_owner(agent_id) == owner
+
+    def test_another_id_keeps_its_slug_in_front_of_the_digest(self):
+        assert agent_owner("Café").startswith("agent:caf#")
+        assert agent_owner("猫").startswith("agent:generic#")
+
+    def test_no_id_is_the_anonymous_owner(self):
+        assert agent_owner("") == ANONYMOUS_OWNER
 
 
 class TestMemorySourceHelpers:
@@ -67,6 +130,10 @@ def _unit_vector(dim: int, axis: int) -> list[float]:
     vec = [0.0] * dim
     vec[axis] = 1.0
     return vec
+
+
+def _vectors_by_text(store: Store) -> dict[str, list[float]]:
+    return {m.text: m.vector for m in store.get_memories(owner_predicate=LOCAL_PREDICATE)}
 
 
 def _unit_array(dim: int, axis: int) -> npt.NDArray[np.float32]:
@@ -244,21 +311,13 @@ class TestSwallowedDeleteFailOpen:
         assert store.delete_memory("d1", owner=LOCAL_OWNER) is False
         assert len(store.get_memories(owner_predicate=LOCAL_PREDICATE)) == 1
 
-    def test_update_memory_failed_delete_adds_no_duplicate(self, store, monkeypatch):
-        store.add_memory(_memory(store, text="x", memory_id="u1", axis=0))
-        self._fail_delete(monkeypatch)
-        assert store.update_memory("u1", shared=True, owner=LOCAL_OWNER) is False
-        assert len(store.get_memories(owner_predicate=LOCAL_PREDICATE)) == 1
-
-    def test_add_memory_failed_dedup_delete_keeps_distinct_ids(self, store, monkeypatch):
+    def test_a_memory_changes_in_place_without_a_delete(self, store, monkeypatch):
         store.add_memory(_memory(store, text="orig", axis=0, memory_id="first"))
         self._fail_delete(monkeypatch)
-        # Same vector/owner/kind -> dedup path; the dedup delete fails, so the new
-        # row must keep a fresh id rather than collide with the surviving original.
-        store.add_memory(_memory(store, text="new", axis=0, memory_id="second"))
+        assert store.update_memory("first", shared=True, owner=LOCAL_OWNER) is True
+        assert store.add_memory(_memory(store, text="new", axis=0, memory_id="second")) == "first"
         rows = store.get_memories(owner_predicate=LOCAL_PREDICATE)
-        ids = [r.id for r in rows]
-        assert len(ids) == len(set(ids))  # no id collision
+        assert [(row.id, row.text) for row in rows] == [("first", "new")]
 
     def test_get_meta_returns_newest_when_duplicate_rows_exist(self, store, monkeypatch):
         import lilbee.data.store.core as core
@@ -402,6 +461,159 @@ class TestDropAllWithMemories:
         assert self._vectors(store) == before
 
 
+def _texts(store, owner: str) -> set[str]:
+    return {m.text for m in store.get_memories(owner_predicate=owned_predicate(owner))}
+
+
+def _read_by(store, owner: str) -> tuple[set[str], set[str]]:
+    """The texts *owner* lists and the texts it recalls."""
+    recalled = store.search_memories(
+        _unit_vector(store._config.embedding_dim, 0),
+        owner_predicate=agent_recall_predicate(owner),
+        top_k=10,
+        max_distance=2.0,
+    )
+    return _texts(store, owner), {memory.text for memory in recalled}
+
+
+# What a folder without write permission and a disk without free space raise.
+_CANNOT_ADD_A_COLUMN = [
+    PermissionError(13, "Permission denied"),
+    RuntimeError("lance error: No space left on device"),
+]
+
+
+class TestRowsWithoutAnExactOwner:
+    """A library whose memory table has no exact owner column."""
+
+    _CONNECTION_OWNER = "agent:anon-0123456789ab"
+
+    @pytest.fixture(params=_CANNOT_ADD_A_COLUMN, ids=["read-only", "full-disk"])
+    def refused(self, request):
+        """Refuse a new column while the block runs."""
+        return lambda: mock.patch.object(LanceTable, "add_columns", side_effect=request.param)
+
+    @pytest.fixture
+    def old_library(self, test_config):
+        import lancedb
+
+        store = Store(test_config)
+        Store(test_config).add_chunks(_chunk_records(store))
+        schema = store._memories_schema()
+        rows = [
+            _memory(store, text="tea", owner="agent:caf", axis=0),
+            _memory(store, text="rice", owner="agent:generic", axis=1),
+            _memory(store, text="salt", owner=self._CONNECTION_OWNER, axis=2),
+            _memory(store, text="mine", owner=LOCAL_OWNER, axis=3),
+        ]
+        lancedb.connect(str(test_config.lancedb_dir)).create_table(
+            MEMORIES_TABLE,
+            data=[row.model_dump(mode="json", exclude={"owner_exact"}) for row in rows],
+            schema=schema.remove(schema.get_field_index("owner_exact")),
+        )
+        return store
+
+    @pytest.mark.parametrize(
+        ("agent_id", "text", "axis"),
+        [
+            ("caf", "tea", 0),
+            ("Café", "tea", 0),
+            ("猫", "rice", 1),
+            ("***", "rice", 1),
+            ("", "salt", 2),
+        ],
+    )
+    def test_each_agent_finds_and_can_forget_its_memory(self, old_library, agent_id, text, axis):
+        owner = agent_owner(agent_id)
+        assert _texts(old_library, owner) == {text}
+        recalled = old_library.search_memories(
+            _unit_vector(old_library._config.embedding_dim, axis),
+            owner_predicate=agent_recall_predicate(owner),
+            top_k=5,
+            max_distance=0.5,
+        )
+        assert [memory.text for memory in recalled] == [text]
+        [memory] = old_library.get_memories(owner_predicate=owned_predicate(owner))
+        assert old_library.delete_memory(memory.id, owner=owner) is True
+        assert _texts(old_library, owner) == set()
+
+    def test_a_new_memory_stays_with_its_own_agent(self, old_library):
+        old_library.add_memory(_memory(old_library, text="new", owner=agent_owner("caf"), axis=4))
+        assert _texts(old_library, agent_owner("caf")) == {"tea", "new"}
+        assert _texts(old_library, agent_owner("Café")) == {"tea"}
+        new_id = f"id-new-{agent_owner('caf')}-4"
+        assert old_library.delete_memory(new_id, owner=agent_owner("Café")) is False
+
+    def test_a_near_duplicate_leaves_the_row_that_another_agent_reads(self, old_library):
+        old_library.add_memory(_memory(old_library, text="tee", owner=agent_owner("caf"), axis=0))
+        assert _texts(old_library, agent_owner("Café")) == {"tea"}
+        assert _texts(old_library, agent_owner("caf")) == {"tea", "tee"}
+
+    def test_a_near_duplicate_of_the_human_replaces_the_row(self, old_library):
+        old_library.add_memory(_memory(old_library, text="mine too", axis=3))
+        assert _texts(old_library, LOCAL_OWNER) == {"mine too"}
+
+    def test_a_rebuild_keeps_what_each_agent_reads(self, old_library):
+        old_library.add_memory(_memory(old_library, text="new", owner=agent_owner("caf"), axis=4))
+        dim = old_library._config.embedding_dim
+        old_library.rebuild_memory_embeddings(lambda texts: [_unit_array(dim, 5) for _ in texts])
+        assert _texts(old_library, agent_owner("caf")) == {"tea", "new"}
+        assert _texts(old_library, agent_owner("Café")) == {"tea"}
+
+    def test_each_agent_reads_the_same_before_and_after_the_column_is_added(
+        self, old_library, refused
+    ):
+        owners = [agent_owner(agent_id) for agent_id in _AGENT_IDS]
+        with refused():
+            before = {owner: _read_by(old_library, owner) for owner in owners}
+            assert not lance_helpers.has_owner_exact(old_library.open_table(MEMORIES_TABLE))
+            assert _texts(old_library, LOCAL_OWNER) == {"mine"}
+            assert old_library.search(_unit_vector(old_library._config.embedding_dim, 2), top_k=5)
+
+        reopened = Store(old_library._config)
+        assert before == {owner: _read_by(reopened, owner) for owner in owners}
+        assert lance_helpers.has_owner_exact(reopened.open_table(MEMORIES_TABLE))
+        assert before[agent_owner("Café")] == ({"tea"}, {"tea"})
+        assert before[agent_owner("")] == ({"salt"}, {"salt"})
+        assert before[agent_owner("net")] == (set(), set())
+
+    def test_the_next_write_that_can_write_adds_the_column_first(self, old_library, refused):
+        new = _memory(old_library, text="new", owner=agent_owner("caf"), axis=4)
+        with refused():
+            [tea] = old_library.get_memories(owner_predicate=owned_predicate(agent_owner("caf")))
+            with pytest.raises(LibraryUnlockableError, match="disk has free space"):
+                old_library.add_memory(new)
+            with pytest.raises(LibraryUnlockableError, match="disk has free space"):
+                old_library.delete_memory(tea.id, owner=agent_owner("caf"))
+            assert _texts(old_library, agent_owner("caf")) == {"tea"}
+
+        old_library.add_memory(new)
+
+        assert _texts(old_library, agent_owner("caf")) == {"tea", "new"}
+        assert _texts(old_library, agent_owner("Café")) == {"tea"}
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or os.geteuid() == 0, reason="folder modes do not bind this user"
+    )
+    def test_a_folder_without_write_permission_opens_and_answers(self, old_library, test_config):
+        folder = test_config.lancedb_dir
+        modes = {path: path.stat().st_mode for path in [folder, *folder.rglob("*")]}
+        for path, mode in modes.items():
+            path.chmod(mode & ~0o222)
+        try:
+            assert _read_by(old_library, agent_owner("Café")) == ({"tea"}, {"tea"})
+            assert old_library.search(_unit_vector(test_config.embedding_dim, 2), top_k=5)
+        finally:
+            for path, mode in modes.items():
+                path.chmod(mode)
+        old_library.add_memory(_memory(old_library, text="new", owner=agent_owner("caf"), axis=4))
+        assert _texts(old_library, agent_owner("Café")) == {"tea"}
+
+    def test_a_second_open_changes_nothing(self, old_library, test_config):
+        version = old_library.open_table(MEMORIES_TABLE).version
+        assert Store(test_config).open_table(MEMORIES_TABLE).version == version
+
+
 def _chunk_records(store):
     return [
         {
@@ -456,21 +668,129 @@ class TestRebuildEmbeddings:
         assert got.vector[3] == 1.0
         assert isinstance(got.vector, list)  # the row serializes as JSON, never as an ndarray
 
-    def test_snapshot_and_embed_run_under_write_lock(self, store):
-        # The read+embed must hold the lock, or a concurrent add_memory
-        # committing in the embed window is erased by the unconditional drop_table.
-        from lilbee.runtime.lock import _write_mutex
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_an_exit_does_not_wait_for_an_embedder_that_never_answers(self, store, rewrite):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        before = _vectors_by_text(store)
+        silent = SilentEmbedder()
 
-        store.add_memory(_memory(store, text="x", axis=0))
+        assert silent.exit_ends_during(lambda: getattr(store, rewrite)(silent))
+        assert _vectors_by_text(store) == before
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_memory_that_changes_while_the_embedder_runs_keeps_its_change(self, store, rewrite):
+        """Another writer adds one memory, shares one and deletes one during the first call."""
+        for axis, text in enumerate(["same", "shared", "deleted"]):
+            store.add_memory(_memory(store, text=text, axis=axis, memory_id=text))
         dim = store._config.embedding_dim
-        locked_during: list[bool] = []
+        asked: list[list[str]] = []
 
         def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
-            locked_during.append(_write_mutex.locked())
-            return [_unit_array(dim, 3) for _ in texts]
+            if not asked:
+                store.add_memory(_memory(store, text="added", axis=4))
+                assert store.update_memory("shared", shared=True, owner=LOCAL_OWNER)
+                assert store.delete_memory("deleted", owner=LOCAL_OWNER)
+            asked.append(sorted(texts))
+            return [_unit_array(dim, 7) for _ in texts]
 
-        store.rebuild_memory_embeddings(embed)
-        assert locked_during == [True]  # embed ran while the write lock was held
+        getattr(store, rewrite)(embed)
+
+        assert asked == [["deleted", "same", "shared"], ["added"]]
+        after = store.get_memories(owner_predicate=LOCAL_PREDICATE)
+        assert {m.text: m.shared for m in after} == {"same": False, "shared": True, "added": False}
+        assert all(m.vector == _unit_vector(dim, 7) for m in after)
+
+
+class TestRebuildEnds:
+    """A rebuild of the memories asks the embedder at most three times."""
+
+    @pytest.fixture()
+    def writer(self, store):
+        """An embedder during whose every call another program adds a memory."""
+        store.add_memory(_memory(store, text="first", axis=0, memory_id="first"))
+        other = Store(store._config.model_copy())
+        dim = store._config.embedding_dim
+        asked: list[list[str]] = []
+
+        def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
+            asked.append(texts)
+            name = f"added{len(asked)}"
+            other.add_memory(_memory(other, text=name, axis=len(asked), memory_id=name))
+            return [_unit_array(dim, 7) for _ in texts]
+
+        embed.asked = asked
+        return embed
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_library_of_the_same_model_keeps_the_vector_of_the_last_memory(
+        self, store, writer, rewrite
+    ):
+        getattr(store, rewrite)(writer)
+
+        assert writer.asked == [["first"], ["added1"], ["added2"]]
+        dim = store._config.embedding_dim
+        new = _unit_vector(dim, 7)
+        assert _vectors_by_text(store) == {
+            "first": new,
+            "added1": new,
+            "added2": new,
+            "added3": _unit_vector(dim, 3),
+        }
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_library_of_another_model_is_left_as_it_is(self, store, writer, rewrite):
+        old = store._config.embedding_model
+        store.add_chunks(_chunk_records(store))
+        store._config.embedding_model = "acme/other-GGUF/other.gguf"
+
+        with pytest.raises(LibraryUnlockableError, match="kept adding memories") as info:
+            getattr(store, rewrite)(writer)
+        assert client_words(info.value) == str(info.value)
+
+        assert len(writer.asked) == 3
+        dim = store._config.embedding_dim
+        assert _vectors_by_text(store) == {
+            name: _unit_vector(dim, axis)
+            for axis, name in enumerate(["first", "added1", "added2", "added3"])
+        }
+        assert store.has_chunks()
+        assert store.get_meta()["embedding_model"] == old
+
+    @pytest.mark.parametrize("rewrite", ["rebuild_memory_embeddings", "drop_all"])
+    def test_a_model_change_during_the_rebuild_changes_nothing(self, store, rewrite):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        store.add_chunks(_chunk_records(store))
+        dim = store._config.embedding_dim
+
+        def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
+            store._config.embedding_model = "acme/other-GGUF/other.gguf"
+            return [_unit_array(dim, 7) for _ in texts]
+
+        with pytest.raises(LibraryUnlockableError, match="embedding model changed") as info:
+            getattr(store, rewrite)(embed)
+        assert client_words(info.value) == str(info.value)
+
+        assert _vectors_by_text(store) == {"kept": _unit_vector(dim, 0)}
+        assert store.has_chunks()
+
+    def test_a_writer_with_the_old_setting_is_refused_after_a_rebuild_to_another_model(self, store):
+        store.add_memory(_memory(store, text="kept", axis=0))
+        other = Store(store._config.model_copy())
+        store._config.embedding_model = "acme/other-GGUF/other.gguf"
+        dim = store._config.embedding_dim
+
+        store.drop_all(lambda texts: [_unit_array(dim, 7) for _ in texts])
+
+        with pytest.raises(EmbeddingModelMismatchError):
+            other.add_memory(_memory(other, text="late", axis=1))
+        assert _vectors_by_text(store) == {"kept": _unit_vector(dim, 7)}
+
+    def test_a_rebuild_with_no_memory_leaves_no_row(self, store):
+        store.add_chunks(_chunk_records(store))
+
+        store.drop_all(lambda texts: [])
+
+        assert store.get_meta() is None
 
 
 _ADD_FROM_OTHER_PROCESS = """
@@ -622,26 +942,23 @@ class TestRebuildPrunesVersions:
             text=True,
             encoding="utf-8",
         )
-        blocked_during: list[bool] = []
+        ended: list[tuple[int, str]] = []
 
         def embed(texts: list[str]) -> list[npt.NDArray[np.float32]]:
-            assert other.stdout is not None
-            assert other.stdout.readline().strip() == "ready"
-            time.sleep(1.0)
-            # The other process asked for the write lock; it must still be waiting for it.
-            blocked_during.append(other.poll() is None)
+            if not ended:
+                _, stderr = other.communicate(timeout=120)
+                ended.append((other.returncode, stderr))
             return [_unit_array(dim, 3) for _ in texts]
 
         try:
-            stocked.rebuild_memory_embeddings(embed)
-            _, stderr = other.communicate(timeout=120)
+            count = stocked.rebuild_memory_embeddings(embed)
         finally:
             other.kill()
-        assert blocked_during == [True]
-        assert other.returncode == 0, stderr
-        texts = {m.text for m in stocked.get_memories(owner_predicate=LOCAL_PREDICATE)}
-        assert "from another process" in texts
-        assert len(texts) == 41
+        assert ended[0][0] == 0, ended[0][1]
+        assert count == 41
+        vectors = _vectors_by_text(stocked)
+        assert len(vectors) == 41
+        assert vectors["from another process"] == _unit_vector(dim, 3)
 
 
 _NOW = 1_800_000_000.0  # a fixed epoch for the prune clock
@@ -768,8 +1085,9 @@ class TestRebuildKeepsMemories:
 
     def test_wrong_count_keeps_old_vectors(self, store, kept):
         dim = store._config.embedding_dim
-        with pytest.raises(LibraryUnlockableError, match="1 vectors for 3 memories"):
+        with pytest.raises(LibraryUnlockableError, match="1 vectors for 3 memories") as info:
             store.rebuild_memory_embeddings(lambda texts: [_unit_array(dim, 1)])
+        assert client_words(info.value) == str(info.value)
         assert _vectors_by_text(store) == kept
 
     def test_unreadable_memory_table_is_a_refusal(self, store, kept, monkeypatch):

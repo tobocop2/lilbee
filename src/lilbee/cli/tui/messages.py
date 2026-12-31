@@ -14,8 +14,10 @@ from pathlib import Path
 
 from lilbee.app.profiles import ProfileEffect, ProfileStatus, RebuildReason
 from lilbee.cli.tui.task_queue import TaskReport
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import NameProblem, ProfileFolder
+from lilbee.core.remedy import Step, Worded, engine_command, remedy
 from lilbee.data.types import (
     PARTLY_READ_FILE_COLUMN,
     PARTLY_READ_PAGES_COLUMN,
@@ -36,6 +38,65 @@ def app_title(model: str) -> str:
     """The window title showing the active chat model. Single source so every
     code path that sets the title uses the same format."""
     return f"lilbee: {model}" if model else "lilbee"
+
+
+# The app's words for each step a shared message names (see core.remedy).
+APP_REMEDIES: dict[Step, str] = {
+    Step.ADD_DOCUMENTS: (
+        "Add a folder with `/add <folder>`, then ask again. "
+        "Press F3 to switch to Chat mode and ask without documents."
+    ),
+    Step.ANALYZE: "/analyze",
+    Step.ANALYZE_OFF: "/analyze off",
+    Step.CHOOSE_MODEL: "pick one with /models",
+    Step.CLEAR_PLACEMENT: "press ctrl+x in the fleet panel (ctrl+g) or set a new one",
+    Step.DOWNLOAD_AGAIN: "Run /remove {model}, then download it again from /models.",
+    Step.DOWNLOAD_IT: "Download it from /models.",
+    Step.DOWNLOAD_WEIGHTS: "find {ref} in /models",
+    Step.ENGINE: "/engine {command}",
+    Step.INSTALL_FIRST_MODEL: "Pick one in the Catalog tab.",
+    Step.INSTALL_FROM_CATALOG: "Install it from /models",
+    Step.DOWNLOAD_GGUF: "/models",
+    Step.LOGIN: "Run /login, or set the HF_TOKEN variable and restart lilbee.",
+    Step.PICK_EMBEDDING_MODEL: "press Esc, then m, then 3 to pick one.",
+    Step.PICK_MODEL: "Pick one with /models.",
+    Step.REBUILD: "/rebuild",
+    Step.REMOVE_AND_DOWNLOAD: (
+        "Remove that model with /remove, then download it again from /models."
+    ),
+    Step.REMOVE_MODEL: "/remove {model}",
+    Step.SETUP_CRAWLER: "lilbee downloads it when you run /crawl.",
+    Step.STATUS: "/status",
+    Step.STOP_ENGINE: "Move its models to another engine with /engine use, then ",
+    Step.SYNC: "/sync",
+    Step.USE_ROLE_MODEL: "/models",
+    Step.WIKI_BUILD: "Wikify (b on the Wiki view)",
+}
+
+
+def in_app(text: str) -> str:
+    """The full side of *text* with the app's words for each remedy."""
+    shown = full_text(text)
+    # A text with no remedy is a plain string.
+    return shown.wording(APP_REMEDIES) if isinstance(shown, Worded) else shown
+
+
+def _worded_value(value: object) -> object:
+    """*value* in the app's words when it is a message or an error that carries one."""
+    # The value is any argument of ``format``; ``str`` of a text gives the client's side.
+    if isinstance(value, BaseException):
+        return in_app(str(value))
+    return in_app(value) if isinstance(value, str) else value
+
+
+class Template(str):
+    """A message of the app that shows another message or an error inside it."""
+
+    def format(self, *args: object, **kwargs: object) -> str:
+        return super().format(
+            *(_worded_value(value) for value in args),
+            **{name: _worded_value(value) for name, value in kwargs.items()},
+        )
 
 
 CMD_UNKNOWN = "Unknown command: {cmd}"
@@ -61,27 +122,27 @@ CMD_CRAWL_STARTED = "Crawling {url}..."
 CMD_CRAWL_PAGE = "Crawling [{current}/{total}]: {url}"
 CMD_CRAWL_PAGE_INDETERMINATE = "Crawling... ({current} pages so far): {url}"
 MODEL_REASON_DEFAULT = "it could not be resolved"
-MODEL_FALLBACK_NOTICE = (
+MODEL_FALLBACK_NOTICE = Template(
     "{label} model '{original}' is unavailable ({reason}); using '{effective}' for this session. "
     "Pick a different model or restore the original to clear this notice."
 )
-MODEL_FALLBACK_FAILED = (
+MODEL_FALLBACK_FAILED = Template(
     "{label} model '{original}' is unavailable ({reason}) and the fallback '{effective}' was "
     "rejected; keeping '{original}'. Pick a working {label} model in settings."
 )
-MODEL_ENV_PIN_UNUSABLE = (
+MODEL_ENV_PIN_UNUSABLE = Template(
     "{label} model '{original}' is unavailable ({reason}). {env_var} sets it, so lilbee keeps "
     "it. Unset {env_var} or point it at an installed model."
 )
-MODEL_CLI_PIN_UNUSABLE = (
+MODEL_CLI_PIN_UNUSABLE = Template(
     "{label} model '{original}' is unavailable ({reason}). The --model flag sets it, so lilbee "
     "keeps it. Pass a different model to --model or drop the flag."
 )
-MODEL_UNUSABLE_NO_FALLBACK = (
+MODEL_UNUSABLE_NO_FALLBACK = Template(
     "{label} model '{original}' is unavailable ({reason}) and nothing is installed to fall back "
     "to. Pick one from the catalog."
 )
-MODEL_REGISTRY_UNREADABLE = "Could not read the installed models: {error}"
+MODEL_REGISTRY_UNREADABLE = Template("Could not read the installed models: {error}")
 MODEL_ADOPTED_LOG = "{label} model: using installed '{effective}'."
 ENGINE_PICK_NOT_SAVED = "The model was not chosen. Pick it again to retry."
 ENGINE_PICK_NOT_DOWNLOADED = "The model was not downloaded."
@@ -89,7 +150,7 @@ FIRST_START_CHOSE = "Using {choices}. Change it in Settings."
 FIRST_START_CHOICE = "{name} for {label}"
 FIRST_START_SEPARATOR = " and "
 CMD_CRAWL_SUCCESS = "Crawled {count} page(s) from {url}"
-CMD_CRAWL_PAGES_FAILED = "{count} page(s) failed; last: {reason}"
+CMD_CRAWL_PAGES_FAILED = Template("{count} page(s) failed; last: {reason}")
 SETUP_CHROMIUM_NAME = "Install Chromium browser"
 SETUP_BROWSER_WARM_UP = "Start the browser"
 SETUP_CHROMIUM_DETAIL = "chromium: {done}/{total} MB"
@@ -159,7 +220,9 @@ def _reason_section(title: str, reasons: dict[str, str]) -> list[str]:
     if not reasons:
         return []
     lines = [title]
-    lines += [f"  {name}: {reason or TASK_DETAIL_NO_REASON}" for name, reason in reasons.items()]
+    lines += [
+        f"  {name}: {in_app(reason) or TASK_DETAIL_NO_REASON}" for name, reason in reasons.items()
+    ]
     return [*lines, ""]
 
 
@@ -231,7 +294,7 @@ CMD_IMPORT_USAGE = "Usage: /import <path.parquet|path.jsonl>"
 CMD_IMPORT_SUCCESS = "Imported {sources} source(s) ({pages} pages, {chunks} chunks)"
 CMD_RESET_SUCCESS = "Knowledge base reset"
 CMD_RESET_PARTIAL = "Knowledge base reset ({skipped} item(s) could not be deleted)"
-CMD_RESET_FAILED = "Reset failed: {error}"
+CMD_RESET_FAILED = Template("Reset failed: {error}")
 CMD_RESET_CONFIRM_TITLE = "Reset the knowledge base?"
 CMD_RESET_CONFIRM_MESSAGE = "This permanently deletes all indexed data."
 CMD_REBUILD_CONFIRM_TITLE = "Rebuild the index?"
@@ -255,7 +318,7 @@ CMD_SET_AUTO = "auto"
 CMD_SET_EMPTY_LIST = "(empty list)"
 # Stands in for a credential's value wherever one would otherwise be echoed.
 MASKED_VALUE = "************"
-CMD_SET_INVALID = "Invalid value for {key}: {error}"
+CMD_SET_INVALID = Template("Invalid value for {key}: {error}")
 CMD_SET_TYPE_HINT = "{key} needs {kind}"
 CMD_SET_CHOICES = "{key} must be one of {choices}"
 CMD_SET_READONLY = "{key} is read-only; use the Models screen"
@@ -267,11 +330,11 @@ CMD_MODEL_SET = "Model set to {name}"
 MODEL_SWAP_APPLYING = "Switching model, loading…"
 MODEL_SWAP_QUEUED = "Switching to {name} when this answer finishes"
 MODEL_SWAP_DONE = "Now using {name}"
-MODEL_SWAP_FAILED = "Could not switch model: {error}"
-MODEL_SWAP_REPLACED = (
+MODEL_SWAP_FAILED = Template("Could not switch model: {error}")
+MODEL_SWAP_REPLACED = Template(
     "Could not switch model: {error}. {name} was chosen meanwhile and stays in use."
 )
-MODEL_SWAP_STUCK = (
+MODEL_SWAP_STUCK = Template(
     "Could not switch model: {error}. The old model could not be restored, so {name} is in use."
 )
 # Chat-input placeholder while a swap holds the input disabled: names the target
@@ -291,8 +354,8 @@ CHAT_MODEL_SWITCHING = "Still switching model. One moment, then send your prompt
 FLEET_RELOADING = "Applying placement, reloading the fleet. One moment, then send your prompt."
 # Startup gate: shown from the moment the TUI paints until the app can serve.
 STARTUP_PREPARING = "Preparing lilbee"
-STARTUP_FAILED = "lilbee could not start: {error}"
-CHAT_STACK_FAILED = "lilbee could not load its chat screen: {error}"
+STARTUP_FAILED = Template("lilbee could not start: {error}")
+CHAT_STACK_FAILED = Template("lilbee could not load its chat screen: {error}")
 # Engine-load status painted into the pending answer while a prompt waits on a
 # cold engine, and the failure that wait can end in.
 ENGINE_READING_WEIGHTS = "Reading {name} weights"
@@ -300,7 +363,7 @@ ENGINE_WARMING = "Warming up the model"
 # Names the phase, like its siblings above; "almost ready" promised a finish
 # time the engine had not committed to (same rename as TASKBAR_WARM_LOADING).
 ENGINE_ALMOST_READY = "Loading the engine"
-ENGINE_LOAD_FAILED = "The engine failed to load: {error}"
+ENGINE_LOAD_FAILED = Template("The engine failed to load: {error}")
 ENGINE_FAILED_HINT = "Open the Catalog to install a model, or pick a different one in Settings."
 ENGINE_NOT_READY = "The engine is not ready yet. Send your prompt again in a moment."
 # Shown once when a prompt first waits on a cold engine and keep_engine_warm is off.
@@ -310,7 +373,7 @@ SEARCHING_FOR = "Searching for: {query}"
 CMD_REMOVE_USAGE = "Usage: /remove <model_name>"
 CMD_REMOVE_NOT_FOUND = "{name} is not installed"
 CMD_REMOVE_SUCCESS = "Removed {name}"
-CMD_REMOVE_FAILED = "Failed to remove {name}: {error}"
+CMD_REMOVE_FAILED = Template("Failed to remove {name}: {error}")
 CMD_REMOVE_KEPT_FILES = (
     "Kept each file that lilbee has no download record for, or that changed since the download. "
     "Delete a file below if no other program uses it:\n{paths}"
@@ -378,17 +441,17 @@ SESSIONS_RENAME_GONE = "This conversation was deleted, so it cannot be renamed."
 SESSIONS_DELETE_CONFIRM_TITLE = "Delete session"
 SESSIONS_DELETE_CONFIRM = "Delete “{title}”? This cannot be undone."
 SESSIONS_HINT = "↵ resume   ^n new   ^r rename   ^d delete   esc close"
-SESSIONS_SAVE_FAILED = "Could not save the answer to this session: {error}"
+SESSIONS_SAVE_FAILED = Template("Could not save the answer to this session: {error}")
 FORK_PICKER_TITLE = "Fork after an answer"
 FORK_PICKER_ANSWER_TO = "Answer to: {question}"
 FORK_PICKER_HINT = "↑↓ select   Enter fork   Esc close"
 FORK_DONE = "Forked · {title}"
-FORK_FAILED = "Could not fork: {error}"
+FORK_FAILED = Template("Could not fork: {error}")
 FORK_NO_SESSION = "Nothing to fork yet. Send a message first."
 FORK_NO_ANSWER = "Nothing to fork yet. You can fork after the first answer."
 FORK_SESSION_GONE = "This conversation was deleted, so it cannot be forked."
 EXPORT_CHAT_DONE = "Exported to {path}"
-EXPORT_CHAT_FAILED = "Could not export: {error}"
+EXPORT_CHAT_FAILED = Template("Could not export: {error}")
 EXPORT_CHAT_NO_SESSION = "Nothing to export yet. Send a message first."
 EXPORT_CHAT_SESSION_GONE = "This conversation was deleted, so it cannot be exported."
 # The context chip: how much of this chat the model can still see.
@@ -448,7 +511,7 @@ CMD_WIKI_WIPE_WARNING = (
     "This deletes every generated wiki page and its indexed rows.\n  Pages: {path}"
 )
 TASK_NAME_CRAWL = "Crawl {url}"
-STREAM_ERROR = "\n\n*Error: {error}*"
+STREAM_ERROR = Template("\n\n*Error: {error}*")
 STREAM_DISCONNECTED = "\n\n*The engine connection dropped before the answer finished.*"
 STREAM_CANCELLED = "\n\n*Response cancelled.*"
 SYNC_STATUS_SYNCING = "Syncing..."
@@ -474,7 +537,7 @@ CRAWL_DIALOG_MAX_PAGES_LABEL = "Max pages (clear for unlimited)"
 CRAWL_DIALOG_SUBMIT = "Crawl"
 CRAWL_DIALOG_CANCEL = "Cancel"
 CRAWL_DIALOG_URL_REQUIRED = "URL is required"
-CRAWL_DIALOG_INVALID_URL = "Invalid URL: {error}"
+CRAWL_DIALOG_INVALID_URL = Template("Invalid URL: {error}")
 CRAWL_DIALOG_INVALID_NUMBER = "{field} must be a positive integer or blank"
 CRAWL_DIALOG_LOGIN_LABEL = "Login for this crawl (optional, sent to this host only)"
 CRAWL_DIALOG_AUTHORIZATION_LABEL = "Authorization header"
@@ -482,7 +545,7 @@ CRAWL_DIALOG_USERNAME_LABEL = "Username"
 CRAWL_DIALOG_PASSWORD_LABEL = "Password"  # noqa: S105  a field label, not a secret
 CRAWL_DIALOG_COOKIE_LABEL = "Cookie"
 CRAWL_DIALOG_LOGIN_PLACEHOLDER = "blank = use the stored login, if any"
-CRAWL_DIALOG_INVALID_LOGIN = "Invalid login: {error}"
+CRAWL_DIALOG_INVALID_LOGIN = Template("Invalid login: {error}")
 THEME_SET = "Theme: {name}"
 HEADING_INSTALLED = "Installed"
 HEADING_MATCHES = "Matches"
@@ -503,9 +566,12 @@ CATALOG_LISTED_CARD = "Downloads on first use"
 CATALOG_FORMATS_HEADING = "Formats"
 CATALOG_FORMAT_NO_ENGINE = "no engine"
 CATALOG_FORMAT_DOWNLOAD = "{size} download"
-CATALOG_HIDDEN_NOTE = " · ctrl+r lists {summary}"
+ENGINES_PLACE = "Settings > Engines"
+CATALOG_ENGINES_LINE = (
+    f"[@click=screen.open_engines]More engines run more models. Click here for {ENGINES_PLACE}.[/]"
+)
 CATALOG_HIDDEN_TITLE = "Hidden models"
-CATALOG_HIDDEN_LINE = "{repo}: {reason}"
+CATALOG_HIDDEN_LINE = Template("{repo}: {reason}")
 CATALOG_HIDDEN_MORE = "and {count} more"
 CATALOG_NOTHING_HIDDEN = "No model is hidden here."
 CATALOG_NO_MATCH = 'No model matches "{query}". Press / and try a shorter name.'
@@ -537,10 +603,16 @@ KEY_STATUS_KEY_REJECTED = "key rejected"
 CATALOG_USING_REMOTE = "Using {name} (remote)"
 CATALOG_USING_INSTALLED = "Using {name}"
 CATALOG_ALREADY_DOWNLOADING = "{name} is already downloading, press t to watch it"
+CATALOG_NOT_CHECKED = "not checked"
+CATALOG_NONE_RUNS = "No model here runs on this computer."
+CATALOG_NONE_RUNS_YET = "No model checked so far runs on this computer."
+CATALOG_UNFIT_TITLE = "Download a model that does not run here?"
+CATALOG_UNFIT_BODY = "{name} does not run on this computer. {reason}"
+CATALOG_PICK_REFUSED = "{name} is not offered, because the engine cannot load its file."
 CATALOG_QUEUED_DOWNLOAD = "Queued download: {name}"
 CATALOG_WELCOME = "Pick a model to start chatting. The fit chip shows what runs on this machine."
 CHAT_READY_TOAST = "{name} is ready to chat. Press c."
-CHAT_START_FAILED = "{name} did not start, so chat is not ready. {error}"
+CHAT_START_FAILED = Template("{name} did not start, so chat is not ready. {error}")
 CHAT_START_UNKNOWN = "{name} reports neither ready nor an error. Press c to try it."
 CATALOG_SELECT_FOR_INFO = "Select a model to view info"
 CATALOG_FRONTIER_NO_INFO = "Info modal is for downloadable models only"
@@ -568,7 +640,7 @@ CATALOG_SELECT_TO_DELETE = "Select a model to delete"
 CATALOG_NOT_INSTALLED = "{name} is not installed"
 CATALOG_CONFIRM_DELETE = "Delete {name}? Press d again to confirm"
 CATALOG_DELETED = "Deleted {name}"
-CATALOG_DELETE_FAILED = "Delete failed: {error}"
+CATALOG_DELETE_FAILED = Template("Delete failed: {error}")
 CATALOG_FILTER_PLACEHOLDER = "Filter models..."
 CATALOG_VIEW_TOGGLE_LIST = "Press v for card view · s to sort"
 CATALOG_VIEW_GRID = "Grid"
@@ -620,8 +692,13 @@ MODEL_BEING_DOWNLOADED = (
 CHAT_WELCOME_TITLE = "lilbee"
 CHAT_WELCOME_TAGLINE = "your local AI stack and personal encyclopedia."
 CHAT_WELCOME_HINT = "Press / for commands, or just ask."
-CHAT_WELCOME_NO_MODEL_HINT = "No chat model installed yet. Press m to pick one from the catalog."
-CHAT_INPUT_NO_MODEL = "No chat model. Press m to pick one"
+CHAT_WELCOME_STEPS_HEADING = "Next steps:"
+CHAT_STEP_PICK_MODEL = "Pick a model: press Esc, then m"
+CHAT_STEP_PICK_EMBEDDING = "Pick an embedding model: press Esc, then m, then 3 (Embed)"
+CHAT_STEP_ADD_FOLDER = "Add a folder: type /add <folder>"
+CHAT_STEP_ASK = "Ask a question"
+CHAT_INPUT_NO_MODEL = "No chat model. Press Esc, then m"
+CHAT_SUBMIT_NO_MODEL = "No chat model. Press Esc, then m to pick one, then ask again."
 CHAT_LOGIN_PROMPT = "Paste your token with /login <token>"
 CHAT_LOGGED_IN = "Logged in to HuggingFace"
 CHAT_LOGIN_FAILED = "Login failed. Check the token and try again."
@@ -637,7 +714,7 @@ LINK_NOT_OPENED = "Link not opened: the file is outside your document folders"
 LINK_NOT_A_DOCUMENT = "Link not opened: the target is not a document lilbee can show"
 LINK_RESOURCE_FORK = "Link not opened: the file carries Finder resource data, such as a custom icon"
 LINK_OPEN_FAILED = "Link not opened: the file could not be opened. See the log for details"
-SETTINGS_INVALID_VALUE = "Invalid value: {error}"
+SETTINGS_INVALID_VALUE = Template("Invalid value: {error}")
 SETTINGS_RESET_TO_DEFAULT_TOOLTIP = "Reset to default"
 SETTINGS_SOURCE_USER_PILL = "set by you"
 SETTINGS_SOURCE_PROFILE_NAMED_PILL = "profile: {name}"
@@ -649,7 +726,7 @@ EMBED_SWAP_REBUILD_MESSAGE = (
     "This embedding model needs a rebuild of the index. "
     "Switch now and rebuild? If you answer No, nothing changes."
 )
-MODEL_ASSIGN_REJECTED = "Model not set: {error}"
+MODEL_ASSIGN_REJECTED = Template("Model not set: {error}")
 
 EMBED_ADOPT_CONFIRM_TITLE = "Use this index's embedder?"
 EMBED_ADOPT_CONFIRM_MESSAGE = (
@@ -659,11 +736,11 @@ EMBED_ADOPT_CONFIRM_MESSAGE = (
 EMBED_ADOPT_NOTICE = "This index was built with a different embedder ('{model}')."
 EMBED_ADOPT_REBUILD_NOTICE = (
     "This index needs a {dim}-dim embedder. Rebuild it (press S to sync, or run "
-    "`lilbee rebuild`) to use your current model."
+    "/rebuild) to use your current model."
 )
 EMBED_ADOPTING = "Switching to embedder '{model}'..."
 EMBED_ADOPTED = "Now embedding with '{model}'."
-EMBED_ADOPT_FAILED = "Could not adopt embedder: {error}"
+EMBED_ADOPT_FAILED = Template("Could not adopt embedder: {error}")
 EMBED_ADOPT_CANCELLED = "Kept the current embedder."
 
 SETTINGS_RESET_ALL_CONFIRM_TITLE = "Reset all settings?"
@@ -673,7 +750,7 @@ SETTINGS_RESET_ALL_CONFIRM_MESSAGE = (
 )
 SETTINGS_RESET_ALL_SUCCESS = "All settings reset to defaults"
 SETTINGS_LIST_EDITOR_TITLE = "{key}  ({count} lines)"
-SETTINGS_LIST_EDITOR_INVALID_REGEX = "Invalid regex on line {n}: {error}"
+SETTINGS_LIST_EDITOR_INVALID_REGEX = Template("Invalid regex on line {n}: {error}")
 SETTINGS_LIST_EDITOR_RESTORE_DEFAULTS = "Restore defaults"
 SETTINGS_ADVANCED_TITLE = "Advanced ({count})"
 SETTINGS_ADVANCED_TITLE_PROFILE = "Advanced ({count}, {profile_set} set by profile)"
@@ -722,7 +799,7 @@ WIKI_SEARCH_PLACEHOLDER = "Filter pages..."
 WIKI_NO_CONTENT = "Select a page to view"
 WIKI_NO_MATCHES = "No pages match '{filter}'"
 WIKI_LOAD_FAILED_LEAF = "Failed to load pages (see right pane)"
-WIKI_LOAD_FAILED = "## Failed to load wiki pages\n\n{error}"
+WIKI_LOAD_FAILED = Template("## Failed to load wiki pages\n\n{error}")
 WIKI_BUILD_STARTING = "Starting wiki run..."
 WIKI_BUILD_DONE = "Wiki build finished: {count} pages"
 WIKI_ALREADY_ACTIVE = "Wiki build in progress, please wait"
@@ -743,8 +820,8 @@ WIKI_STUB_CONFIRM_MESSAGE = (
 )
 WIKI_STUB_TASK = "Write {label}"
 WIKI_STUB_DONE = "Wrote {label}"
-WIKI_STUB_FAILED = "Could not write {label}: {error}"
-WIKI_READ_FAILED = "Could not read the wiki: {error}"
+WIKI_STUB_FAILED = Template("Could not write {label}: {error}")
+WIKI_READ_FAILED = Template("Could not read the wiki: {error}")
 WIKI_STUB_STALE = "Nothing left to write {label} from; its sources are gone"
 WIKI_WIPE_CONFIRM_TITLE = "Delete the wiki?"
 WIKI_WIPE_CONFIRM_MESSAGE = (
@@ -762,7 +839,7 @@ WIKI_WIPE_NOTHING = "No wiki pages to delete"
 WIKI_INDEX_LABEL = "Index"
 WIKI_LOG_LABEL = "Log"
 WIKI_DRAFTS_EMPTY = "No drafts pending review"
-WIKI_DRAFTS_LOAD_FAILED = "Failed to load drafts: {error}"
+WIKI_DRAFTS_LOAD_FAILED = Template("Failed to load drafts: {error}")
 WIKI_DRAFTS_COLUMN_SLUG = "Slug"
 WIKI_DRAFTS_COLUMN_KIND = "Kind"
 WIKI_DRAFTS_COLUMN_DRIFT = "Drift"
@@ -771,7 +848,7 @@ WIKI_DRAFTS_COLUMN_PUBLISHED = "Published?"
 WIKI_DRAFTS_KIND_DRIFT = "drift"
 WIKI_DRAFTS_DIFF_EMPTY = "Select a draft to view its diff"
 WIKI_DRAFTS_DIFF_NONE = "(no differences)"
-WIKI_DRAFTS_DIFF_FAILED = "Failed to load diff: {error}"
+WIKI_DRAFTS_DIFF_FAILED = Template("Failed to load diff: {error}")
 WIKI_DRAFTS_ACCEPT_CONFIRM_TITLE = "Accept draft?"
 WIKI_DRAFTS_ACCEPT_CONFIRM_MESSAGE = (
     "Overwrite the published page with {slug} and re-index? This cannot be undone."
@@ -780,8 +857,8 @@ WIKI_DRAFTS_REJECT_CONFIRM_TITLE = "Reject draft?"
 WIKI_DRAFTS_REJECT_CONFIRM_MESSAGE = "Delete draft {slug}? The published page will not change."
 WIKI_DRAFTS_ACCEPTED = "Accepted {slug}"
 WIKI_DRAFTS_REJECTED = "Rejected {slug}"
-WIKI_DRAFTS_ACCEPT_FAILED = "Accept failed: {error}"
-WIKI_DRAFTS_REJECT_FAILED = "Reject failed: {error}"
+WIKI_DRAFTS_ACCEPT_FAILED = Template("Accept failed: {error}")
+WIKI_DRAFTS_REJECT_FAILED = Template("Reject failed: {error}")
 WIKI_DRAFTS_ACCEPT_TASK = "Accept draft {slug}"
 WIKI_DRAFTS_REJECT_TASK = "Reject draft {slug}"
 WIKI_DRAFTS_MISSING = "missing: {slug}"
@@ -791,7 +868,7 @@ WIKI_DRAFTS_PUBLISHED_NO = "no"
 WIKI_DRAFTS_SEARCH_PLACEHOLDER = "Filter drafts..."
 MEMORIES_EMPTY = "No memories stored. Use /remember to add one."
 MEMORIES_DISABLED = "Memory is off. Enable it with /set memory_enabled true."
-MEMORIES_LOAD_FAILED = "Failed to load memories: {error}"
+MEMORIES_LOAD_FAILED = Template("Failed to load memories: {error}")
 MEMORIES_COLUMN_KIND = "Kind"
 MEMORIES_COLUMN_SHARED = "Shared"
 MEMORIES_COLUMN_TEXT = "Memory"
@@ -805,12 +882,12 @@ MEMORIES_NO_MATCHES = "No memories match this filter."
 MEMORIES_DELETE_CONFIRM_TITLE = "Delete memory?"
 MEMORIES_DELETE_CONFIRM_MESSAGE = "Delete this memory? This cannot be undone."
 MEMORIES_DELETED = "Deleted memory"
-MEMORIES_DELETE_FAILED = "Delete failed: {error}"
+MEMORIES_DELETE_FAILED = Template("Delete failed: {error}")
 MEMORIES_DELETE_NOT_FOUND = "Memory not found; it may already be gone."
 MEMORIES_FLAG_NOT_FOUND = "Memory not found; it may already be gone."
 MEMORIES_SHARED_ON = "Shared with agents"
 MEMORIES_SHARED_OFF = "No longer shared with agents"
-MEMORIES_FLAG_FAILED = "Update failed: {error}"
+MEMORIES_FLAG_FAILED = Template("Update failed: {error}")
 # Re-export the shared heading map with string keys so callers can
 # look up by raw ``page_type`` string without coercion.
 WIKI_TYPE_HEADINGS: dict[str, str] = {
@@ -865,14 +942,20 @@ FLEET_NO_GPUS = "(no GPUs detected)"
 FLEET_ENGINE_BACKEND = "Engine backend: {backend}"
 FLEET_ENGINE_BACKEND_UNANSWERED = (
     "Engine backend: unknown. The device probe of {engine} did not answer. "
-    "Run `lilbee engine list`. Then run `lilbee engine install` to repair the engine."
 )
 
 
 def backend_line(backend: EngineBackend, unanswered_engine: EngineName | None) -> str:
     """The line naming the engine backend; empty when the engine has no device listing."""
     if unanswered_engine is not None:
-        return FLEET_ENGINE_BACKEND_UNANSWERED.format(engine=unanswered_engine.value)
+        return (
+            FLEET_ENGINE_BACKEND_UNANSWERED.format(engine=unanswered_engine.value)
+            + "Run "
+            + engine_command("list", quote="`")
+            + ". Then run "
+            + remedy(Step.ENGINE, "`lilbee engine install`", command="install llama.cpp")
+            + " to repair the engine."
+        )
     if backend is EngineBackend.UNKNOWN:
         return ""
     return FLEET_ENGINE_BACKEND.format(backend=backend.value)
@@ -880,11 +963,11 @@ def backend_line(backend: EngineBackend, unanswered_engine: EngineName | None) -
 
 # Shown when the device probe failed outright (e.g. a wedged GPU driver), so the
 # panel names the problem instead of sitting on the probing placeholder forever.
-FLEET_GPU_PROBE_FAILED = "GPU probe failed: {reason}"
+FLEET_GPU_PROBE_FAILED = Template("GPU probe failed: {reason}")
 # Shown for a role that has no placement because its model isn't downloaded, so the
 # empty slot reads as a fixable state instead of "GPU placement is broken".
 FLEET_MODEL_NOT_DOWNLOADED = "{role}: {model} not downloaded, pull it to place it"
-FLEET_ROLE_WITHOUT_ENGINE = "{role}: {notice}"
+FLEET_ROLE_WITHOUT_ENGINE = Template("{role}: {notice}")
 # Shown when an Intel GPU's utilization is unreadable only because intel_gpu_top
 # lacks the CAP_PERFMON grant, so the muted "--" reads as a fixable state.
 FLEET_INTEL_UTIL_GRANT = (
@@ -911,6 +994,7 @@ FLEET_CMD_PREVIEW = "Preview"
 FLEET_CMD_APPLY = "Apply"
 FLEET_CMD_AUTO = "Auto"
 FLEET_AUTO_ROW_REPLICAS = "{role}: an automatic row takes no replica count. Choose cpu to set one."
+FLEET_PRESS_GONE = "{role}: the control you pressed is gone, so nothing changed."
 FLEET_ENGINE_HEADER = "Engine"
 FLEET_ENGINE_UNSET = "-"
 FLEET_TAG_SPLIT = "split"
@@ -975,7 +1059,7 @@ TASKBAR_STARTING_WORKERS = "Starting {labels} workers..."
 # (with byte % while paging weights) so the held input reads as "loading {model}",
 # not "stuck". The name is the model's display label, or this fallback before the
 # warm has stamped which model it is loading.
-TASKBAR_WARM_LINE = "warming up {name} · {detail}"
+TASKBAR_WARM_LINE = Template("warming up {name} · {detail}")
 TASKBAR_WARM_FALLBACK_NAME = "chat"
 TASKBAR_WARM_STARTING = "starting engine"
 TASKBAR_WARM_READING = "reading weights {pct}%"
@@ -1041,8 +1125,8 @@ MODEL_PICKER_TITLE_VISION = "Pick a vision model"
 MODEL_PICKER_TITLE_RERANK = "Pick a reranker model"
 ENGINE_PICKER_TITLE = "Engine for the {role} model"
 ENGINE_PICKER_SUBTITLE = "{model} ({format})"
-ENGINE_PICKER_AUTO = "auto (let lilbee choose)"
-ENGINE_PICKER_AUTO_NOW = "auto (now {engine})"
+ENGINE_PICKER_AUTO = "default (let lilbee choose)"
+ENGINE_PICKER_AUTO_NOW = "default ({engine})"
 ENGINE_PICKER_NOTE = "The engine is the program that runs the model file."
 ENGINE_STATE_BUNDLED = "bundled"
 ENGINE_STATE_INSTALLED = "installed"
@@ -1066,7 +1150,7 @@ ENGINE_NEEDS = "▲ needs an engine"
 ENGINE_NO_MODEL = "No {role} model is set. Pick a {role} model before you choose its engine."
 ENGINE_USE_DONE = "{role} model {model} uses engine {engine}."
 ENGINE_PREFER_DONE = "The preferred engine is {engine}."
-ENGINE_CONFIRM_REFUSED = "{reason} Run the command again with {yes}."
+ENGINE_CONFIRM_REFUSED = Template("{reason} Run the command again with {yes}.")
 ENGINE_EMBED_CONFIRM_TITLE = "Change the embedding engine?"
 ENGINE_EMBED_CONFIRM_MESSAGE = (
     "Library {library} holds {documents} documents. The new engine can make their vectors "
@@ -1107,8 +1191,7 @@ ENGINES_ACTION_INSTALL = "Install"
 ENGINES_ACTION_REMOVE = "Remove"
 ENGINES_NO_VALUE = "-"
 ENGINES_EXPERIMENTAL = "experimental"
-ENGINES_LOAD_FAILED = "The engine list could not be read: {error}"
-ENGINES_CHOOSE_ON_PICK_LABEL = "Choose the engine when picking a model"
+ENGINES_LOAD_FAILED = Template("The engine list could not be read: {error}")
 MODEL_INFO_ENGINE_HEADING = "Engine"
 MODEL_INFO_ENGINE_OTHERS = "Also loads it:"
 MODEL_INFO_PICKER_TITLE = "Engine for this model"
@@ -1142,12 +1225,11 @@ MODEL_BAR_NOT_INSTALLED_TOOLTIP = (
     "or press m to open the Catalog and install it."
 )
 MODEL_PICKER_TURN_OFF = "Turn off this model"
-MODEL_PICKER_HINT = "Enter use model · e or ctrl+l engine · / search"
-MODEL_PICKER_LATE_PICK_SKIPPED = (
-    "The engine is saved. {model} is not used: you picked another model after it."
-)
+MODEL_PICKER_HINT = "Enter use · e or ctrl+l change engine · / search"
+MODEL_PICKER_LATE_PICK_SKIPPED = "{model} is not used: the model changed after you picked it."
 MODEL_PICKER_ENGINE_LABEL = "engine:"
-MODEL_PICKER_ENGINE_AUTO = "(auto)"
+MODEL_PICKER_ENGINE_DEFAULT = "(default)"
+MODEL_PICKER_ENGINE_PICK = "(your pick)"
 MODEL_PICKER_ENGINE_NONE = "none installed can load it"
 MODEL_PICKER_ENGINE_UNCHOSEN = "none chosen, press ctrl+l"
 
@@ -1216,7 +1298,7 @@ PROFILE_MANAGE_LABEL = "Manage profiles"
 PROFILE_LIBRARY_TITLE = "Profiles"
 PROFILE_LIBRARY_ACTIVE = "active"
 PROFILE_LIBRARY_SHADOWED = "shadowed"
-PROFILE_LIBRARY_BROKEN = "cannot load: {reason}"
+PROFILE_LIBRARY_BROKEN = Template("cannot load: {reason}")
 PROFILE_LIBRARY_SHADOWED_NOTE = "Hidden by the {folder} profile with the same name."
 PROFILE_LIBRARY_CHANGES = "Applying it changes"
 PROFILE_LIBRARY_NO_CHANGES = "Applying it changes nothing."
@@ -1239,7 +1321,7 @@ PROFILE_KEY_CLOSE = "Close"
 PROFILE_DUPLICATE_TITLE = "Duplicate {name}"
 PROFILE_DUPLICATE_EXPLAIN = "The copy keeps {name}'s values, description and credit."
 PROFILE_DUPLICATE_INITIAL = "{name} copy"
-PROFILE_SCAN_FAILED = "Could not read the profiles: {reason}"
+PROFILE_SCAN_FAILED = Template("Could not read the profiles: {reason}")
 PROFILE_RENAME_TITLE = "Rename {name}"
 PROFILE_RENAME_EXPLAIN = "The file stays in its folder. This project follows the new name."
 PROFILE_RENAMED = "Renamed {old} to {name}."
@@ -1299,7 +1381,7 @@ PROFILE_NAME_PROBLEM_TEXT: dict[NameProblem, str] = {
 ANALYZE_STATUS_FINDING = "Finding files..."
 ANALYZE_STATUS_READING = "Reading {done} of {total}: {file}"
 ANALYZE_NOT_A_FOLDER = "{path} is not a folder."
-ANALYZE_FAILED = "Analyze failed: {error}"
+ANALYZE_FAILED = Template("Analyze failed: {error}")
 ANALYZE_TIP_HIDDEN = "The analyze tip is hidden for this project."
 ANALYZE_DONE = "Analyze of {folder} finished. Type /analyze report to see it."
 ANALYZE_NO_REPORT = "No analyze report yet. Run /analyze first."
@@ -1341,7 +1423,7 @@ ANALYZE_RECOMMEND_DERIVED = (
     "project to it."
 )
 ANALYZE_RECOMMEND_BUILTIN = "{builtin} fits these files. Apply switches this project to it."
-ANALYZE_PICKED = "Picked because {reason}."
+ANALYZE_PICKED = Template("Picked because {reason}.")
 ANALYZE_NO_CHANGES = "Applying it changes nothing."
 ANALYZE_KEEPS = "Keeps your values of {keys}."
 ANALYZE_NOTES_TITLE = "Notes"

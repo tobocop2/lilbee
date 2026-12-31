@@ -20,7 +20,6 @@ from lilbee.app.services import (
     follow_config_long_running,
     get_services,
     logged_services_build,
-    loop_takes_signals,
 )
 from lilbee.app.settings import fill_empty_chat_model
 from lilbee.app.version import get_version
@@ -362,9 +361,8 @@ async def _claim_stdio() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
 async def _serve(follower: ConfigFileFollower) -> None:
     """Serve the protocol until stdin closes or a signal ends the process."""
     reader, writer = await _claim_stdio()
-    with loop_takes_signals(asyncio.get_running_loop()):
-        # The SDK routes by the methods the agent has; its Agent protocol lists optional ones.
-        await acp.run_agent(cast("acp.Agent", LilbeeAgent(follower)), writer, reader)
+    # The SDK routes by the methods the agent has; its Agent protocol lists optional ones.
+    await acp.run_agent(cast("acp.Agent", LilbeeAgent(follower)), writer, reader)
 
 
 def _build_services() -> None:

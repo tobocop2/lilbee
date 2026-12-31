@@ -21,6 +21,7 @@ from lilbee.cli.tui import engine_commands
 from lilbee.cli.tui.screens.settings import SettingsScreen
 from lilbee.cli.tui.screens.settings_engines import ENGINES_PANE_ID
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.modelhub import models
 from lilbee.providers.fleet import binary, engine_manifest
@@ -177,7 +178,7 @@ async def test_the_engines_tab_names_the_install_command() -> None:
         hint = app.screen.query_one("#engines-hint", Static)
         table = app.screen.query_one("#engines-table", DataTable)
         assert await wait_until(pilot, lambda: table.row_count > 0, timeout=20)
-        assert _COMMAND in str(hint.render())
+        assert "/engine install mistral.rs" in str(hint.render())
 
 
 def _chosen(preferred: str, installed: choice.InstalledEngines) -> choice.EngineChoice:
@@ -412,7 +413,7 @@ def test_a_broken_set_path_leaves_the_pinned_pack_alone(tmp_path: Path) -> None:
     _pinned_llama_pack()
     refusal = _set_path_that_is_no_file(tmp_path)
     listed = engine_service.engine_list()
-    assert listed.notice == refusal
+    assert full_text(listed.notice) == refusal
     assert [b.differs_from_pin for b in listed.builds] == [False]
     assert _llama_states() == [engine_service.EngineState.INSTALLED]
 
@@ -492,7 +493,7 @@ def test_an_install_under_a_broken_set_path_and_a_wheel_asks_for_no_second_insta
 def test_a_broken_set_path_offers_no_install_for_an_old_pack(tmp_path: Path) -> None:
     _old_llama_pack()
     refusal = _set_path_that_is_no_file(tmp_path)
-    assert engine_service.engine_list().notice == refusal
+    assert full_text(engine_service.engine_list().notice) == refusal
     assert _llama_states() == [engine_service.EngineState.DIFFERS_FROM_PIN]
 
 
@@ -552,7 +553,7 @@ def test_the_tab_offers_no_install_when_one_llama_pack_is_the_pinned_one() -> No
 def test_the_notes_of_the_engine_list_stand_apart(tmp_path: Path) -> None:
     _old_build()
     refusal = _set_path_that_is_no_file(tmp_path)
-    notice = str(engine_service.engine_list().notice)
+    notice = full_text(engine_service.engine_list().notice)
     assert notice.startswith(f"{refusal} The installed {_NAME} build")
 
 

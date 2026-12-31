@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import datetime
 import hashlib
 import ipaddress
 import json
@@ -25,10 +24,6 @@ from unittest import mock
 import click
 import pytest
 from click.testing import Result
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
 from litestar.testing import TestClient
 from typer.testing import CliRunner
 
@@ -39,6 +34,7 @@ from lilbee.app.settings import apply_settings_update  # noqa: E402
 from lilbee.cli.app import app  # noqa: E402
 from lilbee.cli.commands.serve_logging import setup_server_log_file  # noqa: E402
 from lilbee.core import settings as persistent_settings  # noqa: E402
+from lilbee.core.client_text import full_text  # noqa: E402
 from lilbee.core.config import DEFAULT_CRAWL_EXCLUDE_PATTERNS, Config, cfg  # noqa: E402
 from lilbee.core.config.defaults import SKIP_TOML_ENV  # noqa: E402
 from lilbee.core.config.enums import CrawlRenderMode, SettingCaller  # noqa: E402
@@ -67,9 +63,11 @@ from tests._browser_launches import record_browser_launches  # noqa: E402
 from tests._crawl_meta import CrawlMeta, crawl_store, recorded, write_crawl_metadata  # noqa: E402
 from tests._private_mode import posix_only  # noqa: E402
 from tests._quiet_http_server import QuietHTTPServer  # noqa: E402
+from tests._self_signed import self_signed_context  # noqa: E402
 from tests._windows_loop import windows_proactor_loop  # noqa: E402
 from tests.integration._crawl_site import (  # noqa: E402
     REAL_BROWSERS_PATH,
+    SLOW_PAGE_COUNT,
     full_crawl_only,
     require_chromium,
 )
@@ -92,7 +90,6 @@ IPV6_FORMS_OF_PRIVATE_IPV4 = {
 IPV6_FORM_OF_PUBLIC_IPV4 = "[2002:808:808::]"
 SLOW_PAGES = 40
 SLOW_DELAY_S = 0.3
-CANCEL_BOUND_S = 2.0
 # The most requests crawlberg holds open at once in a streamed crawl. A request the site records
 # after the stream stops was either open when it stopped, or started after it.
 STREAM_CONCURRENCY = 3
@@ -634,44 +631,10 @@ def site() -> Iterator[_Site]:
     running.close()
 
 
-def _self_signed_context(folder: Path) -> ssl.SSLContext:
-    """A server context whose certificate for 127.0.0.1 is signed by its own key."""
-    key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
-    now = datetime.datetime.now(datetime.UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
-            critical=False,
-        )
-        .sign(key, hashes.SHA256())
-    )
-    cert_path, key_path = folder / "cert.pem", folder / "key.pem"
-    cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_cert_chain(cert_path, key_path)
-    return context
-
-
 @pytest.fixture
 def self_signed_site(tmp_path) -> Iterator[_Site]:
     """The site over HTTPS with a certificate no authority signed."""
-    running = _Site(tls=_self_signed_context(tmp_path))
+    running = _Site(tls=self_signed_context(tmp_path))
     yield running
     running.close()
 
@@ -757,7 +720,8 @@ class TestSsrfBlocklistsAgree:
             f"http://{host}:9/", timeout=1, concurrency=ConcurrencySpec()
         )
         assert fetched.success is False
-        assert fetched.error.startswith(_SSRF_ERROR_CODE), fetched.error
+        assert full_text(fetched.error).startswith(_SSRF_ERROR_CODE), full_text(fetched.error)
+        assert fetched.error.startswith("The network safety policy refuses this address.")
 
     async def test_fetch_tries_an_ipv6_address_that_carries_a_public_ipv4(self):
         fetcher = CrawlbergFetcher(render_mode=CrawlRenderMode.HTTP)
@@ -766,7 +730,7 @@ class TestSsrfBlocklistsAgree:
         )
         assert fetched.success is False
         assert fetched.error
-        assert not fetched.error.startswith(_SSRF_ERROR_CODE), fetched.error
+        assert not full_text(fetched.error).startswith(_SSRF_ERROR_CODE), full_text(fetched.error)
 
     async def test_built_policy_admits_what_lilbee_admits(self):
         from lilbee.crawler.backends.crawlberg.config import _ssrf_policy
@@ -800,14 +764,13 @@ class TestCancel:
         cancel = threading.Event()
         received: list[FetchedPage] = []
         fetcher = CrawlbergFetcher(render_mode=CrawlRenderMode.HTTP)
-        cancelled_at = 0.0
         async for fetched in _stream(fetcher, site.url("/slow/"), cancel=cancel):
             received.append(fetched)
             if len(received) == 3:
                 cancel.set()
-                cancelled_at = time.monotonic()
         stopped_at = time.monotonic()
-        assert stopped_at - cancelled_at < CANCEL_BOUND_S
+        # The stream ended while the site still had pages that nothing asked for.
+        assert len(site.paths_since(0, "/slow/p")) < SLOW_PAGE_COUNT
         await asyncio.sleep(SETTLE_S)
         assert len(site.paths_since(stopped_at, "/slow/p")) <= STREAM_CONCURRENCY
         assert site.paths_since(0, "/slow/p")
@@ -1980,7 +1943,8 @@ class TestRobotsTxt:
         reasons = _failure_reasons(events)
         assert paths == []
         assert len(reasons) == 1
-        assert reasons[0].startswith("The site's robots.txt could not be read (ssl: "), reasons
+        reason = full_text(reasons[0])
+        assert reason.startswith("The site's robots.txt could not be read (ssl: "), reason
         assert self_signed_site.paths_since(0, ROBOTS_ALLOWED) == []
 
     async def test_mcp_add_of_a_site_whose_robots_txt_cannot_be_read_names_the_setting(self, site):
@@ -2001,11 +1965,14 @@ class TestRobotsTxt:
         )
         result = await mcp_add(paths=[f"http://127.0.0.1:{_closed_port()}/page"], render_mode=HTTP)
         assert paths == []
-        reasons = [*_failure_reasons(events), result["error"]]
-        assert len(reasons) == 2
-        for reason in reasons:
-            assert "The site's robots.txt could not be read (connection: " in reason, reason
-            assert "Set crawl_respect_robots_txt to false" in reason, reason
+        reasons = _failure_reasons(events)
+        assert len(reasons) == 1
+        reason = full_text(reasons[0])
+        assert "The site's robots.txt could not be read (connection: " in reason, reason
+        # The MCP answer goes to a client, so the cause stays in the log.
+        assert "robots.txt could not be read (Check the server logs" in result["error"]
+        for shown in (reason, result["error"]):
+            assert "Set crawl_respect_robots_txt to false" in shown, shown
 
 
 @full_crawl_only

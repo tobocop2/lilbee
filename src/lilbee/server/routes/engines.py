@@ -16,6 +16,7 @@ from litestar.response import Stream
 
 import lilbee.app.engine_service as service
 from lilbee.catalog.refs import canonical_ref
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.server.handlers.engines import (
@@ -60,15 +61,15 @@ async def _call(action: Callable[[], _T]) -> _T:
     except service.EngineInstallRefusedError as exc:
         raise HTTPException(
             status_code=_HTTP_UNPROCESSABLE,
-            detail=str(exc),
+            detail=client_text(exc),
             extra={"code": SseErrorCode.ENGINE_INSTALL_REFUSED},
         ) from exc
     except service.EngineRefusedError as exc:
-        raise HTTPException(status_code=_HTTP_UNPROCESSABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=_HTTP_UNPROCESSABLE, detail=client_text(exc)) from exc
     except service.EmbedConfirmRequiredError as exc:
         raise HTTPException(
             status_code=_HTTP_CONFLICT,
-            detail=f"{exc} Send confirm_embed_change: true to confirm.",
+            detail=f"{client_text(exc)} Send confirm_embed_change: true to confirm.",
             extra={
                 "code": service.CONFIRM_CODE,
                 "library": exc.library,
@@ -76,11 +77,11 @@ async def _call(action: Callable[[], _T]) -> _T:
             },
         ) from exc
     except service.EngineNotSavedError as exc:
-        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=_HTTP_UNAVAILABLE, detail=client_text(exc)) from exc
     except service.EngineNotAppliedError as exc:
         raise HTTPException(
             status_code=_HTTP_UNAVAILABLE,
-            detail=str(exc),
+            detail=client_words(exc),
             extra={"code": service.NOT_APPLIED_CODE, "saved": True},
         ) from exc
 
@@ -99,7 +100,9 @@ NO_LIBRARY_KEY = "no_library"
 async def engine_builds_route() -> EngineBuildsResponse:
     """The engine builds installed beside the models."""
     view = await _call(service.engine_list)
-    return EngineBuildsResponse.model_validate(name_engine_list(view.payload(), name_routes))
+    return EngineBuildsResponse.model_validate(
+        name_engine_list(view.payload(client_text), name_routes)
+    )
 
 
 @get("/api/engines/options", opt={NO_LIBRARY_KEY: True})
@@ -160,7 +163,7 @@ async def engine_use_route(role: FromPath[str], data: EngineUseBody) -> EngineCh
     try:
         parsed = service.parse_role(role)
     except service.EngineRefusedError as exc:
-        raise HTTPException(status_code=_HTTP_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(status_code=_HTTP_BAD_REQUEST, detail=client_text(exc)) from exc
     chosen = await _call(
         lambda: service.use_for_role(
             parsed, data.model, data.engine, confirmed=data.confirm_embed_change
@@ -217,7 +220,7 @@ async def engine_install_stream_route(data: EngineInstallBody) -> Stream:
     try:
         stream = engine_install_stream(data.engine)
     except EngineInstallRunningError as exc:
-        raise HTTPException(status_code=_HTTP_CONFLICT, detail=str(exc)) from exc
+        raise HTTPException(status_code=_HTTP_CONFLICT, detail=client_text(exc)) from exc
     return Stream(stream, status_code=200)
 
 

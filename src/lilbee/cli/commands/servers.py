@@ -36,6 +36,7 @@ from lilbee.cli.commands.serve_logging import (
     setup_server_logging,
 )
 from lilbee.cli.upgrade_line import UpgradeLine
+from lilbee.core.client_text import log_short_reasons
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.runtime.asyncio_loop import run_main
@@ -272,7 +273,8 @@ def serve(
         # Keeps asyncio from installing its own handler, which only cancels the main task
         # through a loop callback. An inherited ignore of SIGINT stays ignored.
         stop_on_interrupt()
-        status = run_main(_run_server(server, config, cfg.server_host))
+        # The server takes the signals itself, and its own deadline is longer than the watch's.
+        status = run_main(_run_server(server, config, cfg.server_host), watched=False)
     except Exception:
         # The exit in the finally can end the process before the traceback prints.
         logging.getLogger(__name__).error("The server run failed.", exc_info=True)
@@ -332,6 +334,7 @@ def _run_stdio_protocol(label: str, main: Callable[[], None]) -> None:
     # serving loop takes the routed signals as callbacks and gives these handlers back
     # when it ends, so a late signal still reaches the stop.
     stop_on_interrupt()
+    log_short_reasons()
     try:
         main()
     except SystemExit as exc:

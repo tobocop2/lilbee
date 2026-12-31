@@ -16,6 +16,8 @@ from lilbee._generated.engine_archs import (
     LLAMA_CPP_COMMIT,
 )
 from lilbee.catalog import runnable
+from lilbee.core.client_text import joined
+from lilbee.core.remedy import engine_command
 from lilbee.providers.fleet.binary import (
     EngineSource,
     binary_signature,
@@ -44,7 +46,7 @@ _MESSAGE = (
 )
 _FAILED_LOAD = (
     "The engine is older than the pinned build, which is the likely cause: "
-    "llama-server {file} is build {build}, pinned {pinned}. {remedy}"
+    "llama-server {file} is build {build}, pinned {pinned}. "
 )
 _REMEDIES = {
     EngineSource.OVERRIDE: "Point LILBEE_LLAMA_SERVER_PATH at a newer llama-server, or unset it.",
@@ -53,7 +55,9 @@ _REMEDIES = {
 }
 _PACK_UNPUBLISHED_REMEDY = "No llama.cpp pack at build {pinned} or newer is published yet."
 _PATH_PACK_REMEDY = (
-    "Update that llama-server, or run 'lilbee engine install llama.cpp' to use the llama.cpp pack."
+    "Update that llama-server, or run "
+    + engine_command("install llama.cpp", quote="'")
+    + " to use the llama.cpp pack."
 )
 
 
@@ -87,16 +91,17 @@ class ServerBuild:
     @property
     def message(self) -> str | None:
         """The description followed by the remedy."""
-        return None if self.description is None else f"{self.description} {self.remedy}"
+        if self.description is None or self.remedy is None:
+            return None
+        return joined(self.description, " ", self.remedy)
 
     @property
     def failed_load_sentence(self) -> str | None:
         """The sentence a failed load adds for an older engine."""
-        if self.state is not BuildState.OLDER:
+        if self.state is not BuildState.OLDER or self.remedy is None:
             return None
-        return _FAILED_LOAD.format(
-            file=self.file, build=self.build, pinned=self.pinned_build, remedy=self.remedy
-        )
+        older = _FAILED_LOAD.format(file=self.file, build=self.build, pinned=self.pinned_build)
+        return older + self.remedy
 
     def payload(self) -> dict[str, str | None]:
         """The record as plain data, the same on the CLI, REST and MCP."""

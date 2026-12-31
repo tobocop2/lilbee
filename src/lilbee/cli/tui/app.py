@@ -69,6 +69,7 @@ from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.drawer import first_direct_child
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.config_meta import MODEL_ROLE_FIELDS
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg, load_warnings
 from lilbee.core.config.defaults import env_var_name
 from lilbee.core.config.enums import SettingCaller, SettingSource
@@ -331,6 +332,7 @@ class LilbeeApp(App[None]):
     # empty states and the landing view; no view is gated on it. Reactive so
     # screens can watch it instead of polling.
     chat_is_ready: reactive[bool] = reactive(True)
+    embedding_is_ready: reactive[bool] = reactive(True)
 
     def __init__(self, *, initial_view: str | None = None) -> None:
         # Both terminal questions are answered once, here: resolve_term_program can
@@ -397,8 +399,10 @@ class LilbeeApp(App[None]):
         timeout: float | None = None,
         markup: bool = False,
     ) -> None:
-        """Show a toast whose message is always literal text, never markup."""
-        super().notify(message, title=title, severity=severity, timeout=timeout, markup=False)
+        """Show a toast in the app's words, always literal text and never markup."""
+        super().notify(
+            msg.in_app(message), title=title, severity=severity, timeout=timeout, markup=False
+        )
 
     def compose(self) -> ComposeResult:
         yield from ()  # screens compose their own ViewTabs + Footer
@@ -603,7 +607,7 @@ class LilbeeApp(App[None]):
         Blocks the calling thread until the answer is recorded on the UI
         thread, so a handover ordered after it cannot read a stale flag.
         """
-        call_from_thread(self, self._apply_readiness, chat_ready())
+        call_from_thread(self, self._apply_readiness, chat_ready(), embedding_ready())
 
     @work(thread=True, name="setup_state", exit_on_error=False)
     def refresh_readiness(self) -> None:
@@ -614,7 +618,7 @@ class LilbeeApp(App[None]):
             # The first model landed after the gate stepped aside, so nothing
             # has built the container yet and this thread is the one that should.
             self.adopt_services()
-        call_from_thread(self, self._apply_readiness, chat)
+        call_from_thread(self, self._apply_readiness, chat, embedding)
 
     def adopt_services(self) -> None:
         """Build the services container and subscribe this app to it.
@@ -626,9 +630,10 @@ class LilbeeApp(App[None]):
         get_services()
         self._wire_worker_pool_notifications()
 
-    def _apply_readiness(self, chat: bool) -> None:
-        """Record the chat readiness answer."""
+    def _apply_readiness(self, chat: bool, embedding: bool) -> None:
+        """Record the readiness answers for the chat and embedding models."""
         self.chat_is_ready = chat
+        self.embedding_is_ready = embedding
 
     def _recheck_models_on_model_change(self, payload: tuple[str, object]) -> None:
         """Re-answer readiness whenever a model role is reassigned.
@@ -799,7 +804,7 @@ class LilbeeApp(App[None]):
 
     def _warn_with_toast(self, notice: str) -> None:
         """Log *notice* at WARNING and toast it from the worker thread."""
-        log.warning(notice)
+        log.warning(full_text(notice))
         call_from_thread(
             self, self.notify, notice, severity="warning", timeout=_FALLBACK_TOAST_TIMEOUT_S
         )
@@ -911,6 +916,8 @@ class LilbeeApp(App[None]):
             self.notify(str(exc), severity="error")
             return False
         self.notify_warnings(result.warnings)
+        if key in MODEL_ROLE_FIELDS:
+            self.model_picks.set_at_once(key)
         self.publish_settings([key])
         if ask_rebuild and result.reindex_required:
             self.offer_rebuild(msg.SETTINGS_REINDEX_MESSAGE, [key])
@@ -1009,6 +1016,9 @@ class LilbeeApp(App[None]):
 
     def _show_taken_settings(self, result: SettingsUpdateResult) -> None:
         self.notify_warnings(result.warnings)
+        # Another process that sets a role does so for the user, so it is a pick.
+        for key in MODEL_ROLE_FIELDS.intersection(result.updated):
+            self.model_picks.set_at_once(key)
         self.publish_settings(result.updated)
 
     def on_app_focus(self) -> None:
@@ -1016,15 +1026,9 @@ class LilbeeApp(App[None]):
         self.adopt_external_settings()
 
     def publish_settings(self, keys: Iterable[str]) -> None:
-        """Apply a changed theme and tell subscribers each of *keys* now holds its cfg value.
-
-        Every change of a role's model comes through here, so it takes the next pick
-        number of the role: a pick that still waits on its engine loses to it.
-        """
+        """Apply a changed theme and tell subscribers each of *keys* now holds its cfg value."""
         for key in keys:
             normalized = getattr(cfg, key)
-            if key in MODEL_ROLE_FIELDS:
-                self.model_picks.take(key, normalized or "")
             if (
                 key == "theme"
                 and isinstance(normalized, str)
@@ -1482,6 +1486,16 @@ class LilbeeApp(App[None]):
         if isinstance(screen, SettingsScreen):
             screen.request_profile_tab()
 
+    def open_engines_tab(self) -> None:
+        """Switch to the place in the app where the engines are."""
+        from lilbee.cli.tui.screens.settings import SettingsScreen
+
+        self.switch_view("Settings")
+        screen = self.screen
+        # switch_view drops the request while an earlier switch is still settling
+        if isinstance(screen, SettingsScreen):
+            screen.request_engines_tab()
+
     def start_analyze(self) -> None:
         """Queue analyze of the indexed documents; its report opens when it finishes."""
         start_analysis(self, None)
@@ -1519,7 +1533,8 @@ class LilbeeApp(App[None]):
             else:
                 self.rebuild_answered(keys)
 
-        self.push_screen(ConfirmDialog(msg.CMD_REBUILD_CONFIRM_TITLE, message), _answered)
+        dialog = ConfirmDialog(msg.CMD_REBUILD_CONFIRM_TITLE, msg.in_app(message))
+        self.push_screen(dialog, _answered)
 
     def action_nav_prev(self) -> None:
         """Navigate to previous view ([ key)."""

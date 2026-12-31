@@ -23,6 +23,7 @@ from lilbee.cli.tui.screens.wiki import WikiScreen
 from lilbee.cli.tui.screens.wiki_drafts import WikiDraftsScreen
 from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.core.config import cfg
+from lilbee.core.remedy import Step, remedy
 from lilbee.wiki.drafts import DraftInfo
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.stubs import WikiStub
@@ -597,3 +598,26 @@ async def test_a_read_that_raises_in_a_worker_reaches_the_user(
             assert not isinstance(app.screen, ConfirmDialog)
     assert any("denied" in text for text, _ in notes)
     assert any("Wiki read failed" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_failed_diff_shows_the_words_of_the_app(tmp_path: Path) -> None:
+    _wiki(tmp_path)
+    draft = _draft(tmp_path, "summaries/torque")
+
+    def diff(*_: Any) -> str:
+        raise RuntimeError("Run " + remedy(Step.REBUILD, "lilbee rebuild") + ".")
+
+    services = SimpleNamespace(store=object())
+    app = _Host()
+    with (
+        patch.object(drafts_mod, "list_drafts", lambda _root: [draft]),
+        patch.object(drafts_mod, "diff_draft", diff),
+        patch.object(drafts_mod, "get_services", lambda: services),
+    ):
+        async with app.run_test(size=(120, 40)) as pilot:
+            screen = WikiDraftsScreen()
+            await app.push_screen(screen)
+            shown = screen.query_one("#wiki-drafts-diff", Static)
+            assert await wait_until(
+                pilot, lambda: "Run /rebuild." in str(shown.render()), timeout=WAIT
+            )

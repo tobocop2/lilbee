@@ -169,6 +169,17 @@ def test_an_engine_that_added_an_architecture_is_named_on_its_own_line() -> None
     assert out == "## New model architectures\n\nMLX adds `lfm9`.\n"
 
 
+def test_an_architecture_that_mistral_rs_loads_with_a_projector_is_named() -> None:
+    def release(*names: str) -> str:
+        listed = "".join(f'    "{name}",\n' for name in names)
+        block = f"frozenset(\n    {{\n{listed}    }}\n)\n"
+        sets = f"MISTRALRS_GGUF_VISION_ARCHS: frozenset[str] = {block}"
+        return _archs_module("memory-x", "abc1234", ("llama",)) + sets
+
+    out = rat.render(release("gemma3"), release("gemma3", "lfm9"))
+    assert out == "## New model architectures\n\nmistral.rs adds `lfm9`.\n"
+
+
 def test_the_old_llama_set_name_is_still_read() -> None:
     new = _NEW.replace("SUPPORTED_ARCHS", "LLAMA_CPP_ARCHS")
     assert "| `dots3note` |" in rat.render(_OLD, new)

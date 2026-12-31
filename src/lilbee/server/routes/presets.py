@@ -40,18 +40,22 @@ async def _call(action: Callable[[], _T]) -> _T:
     try:
         return await asyncio.to_thread(action)
     except service.PresetNotFoundError as exc:
-        raise HTTPException(status_code=_HTTP_NOT_FOUND, detail=service.failure_text(exc)) from exc
+        raise HTTPException(
+            status_code=_HTTP_NOT_FOUND, detail=service.client_failure_text(exc)
+        ) from exc
     except service.PresetExistsError as exc:
-        raise HTTPException(status_code=_HTTP_CONFLICT, detail=service.failure_text(exc)) from exc
+        raise HTTPException(
+            status_code=_HTTP_CONFLICT, detail=service.client_failure_text(exc)
+        ) from exc
     except (FileLockUnavailableError, ReadOnlyConfigError):
         raise  # the app's handlers answer these
     except ConfigReadFailedError as exc:
         raise HTTPException(
-            status_code=_HTTP_UNAVAILABLE, detail=service.failure_text(exc)
+            status_code=_HTTP_UNAVAILABLE, detail=service.client_failure_text(exc)
         ) from exc
     except (ValueError, OSError) as exc:
         raise HTTPException(
-            status_code=_HTTP_UNPROCESSABLE, detail=service.failure_text(exc)
+            status_code=_HTTP_UNPROCESSABLE, detail=service.client_failure_text(exc)
         ) from exc
 
 

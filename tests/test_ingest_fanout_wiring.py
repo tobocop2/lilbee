@@ -10,6 +10,7 @@ import threading
 import pytest
 
 from lilbee.core.config import cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.ingest import fanout
 from lilbee.data.ingest import pipeline as pipeline_mod
 from lilbee.data.ingest.discovery import corpus_has_at_least, discover_files
@@ -345,6 +346,7 @@ class TestSyncAcrossWorkers:
                 engine_dir=cfg.data_root / f"e{index}",
                 cpu_share=1,
                 visible_devices={},
+                caller=SettingCaller.HOST,
             )
             for index in range(2)
         ]

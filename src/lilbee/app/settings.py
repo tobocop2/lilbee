@@ -33,6 +33,7 @@ from lilbee.config_meta import (
     WRITABLE_CONFIG_FIELDS,
 )
 from lilbee.core import settings as persistent_settings
+from lilbee.core.client_text import ClientFacing, client_text, for_client
 from lilbee.core.config import CONFIG_FILE_NAME, Config, cfg
 from lilbee.core.config.defaults import SKIP_TOML_ENV
 from lilbee.core.config.enums import OcrMode, SettingCaller, SettingSource
@@ -62,6 +63,7 @@ from lilbee.core.config.schema import field_type_name
 from lilbee.core.crawl_patterns import exclude_patterns_refusal
 from lilbee.core.health_warnings import HealthWarning, WarningCode
 from lilbee.core.project_state import dismiss_tip
+from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.providers.base import is_header_safe
@@ -313,9 +315,11 @@ def _parse_group(group: SettingGroup | str) -> SettingGroup:
     for candidate in SettingGroup:
         if candidate.value.lower() == normalized:
             return candidate
-    raise ValueError(
-        f"Unknown setting group: {group!r}. Valid groups: "
-        f"{', '.join(g.value for g in SettingGroup)}"
+    raise for_client(
+        ValueError(
+            f"Unknown setting group: {group!r}. Valid groups: "
+            f"{', '.join(g.value for g in SettingGroup)}"
+        )
     )
 
 
@@ -333,9 +337,9 @@ def list_settings(group: SettingGroup | str | None = None) -> list[SettingInfo]:
 def get_setting(key: str) -> SettingInfo:
     """Return the ``SettingInfo`` for one writable non-secret key."""
     if not _is_settable(key):
-        raise ValueError(f"Unknown or read-only setting: {key}")
+        raise for_client(ValueError(f"Unknown or read-only setting: {key}"))
     if _is_write_only(key):
-        raise ValueError(f"Setting '{key}' is write-only and cannot be read back")
+        raise for_client(ValueError(f"Setting '{key}' is write-only and cannot be read back"))
     layers = persistent_settings.session_layers(cfg.data_root)
     return _setting_info(key, layers, _sources(layers, cfg)[key])
 
@@ -349,7 +353,7 @@ def _is_settable(key: str) -> bool:
 def _refuse_unsettable(key: str) -> None:
     """Raise ValueError for a key no writer accepts."""
     if not _is_settable(key):
-        raise ValueError(f"Unknown or read-only setting: {key}")
+        raise for_client(ValueError(f"Unknown or read-only setting: {key}"))
 
 
 def _is_nullable(key: str) -> bool:
@@ -414,7 +418,9 @@ def _validate_header_values(updates: dict[str, Any]) -> None:
         if not isinstance(value, str) or not _field_flag(key, "header_value"):
             continue
         if not is_header_safe(value):
-            raise ValueError(f"{key} holds a character that cannot be sent. Copy it again.")
+            raise for_client(
+                ValueError(f"{key} holds a character that cannot be sent. Copy it again.")
+            )
 
 
 def _validate(updates: dict[str, Any]) -> None:
@@ -422,18 +428,20 @@ def _validate(updates: dict[str, Any]) -> None:
     for key, value in updates.items():
         _refuse_unsettable(key)
         if value is None and not _is_nullable(key):
-            raise ValueError(f"Setting '{key}' does not accept null")
+            raise for_client(ValueError(f"Setting '{key}' does not accept null"))
     refusal = exclude_patterns_refusal(updates.get("crawl_exclude_patterns"))
     if refusal is not None:
-        raise ValueError(refusal)
+        raise for_client(ValueError(refusal))
     _validate_crawl_login(updates)
     _validate_header_values(updates)
     hf_token = updates.get("hf_token")
     if isinstance(hf_token, str) and not is_hf_token_sendable(hf_token):
-        raise ValueError("hf_token holds a character that cannot be sent. Copy it again.")
+        raise for_client(
+            ValueError("hf_token holds a character that cannot be sent. Copy it again.")
+        )
     new_chunk_size = _as_int_setting(updates.get("chunk_size"))
     if new_chunk_size is not None and new_chunk_size < _MIN_CHUNK_SIZE:
-        raise ValueError(f"chunk_size must be >= {_MIN_CHUNK_SIZE}")
+        raise for_client(ValueError(f"chunk_size must be >= {_MIN_CHUNK_SIZE}"))
     effective_chunk_size = new_chunk_size if new_chunk_size is not None else cfg.chunk_size
     new_overlap = _as_int_setting(updates.get("chunk_overlap"))
     # Compare the effective overlap against the effective chunk_size so that
@@ -441,8 +449,10 @@ def _validate(updates: dict[str, Any]) -> None:
     # not just an explicit new overlap.
     effective_overlap = new_overlap if new_overlap is not None else cfg.chunk_overlap
     if effective_overlap >= effective_chunk_size:
-        raise ValueError(
-            f"chunk_overlap ({effective_overlap}) must be < chunk_size ({effective_chunk_size})"
+        raise for_client(
+            ValueError(
+                f"chunk_overlap ({effective_overlap}) must be < chunk_size ({effective_chunk_size})"
+            )
         )
 
 
@@ -488,8 +498,8 @@ def _apply_updates(config: Config, updates: dict[str, Any]) -> tuple[dict[str, A
             setattr(config, key, _coerce_value(key, raw))
         except ValidationError as exc:
             if _is_write_only(key):
-                raise ValueError(_secret_refusal(key, exc)) from None
-            raise ValueError(refusal_sentence(key, raw)) from None
+                raise for_client(ValueError(_secret_refusal(key, exc))) from None
+            raise for_client(ValueError(refusal_sentence(key, raw))) from None
         normalized = getattr(config, key)
         if isinstance(normalized, list):
             to_persist[key] = "\n".join(str(x) for x in normalized)
@@ -569,13 +579,29 @@ def config_read_failure_message(exc: OSError) -> str:
     return _config_failure_message(exc, "read")
 
 
+def client_config_failure_message(exc: OSError) -> str:
+    """The words of a failed config write that a client may get; the log keeps the rest."""
+    if isinstance(exc, ClientFacing) and not isinstance(exc, FileLockUnavailableError):
+        return client_text(exc)
+    log.warning("A config write failed", exc_info=exc)
+    if isinstance(exc, FileLockUnavailableError):
+        reason = f": {exc.client_message}"
+    else:
+        reason = "" if exc.errno is None else f": {os.strerror(exc.errno)}"
+    return _with_advice(f"Could not write {CONFIG_FILE_NAME}{reason}.", exc)
+
+
 def _config_failure_message(exc: OSError, verb: str) -> str:
     if isinstance(exc, persistent_settings.ReadOnlyConfigError):
         # The error text already names the file by its full path.
         return f"{exc}."
     if isinstance(exc, persistent_settings.ConfigReadFailedError):
         verb = "read"
-    detail = f"Could not {verb} {CONFIG_FILE_NAME}: {exc}."
+    return _with_advice(f"Could not {verb} {CONFIG_FILE_NAME}: {exc}.", exc)
+
+
+def _with_advice(detail: str, exc: OSError) -> str:
+    """*detail* with the step that clears the failure of *exc*."""
     if isinstance(exc, FileLockUnavailableError):
         return f"{detail} Nothing was changed. Close any other lilbee process and try again."
     if exc.errno in (errno.EACCES, errno.EPERM):
@@ -838,8 +864,8 @@ def _put_back(receipt: UpdateReceipt, *, invalidate_caches: bool = True) -> None
 def role_command(role: WorkerRole) -> str:
     """The command line that sets the model of *role*."""
     if role is WorkerRole.EMBED:
-        return "lilbee use-embedder <ref>"
-    return f"lilbee model use {role.value} <ref>"
+        return remedy(Step.USE_ROLE_MODEL, "lilbee use-embedder <ref>")
+    return remedy(Step.USE_ROLE_MODEL, f"lilbee model use {role.value} <ref>")
 
 
 def task_command(task: ModelTask) -> str:
@@ -856,10 +882,13 @@ def _refuse_model_roles(keys: Iterable[str]) -> None:
     rejected = MODEL_ROLE_FIELDS & set(keys)
     if rejected:
         offender = sorted(rejected)[0]
-        raise ValueError(
-            f"'{offender}' must be set through the dedicated model route "
-            f"(on the command line, {role_command(MODEL_FIELD_TO_ROLE[offender])}), "
-            "not the general settings update."
+        raise for_client(
+            ValueError(
+                f"'{offender}' must be set through the dedicated model route "
+                "(on the command line, "
+                + role_command(MODEL_FIELD_TO_ROLE[offender])
+                + "), not the general settings update."
+            )
         )
 
 
@@ -891,9 +920,11 @@ def _refuse_caller(keys: Iterable[str], caller: SettingCaller) -> None:
             if key == "linked_roots"
             else f"with 'lilbee settings set {key}' or in {CONFIG_FILE_NAME}"
         )
-        raise ValueError(
-            f"'{key}' cannot be changed from here. A person changes it {way}, "
-            "on the computer that runs lilbee."
+        raise for_client(
+            ValueError(
+                f"'{key}' cannot be changed from here. A person changes it {way}, "
+                "on the computer that runs lilbee."
+            )
         )
 
 
@@ -1158,7 +1189,7 @@ def index_drift_warning() -> HealthWarning | None:
             f"The index was built with other values of {', '.join(drifted)} than the ones "
             "now in force, so its chunks differ from the ones a sync would write."
         ),
-        remedy="Run `lilbee rebuild`.",
+        remedy="Run " + remedy(Step.REBUILD, "`lilbee rebuild`") + ".",
     )
 
 
@@ -1243,7 +1274,9 @@ def reset_settings(
         for key in keys:
             _refuse_unsettable(key)
             if key in _NO_RESET_FIELDS and not skip_unresettable:
-                raise ValueError(f"'{key}' has no default to reset to; set a folder path instead.")
+                raise for_client(
+                    ValueError(f"'{key}' has no default to reset to; set a folder path instead.")
+                )
         targets = [key for key in keys if key not in _NO_RESET_FIELDS]
         before = _values_before_reset(targets)
         fallbacks = _values_after_reset(targets)
@@ -1299,9 +1332,11 @@ def _refuse_invalid_fallbacks(
         except ValueError:
             # No cause is chained: the validation error holds the raw value.
             shown = shown_value(key, entry.value)
-            raise ValueError(
-                f"Cannot {action.value} '{key}': its {entry.source.value} value {shown} is "
-                "invalid. Fix or remove that value first."
+            raise for_client(
+                ValueError(
+                    f"Cannot {action.value} '{key}': its {entry.source.value} value {shown} is "
+                    "invalid. Fix or remove that value first."
+                )
             ) from None
     return {key: getattr(trial, key) for key in fallbacks}
 
@@ -1327,10 +1362,12 @@ def apply_profile_layer(
     with _settings_transaction() as txn:
         refused = sorted(set(values) - set(PROFILE_FIELDS))
         if refused:
-            raise ValueError(f"Profiles cannot set {refused[0]}")
+            raise for_client(ValueError(f"Profiles cannot set {refused[0]}"))
         stray = sorted(set(absorb) - set(values))
         if stray:
-            raise ValueError(f"The profile does not hold {stray[0]}, so it cannot take it over")
+            raise for_client(
+                ValueError(f"The profile does not hold {stray[0]}, so it cannot take it over")
+            )
         layers = read_layers(cfg.data_root)
         user = {key: value for key, value in layers.user.items() if key not in absorb}
         after = replace(layers, user=user, profile=dict(values))

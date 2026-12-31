@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import queue as queue_mod
 import subprocess
@@ -10,12 +11,15 @@ import sys
 import threading
 import time
 from multiprocessing.connection import Connection, Pipe
+from types import SimpleNamespace
 
 import pytest
 import rich.progress
 
 from lilbee.app.services import get_services
-from lilbee.core.config import cfg
+from lilbee.core import settings as persistent_settings
+from lilbee.core.config import active_config, cfg
+from lilbee.core.config.enums import SettingCaller
 from lilbee.data.extract.chunk import EmbedWarmError, EmbedWindowError
 from lilbee.data.ingest import fanout
 from lilbee.data.types import OcrReport, ShardId, SkippedSource, SyncResult
@@ -127,6 +131,7 @@ def _spec(index: int, count: int = 2, device: int = 0) -> fanout.ShardSpec:
         engine_dir=cfg.data_root / "engine",
         cpu_share=4,
         visible_devices={"CUDA_VISIBLE_DEVICES": str(device)},
+        caller=SettingCaller.HOST,
     )
 
 
@@ -510,6 +515,56 @@ class TestRunShard:
         assert seen["force_rebuild"] is False
         assert seen["quiet"] is True
 
+    @pytest.mark.parametrize("starts_on", ["elsewhere", "library", "own-folder"])
+    @pytest.mark.parametrize("caller", [SettingCaller.AGENT, SettingCaller.HOST])
+    def test_a_worker_has_the_rights_of_the_session(self, monkeypatch, tmp_path, caller, starts_on):
+        """The folder of a worker is in the library, so its config.toml is the project's."""
+        library = tmp_path / "project" / ".lilbee"
+        session = cfg.model_copy(update={"data_root": library})
+        persistent_settings.restrict_root(library, caller)
+        specs = fanout.shard_specs(session, processes=2, devices=1)
+        # The worker is a new process, so it starts without a record.
+        monkeypatch.setattr(
+            persistent_settings, "_root_callers", persistent_settings._RootCallers()
+        )
+        starts = {
+            "elsewhere": tmp_path / "elsewhere",
+            "library": library,
+            "own-folder": specs[1].config.data_root,
+        }
+        monkeypatch.setattr(cfg, "data_root", starts[starts_on])
+        seen = []
+
+        async def fake_sync(**_kwargs):
+            roots = (library, active_config().data_root)
+            seen.extend(persistent_settings.root_caller(root) for root in roots)
+            return SyncResult()
+
+        monkeypatch.setattr("lilbee.data.ingest.pipeline.sync", fake_sync)
+        monkeypatch.setattr(fanout, "_pin_shard", lambda spec: None)
+        fanout.run_shard(
+            specs[1],
+            fanout.ShardOptions(parent_pid=os.getppid()),
+            queue_mod.Queue(),
+            threading.Event(),
+        )
+        assert seen == [caller, caller]
+
+    @pytest.mark.parametrize("unknown", [0, 99])
+    def test_a_worker_refuses_a_caller_that_it_does_not_know(self, monkeypatch, unknown):
+        async def fake_sync(**_kwargs):
+            return SyncResult()
+
+        monkeypatch.setattr("lilbee.data.ingest.pipeline.sync", fake_sync)
+        monkeypatch.setattr(fanout, "_pin_shard", lambda spec: None)
+        with pytest.raises(ValueError, match="SettingCaller"):
+            fanout.run_shard(
+                dataclasses.replace(_spec(0), caller=unknown),
+                fanout.ShardOptions(parent_pid=os.getppid()),
+                queue_mod.Queue(),
+                threading.Event(),
+            )
+
     def test_a_worker_of_a_rebuild_syncs_its_slice_in_place(self, monkeypatch):
         seen = {}
 
@@ -809,14 +864,36 @@ class TestRunWorkers:
         """Two workers that ignore the terminate are killed after one grace, not after two."""
         grace = 0.5
         monkeypatch.setattr(fanout, "_WORKER_EXIT_GRACE_S", grace)
-        run = asyncio.ensure_future(self._deaf_workers(fake_context, monkeypatch))
-        await _until(lambda: len(fake_context.processes) == 2)
-        await _until(lambda: all(worker.terminated for worker in fake_context.processes))
-        terminated_at = time.monotonic()
+        poll = grace / 50
+        monkeypatch.setattr(fanout, "_EXIT_POLL_S", poll)
+        clock = [0.0]  # only the sleeps of the fanout move it, so the load does not
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        async def async_sleep(seconds: float) -> None:
+            clock[0] += seconds
+            await asyncio.sleep(0)
+
+        stops = []
+        real_stop = fanout._stop_workers
+
+        async def timed_stop(workers, stop) -> None:
+            start = clock[0]
+            await real_stop(workers, stop)
+            stops.append(clock[0] - start)
+
+        monkeypatch.setattr(fanout, "_stop_workers", timed_stop)
+        monkeypatch.setattr(
+            fanout, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+        )
+        monkeypatch.setattr(
+            fanout, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": async_sleep})
+        )
+        run = self._deaf_workers(fake_context, monkeypatch)
         await asyncio.wait_for(run, timeout=_CANCEL_BOUND_S)
-        waited = time.monotonic() - terminated_at
         assert [worker.killed.is_set() for worker in fake_context.processes] == [True, True]
-        assert grace * 0.5 < waited < grace * 1.8
+        assert stops == [pytest.approx(grace, abs=2 * poll)]
 
     async def test_the_wait_for_the_workers_leaves_the_event_loop_free(
         self, fake_context, monkeypatch
