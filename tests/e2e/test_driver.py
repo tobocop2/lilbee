@@ -23,6 +23,8 @@ import httpx
 import pytest
 
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.log_routing import tui_log_path
+from lilbee.core.config import cfg
 from tests._reserved_port import reserved_port
 from tests.e2e import driver
 from tests.e2e.cells import expand
@@ -1587,6 +1589,23 @@ def test_a_run_without_a_scripted_chat_starts_no_server(tmp_path: Path) -> None:
         assert run.chat is None
     finally:
         run.close()
+
+
+def test_a_closed_run_keeps_every_part_of_the_tui_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    install = Install(Target.SOURCE, Path(sys.executable))
+    run = Run(_scenario(), install, tmp_path / "evidence", Setup())
+    monkeypatch.setattr(cfg, "data_root", run.data)
+    log = tui_log_path()
+    log.parent.mkdir()
+    log.write_text("new", encoding="utf-8")
+    log.with_name(f"{log.name}.1").write_text("old", encoding="utf-8")
+
+    run.close()
+
+    kept = {part.name: part.read_text(encoding="utf-8") for part in run.evidence.iterdir()}
+    assert kept == {"tui.log": "new", "tui.log.1": "old"}
 
 
 def test_a_run_whose_setup_fails_stops_the_scripted_chat(

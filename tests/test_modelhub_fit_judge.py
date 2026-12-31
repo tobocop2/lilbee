@@ -6,7 +6,7 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import httpx
@@ -23,11 +23,15 @@ from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub import fit_judge, kept_answers
 from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, FitJudge
+from lilbee.providers import engine_params
 from lilbee.providers.base import ProviderError
+from lilbee.providers.fleet import judgement, planning
+from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.judgement import Judgement
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitBudget, FitChip, FitLevel
+from tests._fleet_engines import CardEngine, Role, cards_of, model_file, prepare_host
 
 pytestmark = pytest.mark.live_fits
 
@@ -135,6 +139,27 @@ def test_the_planner_judgement_is_the_chip(
     expected = FileAnswer(_ACCEPTED, FitChip(level, judgement.reason))
     assert _judge(tmp_path).check(_model()) == expected
     assert world.engines == ["engine"]
+
+
+def test_a_stand_in_at_a_windows_path_gets_an_answer(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @contextmanager
+    def _windows_standin(*args: object, **kwargs: object) -> Iterator[PureWindowsPath]:
+        yield PureWindowsPath(r"C:\Users\u\AppData\Local\lilbee\fits\t\blobs\tmp1.standin")
+
+    roles = (Role(WorkerRole.CHAT, 2),)
+    prepare_host(monkeypatch, tmp_path, roles, 32 * _GIB)
+    planning.clear_plan_probe()
+    chat_file = tmp_path / model_file(WorkerRole.CHAT)
+    monkeypatch.setattr(engine_params, "resolve_model_path", lambda ref: chat_file)
+    monkeypatch.setattr(fit_judge, "sparse_standin", _windows_standin)
+    monkeypatch.setattr(fit_judge, "judge_file", judgement.judge_file)
+    engine = CardEngine(LLAMA.name, tmp_path / "llama-server", roles, cards_of((12,)))
+
+    answer = _judge(tmp_path, engine_of=lambda ref: engine).check(_model())
+
+    assert answer == FileAnswer(_ACCEPTED, _FITS)
 
 
 def test_a_file_over_the_pool_that_the_planner_serves_is_not_refused_by_size(

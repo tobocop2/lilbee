@@ -2,20 +2,32 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from lilbee.core.config import cfg
 from lilbee.core.config.context import active_config
-from lilbee.providers.fleet import judgement
+from lilbee.providers import engine_params
+from lilbee.providers.fleet import judgement, planning
 from lilbee.providers.fleet.engines.llama import LLAMA
 from lilbee.providers.fleet.judgement import judge_file
 from lilbee.providers.roles import WorkerRole
+from tests._fleet_engines import GIB, CardEngine, Role, cards_of, model_file, prepare_host
 
 _CHAT = WorkerRole.CHAT
 _FILE = "/data/x.standin"
 _ENGINES = {role: LLAMA for role in WorkerRole}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_warnings() -> Iterator[None]:
+    judgement._warn_no_judgement.cache_clear()
+    yield
+    judgement._warn_no_judgement.cache_clear()
 
 
 def _plan(
@@ -118,12 +130,44 @@ def test_no_answer_from_the_planner_is_no_judgement(
     assert judge_file(_FILE, _CHAT, engines=_ENGINES) is None
 
 
-def test_a_failing_planner_is_no_judgement(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failing_planner_is_no_judgement_and_warns_once_per_cause(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    causes = {"/data/a.standin": "broken", "/data/b.standin": "broken", "/data/c.standin": "gone"}
+
     def _boom(placement: object, *, engines: object) -> None:
-        raise OSError("broken header")
+        model = active_config().chat_model
+        raise OSError(f"{model} is {causes[model]}")
 
     monkeypatch.setattr(judgement, "resolve_placement_plan", _boom)
-    assert judge_file(_FILE, _CHAT, engines=_ENGINES) is None
+    with caplog.at_level(logging.WARNING, logger=judgement.__name__):
+        assert [judge_file(model, _CHAT, engines=_ENGINES) for model in causes] == [None] * 3
+
+    head = "lilbee could not check whether a model fits this computer: "
+    assert caplog.messages == [f"{head}<model> is broken", f"{head}<model> is gone"]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        pytest.param(r"C:\Users\u\fits\blobs\tmp1.standin", id="drive-letter-backslash"),
+        pytest.param("C:/Users/u/fits/blobs/tmp1.standin", id="drive-letter-forward-slash"),
+        pytest.param(r"\\fileserver\share\blobs\tmp1.standin", id="unc-share"),
+        pytest.param(r"C:\Users\Ada L\my fits\tmp1.standin", id="blanks"),
+    ],
+)
+def test_the_planner_judges_a_file_at_a_windows_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str
+) -> None:
+    roles = (Role(_CHAT, 2),)
+    prepare_host(monkeypatch, tmp_path, roles, 32 * GIB)
+    monkeypatch.setattr(
+        engine_params, "resolve_model_path", lambda ref: tmp_path / model_file(_CHAT)
+    )
+    planning.clear_plan_probe()
+    engine = CardEngine(LLAMA.name, tmp_path / "llama-server", roles, cards_of((12,)))
+
+    assert judge_file(model, _CHAT, engines={_CHAT: engine}) == judgement.Judgement(served=True)
 
 
 def test_the_candidate_takes_the_place_of_its_own_role_only(

@@ -346,6 +346,11 @@ def test_the_new_user_run_installs_a_first_card_only_once_it_fits() -> None:
         assert (before.first_card, before.keys, step.keys) == ("fits", (), ("Enter",))
 
 
+def test_the_new_user_run_logs_every_detail() -> None:
+    (new_user,) = _selected(load_scenarios(), "new-user:*")
+    assert new_user.setup.env["LILBEE_LOG_LEVEL"] == "DEBUG"
+
+
 def test_a_selection_names_its_scenarios() -> None:
     assert [s.id for s in _selected(load_scenarios(), "new-user:*")] == [
         "new-user:empty-library-to-answer"

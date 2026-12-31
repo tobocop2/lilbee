@@ -62,6 +62,7 @@ INSTALL_TIMEOUT = 1800.0
 PULL_TIMEOUT = 3600.0
 CELL_FILE = "cell.json"
 SERVE_LOG = "serve.log"
+TUI_LOG = Path("logs") / "tui.log"
 LOOPBACK = "127.0.0.1"
 SERVER_STOP_TIMEOUT = 30.0
 TOKEN_FILE = Path("data") / "server.json"
@@ -884,12 +885,19 @@ class Run:
         return self.tui.wait_until(missing, step.timeout, flashes.watch)
 
     def close(self) -> None:
-        """Stop the server, the scripted chat and the TUI if they run."""
+        """Stop the server, the scripted chat and the TUI if they run, and keep the TUI's log."""
         self.server.stop()
         if self.chat is not None:
             self.chat.stop()
         if self.tui_started:
             self.tui.quit()
+        self.keep_tui_log()
+
+    def keep_tui_log(self) -> None:
+        """Copy the log of the TUI, its rotated parts included, into the evidence folder."""
+        log = self.data / TUI_LOG
+        for part in log.parent.glob(f"{log.name}*"):
+            shutil.copyfile(part, self.evidence / part.name)
 
 
 def scenario_folder_name(scenario: Scenario) -> str:

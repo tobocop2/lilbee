@@ -46,7 +46,6 @@ WINDOWS_REF = "C:\\Users\\me\\models\\chat.gguf"
 OTHER_REF = "D:\\Models\\fallback.gguf"
 RELATIVE_REF = "models\\chat.gguf"
 HOSTED_REF = "ollama/models\\chat"
-UNSUFFIXED_REF = "C:\\Users\\me\\models\\chat"
 
 
 def _assert_verbatim(text: str, ref: str = WINDOWS_REF) -> None:
@@ -352,8 +351,8 @@ def test_analyze_directory_refusal_shows_the_path_as_typed() -> None:
 
 def test_model_ref_shape_error_shows_the_ref_as_typed() -> None:
     with pytest.raises(ValueError) as excinfo:
-        parse_model_ref(UNSUFFIXED_REF)
-    _assert_verbatim(str(excinfo.value), UNSUFFIXED_REF)
+        parse_model_ref(RELATIVE_REF)
+    _assert_verbatim(str(excinfo.value), RELATIVE_REF)
 
 
 def test_registry_ref_shape_error_shows_the_ref_as_typed() -> None:
