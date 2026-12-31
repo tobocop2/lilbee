@@ -40,21 +40,26 @@ from lilbee.providers.server_registry import (
 OLLAMA_NO_THINKING = "none"
 
 
+def _is_windows_path(raw: str) -> bool:
+    """True when *raw* is an absolute Windows path, on every host.
+
+    ``PureWindowsPath`` reads Windows roots on a POSIX host too. It keeps a
+    drive-relative ``C:models\\x.gguf`` out: the fleet cannot load it.
+    """
+    return PureWindowsPath(raw).is_absolute()
+
+
 def is_native_gguf_ref(raw: str) -> bool:
     """True when *raw* is a GGUF with the ``<org>/<repo>/<file>.gguf`` shape or an absolute path.
 
-    An absolute Windows path carries no forward slash, so ``C:\\models\\x.gguf``
-    classifies like ``/models/x.gguf``. ``PureWindowsPath`` reads Windows roots
-    on a POSIX host and answers the same on every supported Python, and it
-    keeps a drive-relative ``C:models\\x.gguf`` out: the fleet cannot load it.
+    An absolute Windows path can carry no forward slash, so ``C:\\models\\x.gguf``
+    classifies like ``/models/x.gguf``.
 
     The suffix check is case-sensitive on purpose: repo extraction
     (:func:`lilbee.catalog.refs.hf_repo_from_ref`) only recognises the
     lowercase ``.gguf`` suffix, and classification must agree with it.
     """
-    return is_native_gguf_shape(raw) or (
-        is_gguf_filename(raw) and PureWindowsPath(raw).is_absolute()
-    )
+    return is_native_gguf_shape(raw) or (is_gguf_filename(raw) and _is_windows_path(raw))
 
 
 def is_loose_model_file(raw: str) -> bool:
@@ -176,12 +181,13 @@ def parse_model_ref(raw: str) -> ProviderModelRef:
     those servers report model ids that can themselves look like GGUF paths
     (LM Studio 0.2.x uses full relative GGUF paths), so the prefix wins there.
     Remote providers use a built-in prefix or the name of a stored server preset.
+    An absolute path is local on every platform, whatever its suffix.
     """
     return _classify(raw, read_presets=True)
 
 
 def _classify(raw: str, *, read_presets: bool) -> ProviderModelRef:
-    if routes_to_native_model(raw, read_presets=read_presets):
+    if routes_to_native_model(raw, read_presets=read_presets) or _is_windows_path(raw):
         return ProviderModelRef(raw=raw, provider=LOCAL_PROVIDER, name=raw)
     if "/" not in raw:
         known = ", ".join(f"{p}/" for p in sorted(BUILTIN_PREFIXES))

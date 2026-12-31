@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from lilbee.providers.fleet.planning import (
 from lilbee.providers.roles import ROLE_REGISTRY, WorkerRole
 
 log = logging.getLogger(__name__)
+
+_ANY_MODEL = "<model>"
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,14 @@ def judge_file(
             return _read_plan(plan, role, model, engines)
     except (ProviderError, OSError, ValueError) as exc:
         log.debug("No judgement for %s: %s", model, exc)
+        _warn_no_judgement(str(exc).replace(model, _ANY_MODEL))
         return None
+
+
+@functools.cache
+def _warn_no_judgement(cause: str) -> None:
+    """Log once per cause that the planner could not judge a model."""
+    log.warning("lilbee could not check whether a model fits this computer: %s", cause)
 
 
 def _read_plan(

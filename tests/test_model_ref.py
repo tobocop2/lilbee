@@ -30,6 +30,15 @@ _WINDOWS_GGUF_PATHS = [
     pytest.param(r"\\fileserver\share\models\MiniMax.gguf", id="unc-share"),
 ]
 
+# A model file without the GGUF suffix, spelled for each platform.
+_POSIX_MODEL_PATH = "/home/u/fits/blobs/tmp1.standin"
+_WINDOWS_MODEL_PATHS = [
+    pytest.param(r"C:\Users\u\fits\blobs\tmp1.standin", id="drive-letter-backslash"),
+    pytest.param("C:/Users/u/fits/blobs/tmp1.standin", id="drive-letter-forward-slash"),
+    pytest.param(r"\\fileserver\share\blobs\tmp1.standin", id="unc-share"),
+    pytest.param(r"C:\Users\Ada L\my fits\tmp1.standin", id="blanks"),
+]
+
 
 class TestParseModelRef:
     def test_native_hf_ref(self) -> None:
@@ -175,7 +184,40 @@ class TestWindowsPathParity:
         """Asserted against the POSIX verdict, not a literal, so the two cannot drift."""
         assert _classification(raw) == _classification(_POSIX_GGUF_PATH)
 
-    @pytest.mark.parametrize("raw", _WINDOWS_GGUF_PATHS)
+    @pytest.mark.parametrize("raw", _WINDOWS_MODEL_PATHS)
+    def test_a_path_without_the_gguf_suffix_classifies_like_the_posix_path(self, raw: str) -> None:
+        assert _classification(raw) == _classification(_POSIX_MODEL_PATH)
+        assert parse_model_ref(raw).is_local
+
+    @pytest.mark.parametrize(
+        ("raw", "provider"),
+        [
+            ("org/name", "local"),
+            ("org/name:Q4_K_M", "local"),
+            ("a/b:c", "local"),
+            ("ollama/qwen3:8b", "ollama"),
+            ("ollama/a:latest", "ollama"),
+            ("openrouter/org/name:free", "openrouter"),
+        ],
+    )
+    def test_a_colon_in_a_ref_is_no_drive_letter(self, raw: str, provider: str) -> None:
+        ref = parse_model_ref(raw)
+        assert (ref.provider, ref.raw) == (provider, raw)
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            pytest.param("a:latest", id="one-letter-name-and-tag"),
+            pytest.param("qwen3:8b", id="name-and-tag"),
+            pytest.param(r"C:fits\tmp1.standin", id="drive-relative"),
+            pytest.param(r"fits\tmp1.standin", id="relative"),
+        ],
+    )
+    def test_a_name_that_is_no_absolute_path_is_still_refused(self, raw: str) -> None:
+        with pytest.raises(ValueError, match="must be a HuggingFace ref"):
+            parse_model_ref(raw)
+
+    @pytest.mark.parametrize("raw", [*_WINDOWS_GGUF_PATHS, *_WINDOWS_MODEL_PATHS])
     def test_config_accepts_a_windows_chat_model(self, raw: str) -> None:
         """The write boundary every entry point shares takes the path unchanged."""
         assert Config(chat_model=raw).chat_model == raw

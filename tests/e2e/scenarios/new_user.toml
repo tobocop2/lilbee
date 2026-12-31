@@ -13,6 +13,8 @@ hub = "live"
 [scenario.setup.env]
 # The first run starts with no model: the folder also holds the Hugging Face cache.
 LILBEE_MODELS_DIR = "{data}/models"
+# The evidence of the run holds the log of the terminal app.
+LILBEE_LOG_LEVEL = "DEBUG"
 
 [[scenario.steps]]
 kind = "tui"
