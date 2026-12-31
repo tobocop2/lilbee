@@ -20,7 +20,8 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "m"]
-wait_for = "1 Discover"
+# The heading of the Hub rows: their arrival mounts every card again.
+wait_for = "\n   Chat"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
@@ -89,7 +90,8 @@ screen_contains = ["INSERT"]
 [[scenario.steps]]
 kind = "tui"
 keys = ["Escape", "m"]
-wait_for = "1 Discover"
+# The heading of the Hub rows: their arrival mounts every card again.
+wait_for = "\n   Chat"
 [scenario.steps.expect]
 screen_contains = ["1 Discover"]
 
