@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import zlib
 from pathlib import Path
@@ -19,6 +20,7 @@ from lilbee.app.ingest import (
 )
 from lilbee.core import settings
 from lilbee.core.config import cfg
+from lilbee.core.system import DiskSpelling
 from lilbee.data.ingest import sync
 from lilbee.data.store import REMOVED_REASON, HeldOut, SourceMove, SourceType, Store
 from lilbee.runtime.lock import (
@@ -33,6 +35,7 @@ from tests.conftest import (
     sync_lock_not_a_lock_file,
 )
 from tests.test_store import _KEY_COLUMNS, _citation, _dump, _holders, _mention
+from tests.test_system import _lstat_ignoring_case
 
 
 class _Killed(BaseException):
@@ -1614,6 +1617,38 @@ class TestKeysDiscoveryWrites:
         ]
 
 
+# Files of a user around a library, some with a name that lilbee uses in its own folder.
+_USER_FILES = {
+    "a.md",
+    "config.toml",
+    "logs/mine.md",
+    "library/c.md",
+    "library/data/b.md",
+    "library/notes/state.toml",
+}
+_OWN_FILES = {
+    "library/config.toml",
+    "library/state.toml",
+    "library/sync.turn.owner.json",
+    "library/data/engine/llama-swap.state.chat.1.json",
+    "library/shards/gpu0/engine/llama-swap-embed.1.json",
+    "library/shards/w0/sync.log",
+    "library/logs/server.log",
+}
+
+
+def _tree_with_a_library(tmp_path: Path) -> Path:
+    """A registered folder that holds a library, whose data folder is set to another place."""
+    base = tmp_path / "tree"
+    for name in _USER_FILES | _OWN_FILES:
+        _write(base / name, "{}\n")
+    cfg.data_root = base / "library"
+    cfg.documents_dir = tmp_path / "documents"
+    cfg.data_dir = tmp_path / "elsewhere"
+    cfg.linked_roots = {"tree": str(base)}
+    return base
+
+
 class TestWalkReaches:
     def test_it_agrees_with_the_walk_on_every_path_of_a_tree(self, library, tmp_path):
         from lilbee.data.ingest.discovery import discover_files, walk_reaches
@@ -1640,13 +1675,13 @@ class TestWalkReaches:
         walked = {key.removeprefix("tree/") for key in discover_files()}
         rules = IgnoreRules.for_corpus(cfg.data_root)
 
-        reached = {name for name in files if walk_reaches(base, base / name, rules)}
+        reached = {name for name in files if walk_reaches(base, base / name, rules, DiskSpelling())}
 
         assert reached == walked == {"a.md", "sub/b.md", "kept/h.md"}
-        assert walk_reaches(base, base / "sub", rules)
-        assert not walk_reaches(base, base / "skipped", rules)
-        assert walk_reaches(base, base / "gone" / "folder", rules)
-        assert not walk_reaches(base, base / ".gone", rules)
+        assert walk_reaches(base, base / "sub", rules, DiskSpelling())
+        assert not walk_reaches(base, base / "skipped", rules, DiskSpelling())
+        assert walk_reaches(base, base / "gone" / "folder", rules, DiskSpelling())
+        assert not walk_reaches(base, base / ".gone", rules, DiskSpelling())
 
     def test_neither_enters_a_folder_of_lilbees_own_files(self, library, tmp_path, monkeypatch):
         from lilbee.data.ingest.discovery import discover_dir, discover_files, walk_reaches
@@ -1669,12 +1704,148 @@ class TestWalkReaches:
         cfg.linked_roots = {"tree": str(base)}
         rules = IgnoreRules.for_corpus(cfg.data_root)
 
-        reached = {name for name in files if walk_reaches(base, base / name, rules)}
+        reached = {name for name in files if walk_reaches(base, base / name, rules, DiskSpelling())}
 
         walked = {key.removeprefix("tree/") for key in discover_files()}
         assert reached == walked == {"a.md", "data/b.md", "library/c.md"}
         assert set(discover_dir(base).files) == walked
-        assert not walk_reaches(base, cfg.data_dir, rules)
+        assert not walk_reaches(base, cfg.data_dir, rules, DiskSpelling())
+
+    @pytest.mark.parametrize(
+        ("folder", "data", "slot"),
+        [
+            ("Tree", "LIBRARY/data", "SLOT"),
+            ("Tree", "Library/DATA", "slot"),
+            ("TREE", "Library/Data", "Slot"),
+        ],
+    )
+    def test_neither_enters_them_in_another_letter_case(
+        self, library, tmp_path, monkeypatch, folder, data, slot
+    ):
+        from lilbee.data.ingest.discovery import discover_files, walk_reaches
+        from lilbee.data.ingest.ignore import IgnoreRules
+        from lilbee.runtime.engine_lock import ENGINE_DIR_ENV
+
+        base = tmp_path / "Tree"
+        files = ["a.md", "data/b.md", "Library/c.md", "Library/Data/d.json", "Slot/e.json"]
+        for name in files:
+            _write(base / name, "{}\n")
+        cfg.data_dir = tmp_path / folder / data
+        monkeypatch.setenv(ENGINE_DIR_ENV, str(tmp_path / folder / slot))
+        cfg.linked_roots = {"tree": str(base)}
+        rules = IgnoreRules.for_corpus(cfg.data_root)
+
+        with mock.patch.object(os, "lstat", _lstat_ignoring_case):
+            spelling = DiskSpelling()
+            reached = {name for name in files if walk_reaches(base, base / name, rules, spelling)}
+            walked = {key.removeprefix("tree/") for key in discover_files()}
+            typed = tmp_path / "TREE"
+            assert not walk_reaches(typed, typed / "Library" / "Data", rules, DiskSpelling())
+
+        assert reached == walked == {"a.md", "data/b.md", "Library/c.md"}
+
+    def test_a_root_in_another_letter_case_is_left_to_its_own_entry(self, library, tmp_path):
+        from lilbee.data.ingest.discovery import discover_files
+
+        base = tmp_path / "Tree"
+        _write(base / "Notes" / "a.md", "# A\n")
+        _write(base / "b.md", "# B\n")
+        cfg.linked_roots = {"tree": str(base), "notes": str(tmp_path / "TREE" / "Notes")}
+
+        with mock.patch.object(os, "lstat", _lstat_ignoring_case):
+            keys = list(discover_files())
+
+        assert [key for key in keys if key.startswith("tree/")] == ["tree/b.md"]
+
+    def test_a_walk_of_many_roots_reads_their_folder_once(self, library, tmp_path):
+        from lilbee.data.ingest.discovery import discover_files
+
+        many = tmp_path / "many"
+        for index in range(4):
+            _write(many / f"root{index}" / "a.md", "# A\n")
+        cfg.linked_roots = {f"r{i}": str(many / f"root{i}") for i in range(4)}
+
+        with mock.patch.object(os, "listdir", wraps=os.listdir) as listed:
+            keys = set(discover_files())
+
+        assert keys == {f"r{i}/a.md" for i in range(4)}
+        assert listed.call_args_list.count(mock.call(os.path.realpath(many))) == 1
+
+    def test_a_folder_that_differs_only_in_letter_case_is_walked(self, library, tmp_path):
+        from lilbee.data.ingest.discovery import discover_files
+
+        base = tmp_path / "tree"
+        _write(base / "library" / "DATA" / "own.json", "{}\n")
+        if (base / "library" / "data").exists():
+            pytest.skip("this file system has one folder for both letter cases")
+        _write(base / "library" / "data" / "mine.md", "# Mine\n")
+        cfg.data_dir = base / "library" / "DATA"
+        cfg.linked_roots = {"tree": str(base)}
+
+        assert list(discover_files()) == ["tree/library/data/mine.md"]
+
+    def test_it_enters_none_of_lilbees_own_files_with_the_data_folder_elsewhere(
+        self, library, tmp_path
+    ):
+        from lilbee.data.ingest.discovery import discover_dir, discover_files
+
+        base = _tree_with_a_library(tmp_path)
+
+        walked = {key.removeprefix("tree/") for key in discover_files()}
+
+        assert walked == _USER_FILES
+        assert set(discover_dir(base).files) == _USER_FILES
+
+    def test_it_reaches_none_of_lilbees_own_files_with_the_data_folder_elsewhere(
+        self, library, tmp_path
+    ):
+        from lilbee.data.ingest.discovery import walk_reaches
+        from lilbee.data.ingest.ignore import IgnoreRules
+
+        base = _tree_with_a_library(tmp_path)
+        rules = IgnoreRules.for_corpus(cfg.data_root)
+        spelling = DiskSpelling()
+
+        names = _USER_FILES | _OWN_FILES
+        reached = {name for name in names if walk_reaches(base, base / name, rules, spelling)}
+
+        assert reached == _USER_FILES
+
+    def test_a_fan_out_worker_leaves_out_the_files_of_the_library_and_the_host(
+        self, library, tmp_path, monkeypatch
+    ):
+        from lilbee.data.ingest.discovery import discover_files
+        from lilbee.data.types import ShardId
+        from lilbee.runtime import engine_lock
+        from lilbee.runtime.shard_process import ShardProcessState
+
+        base = _tree_with_a_library(tmp_path)
+        _write(base / "slot" / "llama-swap.state.chat.1.json", "{}\n")
+        monkeypatch.setenv(engine_lock.ENGINE_DIR_ENV, str(base / "slot"))
+        corpus_root = cfg.data_root
+        card = corpus_root / "shards" / "gpu0" / "engine"
+        monkeypatch.setattr(engine_lock, "shard_process", ShardProcessState(engine_dir=card))
+        cfg.data_root = corpus_root / "shards" / "w0"
+
+        keys = discover_files(ShardId(index=0, count=1, corpus_root=corpus_root))
+
+        assert {key.removeprefix("tree/") for key in keys} == _USER_FILES
+
+    def test_an_add_over_many_roots_reads_each_folder_above_them_once(self, library, tmp_path):
+        shelf = tmp_path / "shelf"
+        many = shelf / "many"
+        roots = [many / f"root{index}" for index in range(4)]
+        for root in roots:
+            _write(root / "a.md", "# A\n")
+        register_sources(roots)
+        assert len(_registry()) == len(roots)
+
+        with mock.patch.object(os, "listdir", wraps=os.listdir) as listed:
+            register_sources([many])
+
+        assert list(_registry()) == ["many"]
+        for folder in (shelf, many):
+            assert listed.call_args_list.count(mock.call(os.path.realpath(folder))) == 1
 
 
 class TestACancelledJsonAdd:

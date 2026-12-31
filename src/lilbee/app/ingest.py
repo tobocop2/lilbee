@@ -133,11 +133,11 @@ def _inside_a_root(src: Path, live_roots: list[Path]) -> bool:
     return any(src.is_relative_to(root) for root in live_roots)
 
 
-def _reached_below(src: Path, spelled: dict[str, Path]) -> dict[str, Path]:
+def _reached_below(src: Path, spelled: dict[str, Path], spelling: DiskSpelling) -> dict[str, Path]:
     """Each root of *spelled* below *src* that the walk of *src* reaches, by label.
 
-    *spelled* holds the disk path of each registered root. A root whose folder is
-    gone counts by its stored path.
+    *spelled* holds the disk path of each registered root, as *spelling* gave it. A
+    root whose folder is gone counts by its stored path.
     """
     below = {
         label: path for label, path in spelled.items() if path != src and path.is_relative_to(src)
@@ -145,7 +145,9 @@ def _reached_below(src: Path, spelled: dict[str, Path]) -> dict[str, Path]:
     if not below:
         return below
     rules = IgnoreRules.for_corpus(active_config().data_root)
-    return {label: path for label, path in below.items() if walk_reaches(src, path, rules)}
+    return {
+        label: path for label, path in below.items() if walk_reaches(src, path, rules, spelling)
+    }
 
 
 def _classify(
@@ -181,7 +183,7 @@ def _classify(
         if _inside_a_root(src, _live_roots(spelled)):
             result.overlapping.append(p.name)  # would walk the same files twice
             continue
-        reached = _reached_below(src, spelled)
+        reached = _reached_below(src, spelled, spelling)
         if docs_resolved.is_relative_to(src):
             result.overlapping.append(p.name)
             result.containing.append(p.name)

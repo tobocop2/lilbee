@@ -20,11 +20,11 @@ from lilbee.cli.log_redaction import (
     install_redacting_record_factory,
 )
 from lilbee.core.config import cfg, load_warnings
+from lilbee.core.config.defaults import LOG_DIR_NAME
 from lilbee.runtime.exit_removals import exit_removals
 
 logger = logging.getLogger(__name__)
 
-_LOG_DIR_NAME = "logs"
 _SERVER_LOG_FILE_NAME = "server.log"
 _FAULT_LOG_FILE_NAME = "server-fault.log"
 
@@ -42,7 +42,7 @@ def setup_server_log_file(earlier: Iterable[str] = ()) -> Path:
 
     A new handler starts with the *earlier* warnings, logged before any handler existed.
     """
-    log_dir = cfg.data_root / _LOG_DIR_NAME
+    log_dir = cfg.data_root / LOG_DIR_NAME
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / _SERVER_LOG_FILE_NAME
 
@@ -72,7 +72,7 @@ def setup_server_log_file(earlier: Iterable[str] = ()) -> Path:
 
 
 def _fault_log_path() -> Path:
-    log_dir = cfg.data_root / _LOG_DIR_NAME
+    log_dir = cfg.data_root / LOG_DIR_NAME
     log_dir.mkdir(parents=True, exist_ok=True)
     return log_dir / _FAULT_LOG_FILE_NAME
 

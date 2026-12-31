@@ -58,7 +58,7 @@ _SYNC_LOCK_NAME = "sync.lock"
 # One sync at a time plans and runs on a data root; the others wait for this lock.
 _SYNC_TURN_LOCK_NAME = "sync.turn.lock"
 # Who holds the turn, so a waiting sync can name it.
-_SYNC_TURN_OWNER_NAME = "sync.turn.owner.json"
+SYNC_TURN_OWNER_NAME = "sync.turn.owner.json"
 _TURN_OWNER_NOT_WRITTEN = "Could not record the sync owner in %s (%s)."
 _TURN_OWNER_NOT_REMOVED = "Could not delete %s (%s); it is safe to delete by hand."
 _STOP_WAITING = "Waiting for it to finish. Press Ctrl-C to stop waiting."
@@ -584,7 +584,7 @@ def read_sync_turn_owner(data_root: Path) -> SyncTurnOwner | None:
     as no owner. ``psutil.pid_exists`` does the check on POSIX and on Windows.
     """
     try:
-        payload = json.loads((data_root / _SYNC_TURN_OWNER_NAME).read_text(encoding="utf-8"))
+        payload = json.loads((data_root / SYNC_TURN_OWNER_NAME).read_text(encoding="utf-8"))
         owner = SyncTurnOwner(started_by=str(payload["started_by"]), pid=int(payload["pid"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -593,7 +593,7 @@ def read_sync_turn_owner(data_root: Path) -> SyncTurnOwner | None:
 
 def _record_turn_owner(data_root: Path, started_by: str) -> None:
     """Write who holds the turn; the record only names the holder, so a failure only warns."""
-    path = data_root / _SYNC_TURN_OWNER_NAME
+    path = data_root / SYNC_TURN_OWNER_NAME
     try:
         path.write_text(
             json.dumps({"started_by": started_by, "pid": os.getpid()}), encoding="utf-8"
@@ -604,7 +604,7 @@ def _record_turn_owner(data_root: Path, started_by: str) -> None:
 
 def _clear_turn_owner(data_root: Path) -> None:
     """Delete the holder record before the turn is freed; a failure only warns."""
-    path = data_root / _SYNC_TURN_OWNER_NAME
+    path = data_root / SYNC_TURN_OWNER_NAME
     try:
         path.unlink(missing_ok=True)
     except OSError as exc:

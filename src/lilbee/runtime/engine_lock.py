@@ -178,11 +178,16 @@ def _host_folder() -> str:
 
 
 def machine_engine_dir() -> Path:
-    """The engine slot of this host and OS user, which every lilbee process on it scans first."""
-    from lilbee.core.system import default_state_dir
-
+    """The engine slot this process scans first: its card's in a fan-out worker, else the host's."""
     if shard_process.engine_dir is not None:
         return shard_process.engine_dir
+    return host_engine_dir()
+
+
+def host_engine_dir() -> Path:
+    """The engine slot of this host and OS user, the same in every lilbee process on it."""
+    from lilbee.core.system import default_state_dir
+
     override = os.environ.get(ENGINE_DIR_ENV, "").strip()
     if override:
         return Path(override)
