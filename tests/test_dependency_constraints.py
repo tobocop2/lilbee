@@ -123,6 +123,14 @@ def test_tree_sitter_pack_leaves_out_the_release_that_returns_a_dict() -> None:
         assert req.specifier.contains(version), version
 
 
+def test_pyarrow_floor_leaves_out_the_releases_of_the_advisory() -> None:
+    # 26.0.1 fixes GHSA-9v8h-qqgm-4m35.
+    req = _base_requirement("pyarrow")
+    for version in ("25.0.0", "25.0.1", "26.0.0"):
+        assert not req.specifier.contains(version), version
+    assert req.specifier.contains("26.0.1")
+
+
 def test_qa_matrix_excludes_vulnerable_anyio() -> None:
     # 4.14.2 fixes GHSA-82r6-8w77-94w6 and GHSA-5p39-cfhj-2xmp.
     req = _qa_requirement("anyio")
