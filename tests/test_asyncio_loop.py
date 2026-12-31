@@ -192,6 +192,56 @@ def test_a_closed_loop_drops_a_close() -> None:
     assert begun == []
 
 
+def test_a_step_queued_before_the_shutdown_still_runs() -> None:
+    own = asyncio_loop.BackgroundLoop("test-step-loop")
+    ran = threading.Event()
+    asyncio_loop.run_soon(own.get(), ran.set)
+    own.shutdown()
+    assert ran.is_set()
+
+
+def test_a_step_for_a_closed_loop_still_runs() -> None:
+    loop = asyncio.new_event_loop()
+    loop.close()
+    ran = threading.Event()
+    asyncio_loop.run_soon(loop, ran.set)
+    assert ran.wait(10)
+
+
+def test_a_step_that_no_thread_can_run_raises_nothing(monkeypatch) -> None:
+    """Python refuses each new thread while it exits."""
+
+    def refuse(*_args: object) -> None:
+        raise RuntimeError("can't create new thread at interpreter shutdown")
+
+    loop = asyncio.new_event_loop()
+    loop.close()
+    ran: list[None] = []
+    monkeypatch.setattr(asyncio_loop._thread, "start_new_thread", refuse)
+    asyncio_loop.run_soon(loop, lambda: ran.append(None))
+    assert ran == []
+
+
+def test_the_last_steps_of_a_generator_run_at_its_end_and_on_the_loop_after_a_close() -> None:
+    ended: list[str] = []
+    done = threading.Event()
+
+    def words() -> Iterator[int]:
+        with asyncio_loop.stream_ends(asyncio_loop.request_loop.get()) as ends:
+            ends.callback(done.set)
+            ends.callback(lambda: ended.append(threading.current_thread().name))
+            yield 1
+
+    assert list(words()) == [1]
+    assert ended == [threading.current_thread().name]
+    done.clear()
+    left = words()
+    next(left)
+    left.close()
+    assert done.wait(10)
+    assert ended[1:] == [asyncio_loop.request_loop._thread.name]
+
+
 def test_a_run_on_the_loops_own_thread_is_refused() -> None:
     async def work() -> None:
         """Never awaited: the run is refused before it starts."""

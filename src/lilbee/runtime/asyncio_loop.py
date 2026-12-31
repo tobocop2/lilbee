@@ -7,6 +7,7 @@ stop can end, from the TUI, the CLI and the server alike.
 
 from __future__ import annotations
 
+import _thread
 import asyncio
 import atexit
 import concurrent.futures
@@ -193,6 +194,34 @@ def close_soon(loop: asyncio.AbstractEventLoop, close: Callable[[], Awaitable[ob
         asyncio.run_coroutine_threadsafe(closing, loop)
     except RuntimeError:
         closing.close()
+
+
+def run_soon(loop: asyncio.AbstractEventLoop, step: Callable[[], object]) -> None:
+    """Queue the plain function *step* on *loop* and return at once.
+
+    Like ``close_soon`` this never waits and takes no shared lock. After the loop has closed,
+    *step* runs on a bare thread; a ``threading.Thread`` would take a lock and wait to start.
+    """
+    try:
+        loop.call_soon_threadsafe(step)
+    except RuntimeError:
+        # Python refuses a new thread at its exit, when nothing reads what *step* gives back.
+        with contextlib.suppress(RuntimeError):
+            _thread.start_new_thread(step, ())
+
+
+@contextlib.contextmanager
+def stream_ends(loop: asyncio.AbstractEventLoop) -> Iterator[contextlib.ExitStack]:
+    """Hold the last steps of a generator: they run at its end, or on *loop* after a close.
+
+    A garbage collection can make that close on a thread that holds any lock.
+    """
+    with contextlib.ExitStack() as ends:
+        try:
+            yield ends
+        except GeneratorExit:
+            run_soon(loop, ends.pop_all().close)
+            raise
 
 
 @contextlib.contextmanager

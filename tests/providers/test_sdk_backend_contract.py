@@ -27,17 +27,13 @@ from lilbee.providers.sdk_backend import (
     LlmSdkBackend,
     RerankRequest,
 )
-from lilbee.runtime.asyncio_loop import request_loop
 from tests import _fake_sdk as fakes
+from tests._request_loop import run_queued_steps
 
 
 def _closes(sdk: fakes.FakeSdk) -> int:
     """How often the SDK stream was closed, once the request loop ran all that was queued."""
-
-    async def last_in_line() -> None:
-        """The loop runs in order, so this ends after each earlier close."""
-
-    request_loop.run(last_in_line())
+    run_queued_steps()
     return sdk.stream_closes
 
 
