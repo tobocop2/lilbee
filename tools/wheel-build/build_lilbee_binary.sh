@@ -205,6 +205,10 @@ ONEFILE_BUILD_KEY=${ONEFILE_BUILD_KEY%.exe}
 # huggingface_hub loads its utils submodules lazily from a name table, which
 # Nuitka cannot follow. Without the whole package, scan_cache_dir is missing.
 #
+# The compiled part of pyarrow imports pyarrow.acero by name when it joins or
+# groups a table, which Nuitka cannot follow. Without the module, an export
+# stops with ModuleNotFoundError.
+#
 # lilbee finds its engines by walking the engines package and importing each
 # module by a computed name, which Nuitka cannot follow either.
 #
@@ -253,6 +257,7 @@ uv run --no-sync python -m nuitka \
     --include-package=hf_xet \
     --include-package=huggingface_hub \
     --include-package=filelock \
+    --include-module=pyarrow.acero \
     --include-package=lilbee.providers.fleet.engines \
     --include-distribution-metadata=lilbee \
     --include-distribution-metadata=liter-llm \

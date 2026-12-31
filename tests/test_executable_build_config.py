@@ -10,6 +10,7 @@ import types
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import pyarrow
 import pytest
 import yaml
 
@@ -181,6 +182,96 @@ def test_a_narrowed_release_run_publishes_nothing() -> None:
     assert unguarded == [], f"these steps can publish when only_asset is set: {unguarded}"
     reversed_ = [step.get("name") for step in publishing if "only_asset != ''" in _step_guard(step)]
     assert reversed_ == [], f"these guards run when only_asset is set: {reversed_}"
+
+
+# The Python part of pyarrow that lilbee runs imports these too, so Nuitka follows them.
+_PYARROW_FOLLOWED = frozenset(
+    {
+        "pyarrow",
+        "pyarrow._azurefs",
+        "pyarrow._compute",
+        "pyarrow._dataset_orc",
+        "pyarrow._dataset_parquet",
+        "pyarrow._dataset_parquet_encryption",
+        "pyarrow._gcsfs",
+        "pyarrow._hdfs",
+        "pyarrow._s3fs",
+        "pyarrow.compute",
+        "pyarrow.fs",
+        "pyarrow.ipc",
+        "pyarrow.lib",
+        "pyarrow.util",
+        "pyarrow.vendored.version",
+    }
+)
+# Only a feature that lilbee does not use imports these.
+_PYARROW_UNUSED = {
+    "pyarrow.cuda": "arrays on a CUDA device",
+    "pyarrow.interchange.dataframe": "the dataframe interchange protocol",
+    "pyarrow.pandas_compat": "conversion from and to pandas",
+    "pyarrow.substrait": "Substrait query plans",
+}
+_PYARROW_IMPORT = re.compile(
+    r"^[ ]*(?:from[ ]+(pyarrow[\w.]*|\.[\w.]*)[ ]+import[ ]+(\([^)]*\)|[^\n]*)|import[ ]+([^\n]*))",
+    re.MULTILINE,
+)
+_PYARROW_DIR = Path(pyarrow.__file__).parent
+
+
+def _is_pyarrow_module(name: str) -> bool:
+    """Whether the installed wheel holds a module of this dotted name."""
+    path = _PYARROW_DIR.joinpath(*name.split(".")[1:])
+    suffixes = {found.suffix for found in path.parent.glob(f"{path.name}.*")}
+    return bool(suffixes & {".py", ".so", ".pyd"}) or (path / "__init__.py").is_file()
+
+
+def _imported_pyarrow_modules(source: str) -> set[str]:
+    """The pyarrow modules that one Cython source at the top of the package imports."""
+    modules: set[str] = set()
+    for origin, wanted, plain in _PYARROW_IMPORT.findall(source):
+        modules.update(re.findall(r"\bpyarrow[\w.]*", plain))
+        if origin:
+            base = f"pyarrow{origin}".rstrip(".") if origin.startswith(".") else origin
+            names = [f"{base}.{word}" for word in re.findall(r"\w+", wanted)]
+            modules.update([base, *filter(_is_pyarrow_module, names)])
+    return modules
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import pyarrow.acero as pac",
+        "import pyarrow as pa, pyarrow.acero",
+        "        from pyarrow.acero import Declaration",
+        "from pyarrow import Buffer, acero",
+        "from pyarrow import (\n    Buffer,\n    acero as pac,\n)",
+        "from .acero import Declaration",
+        "from . import acero",
+    ],
+)
+def test_each_form_of_an_import_shows_its_pyarrow_module(line: str) -> None:
+    assert _imported_pyarrow_modules(f"{line}\n") - {"pyarrow"} == {"pyarrow.acero"}
+
+
+def test_a_cimport_and_an_imported_class_are_no_pyarrow_module() -> None:
+    source = "from pyarrow.lib cimport Table\ncimport pyarrow.acero\nfrom pyarrow import Buffer\n"
+    assert _imported_pyarrow_modules(source) == {"pyarrow"}
+
+
+def _pyarrow_names_imported_by_compiled_code() -> set[str]:
+    """The pyarrow modules that the Cython sources in the installed wheel import."""
+    sources = [*_PYARROW_DIR.glob("*.pyx"), *_PYARROW_DIR.glob("*.pxi")]
+    assert sources, "the pyarrow wheel ships no Cython source"
+    return set().union(*(_imported_pyarrow_modules(f.read_text(encoding="utf-8")) for f in sources))
+
+
+def test_the_build_names_each_pyarrow_module_that_only_compiled_code_imports() -> None:
+    build = (_BUILD_DIR / "build_lilbee_binary.sh").read_text(encoding="utf-8")
+    named = set(re.findall(r"--include-module=(pyarrow[\w.]*)", build))
+    imported = _pyarrow_names_imported_by_compiled_code()
+
+    assert "pyarrow.acero" in imported
+    assert imported - _PYARROW_FOLLOWED - set(_PYARROW_UNUSED) == named
 
 
 def test_the_smoke_test_reads_the_skill_from_the_frozen_binary() -> None:

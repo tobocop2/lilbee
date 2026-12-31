@@ -479,7 +479,7 @@ jobs:
         id: smoke
         # End-to-end: --version, --help, server boot, /api/health version match,
         # then the core-functionality sweep (engine inference, ingest, search,
-        # ask, crawl) via tools/qa/artifact_smoke.sh.
+        # export, ask, crawl) via tools/qa/artifact_smoke.sh.
         run: |
           set -euxo pipefail
           EXE="./dist/${{ matrix.asset_name }}"
@@ -636,7 +636,7 @@ jobs:
           echo "SMOKE TEST PASSED: --version, --help, server, /api/health all green"
 
           # Core-functionality sweep: real engine inference (chat + embedding),
-          # ingest, search, RAG ask, an http-mode crawl and a browser-mode crawl.
+          # ingest, search, export, RAG ask, an http-mode crawl and a browser-mode crawl.
           # This is what keeps a binary whose bundled engine cannot start from ever attaching.
           kill $SERVER_PID 2>/dev/null || true
           wait $SERVER_PID 2>/dev/null || true
