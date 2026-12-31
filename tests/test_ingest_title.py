@@ -433,6 +433,22 @@ class TestContextualEnrichment:
             cfg.contextual_enrichment = False
         assert svc.provider.chat.call_args.kwargs["options"]["think"] is False
 
+    def test_a_blank_reply_keeps_the_bare_chunk_and_is_no_failure(self, caplog):
+        from unittest.mock import patch
+
+        from lilbee.core.config import cfg
+        from lilbee.data.extract.document import _enrich_texts
+
+        svc = self._services(reply=" \n")
+        cfg.contextual_enrichment = True
+        try:
+            with patch("lilbee.data.extract.document.get_services", return_value=svc):
+                out = _enrich_texts(["one", "two"], "doc head", "a.pdf")
+        finally:
+            cfg.contextual_enrichment = False
+        assert out == ["", ""]
+        assert "Contextual enrichment failed" not in caplog.text
+
     def test_failure_keeps_the_bare_chunk(self):
         from unittest.mock import patch
 

@@ -1040,6 +1040,10 @@ class TestExpandQuery:
         variants = get_services().searcher._llm_expand("explain pod scheduling", 3)
         assert variants == ["how do pods get scheduled", "kubernetes pod scheduling"]
 
+    def test_a_reply_with_no_answer_text_gives_no_variants(self, mock_svc):
+        mock_svc.provider.chat.return_value = _text_result("", "only reasoning")
+        assert get_services().searcher._llm_expand("explain pod scheduling", 3) == []
+
     def test_strips_list_markers_from_variants(self, mock_svc):
         """Models number their output despite the prompt; '1.' must not reach
         the BM25 arm of the variant search."""
