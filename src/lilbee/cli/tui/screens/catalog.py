@@ -1237,13 +1237,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         tab, board = self._active_tab_id(), self._fit
         spent = board.budget.remaining <= 0
         chosen = self._highlighted_rows() if spent or tab in board.finished else []
-        chosen = [r for r in chosen if r.fit is None and key_of(r) not in board.chosen]
+        chosen = [r for r in chosen if key_of(r) not in board.chosen]
+        chosen = [r for r in chosen if board.chip(r, self._installed_ref_of) is None]
         shown: list[LocalCatalogRow] = []
         sections: list[list[LocalCatalogRow]] = []
         if not spent:
             shown = [r for r in self._rows_in_front() if key_of(r) not in board.shown]
-            sections = self._judged_sections(tab)
-            sections = [s for s in sections if board.needs_lead(s, self._installed_ref_of)]
+            shown = [r for r in shown if not board.answered(r)]
+            sections = [
+                board.lead_rows(s, self._installed_ref_of) for s in self._judged_sections(tab)
+            ]
         chosen_work = work_for(chosen, [], self._installed_ref_of)
         shown_work = work_for(shown, sections, self._installed_ref_of)
         if chosen_work or shown_work:

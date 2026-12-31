@@ -140,23 +140,60 @@ def test_changed_facts_drop_every_answer() -> None:
 
 
 @pytest.mark.parametrize(
-    ("rows", "needs"),
+    ("rows", "answers", "to_ask"),
     [
-        ([_row("a", _FITS), _row("b")], False),
-        ([_row("a", _REFUSED), _row("b")], True),
-        ([_row("a", _REFUSED), _row("b", _REFUSED)], False),
-        ([_row("asked"), _row("b", _FITS)], False),
-        ([_row("remote", catalog_model=None), _row("here", installed=True)], False),
+        ([_row("a"), _row("b")], {}, "a b"),
+        ([_row("a"), _row("b")], {"a": _FITS}, ""),
+        ([_row("a"), _row("b")], {"b": _FITS}, "a"),
+        ([_row("a"), _row("b")], {"a": _REFUSED}, "b"),
+        ([_row("a"), _row("b")], {"a": _REFUSED, "b": _REFUSED}, ""),
+        ([_row("a"), _row("b"), _row("c")], {"a": _REFUSED, "b": _FITS}, ""),
+        ([_row("a"), _row("b")], {"a": None, "b": _FITS}, ""),
+        ([_row("a", _FITS), _row("b")], {}, "a b"),
+        ([_row("remote", catalog_model=None), _row("here", installed=True)], {}, ""),
     ],
-    ids=["leads", "open-behind-refused", "none-left", "asked-without-answer", "nothing-to-ask"],
+    ids=[
+        "none-asked",
+        "leads",
+        "open-before-one-that-runs",
+        "open-behind-refused",
+        "none-left",
+        "one-that-runs-behind-refused",
+        "asked-without-answer",
+        "old-chip-on-the-row",
+        "nothing-to-ask",
+    ],
 )
-def test_a_section_needs_work_until_a_row_that_runs_leads(
-    rows: list[LocalCatalogRow], needs: bool
+def test_a_section_is_asked_until_a_row_that_runs_leads(
+    rows: list[LocalCatalogRow], answers: dict[str, FitChip | None], to_ask: str
 ) -> None:
+    """The answers count, and not the chips that an earlier paint left on the rows."""
     board = FitBoard()
-    board.record(key_of(_row("asked")), None)
+    for name, answer in answers.items():
+        board.record(key_of(_row(name)), answer)
 
-    assert board.needs_lead(rows, lambda r: "f" if r.installed else None) is needs
+    open_rows = board.lead_rows(rows, lambda r: "f" if r.installed else None)
+
+    assert _names(open_rows) == to_ask
+
+
+def test_a_row_counts_as_answered_only_with_an_answer() -> None:
+    board = FitBoard()
+    board.record(key_of(_row("a")), _FITS)
+    board.record(key_of(_row("b")), None)
+
+    assert [board.answered(_row(name)) for name in "abc"] == [True, False, False]
+
+
+def test_a_refusal_kept_from_before_is_asked_again_with_the_rows_behind_it() -> None:
+    board = FitBoard()
+    board.renew(_kept(largest_file=2 * _GB))
+    large = make_test_catalog_model(hf_repo="org/large", size_gb=4.0)
+    rows = [_row("large", catalog_model=large), _row("open")]
+    assert board.chip(rows[0], _not_installed) is not None
+
+    assert _names(board.lead_rows(rows, _not_installed)) == "large open"
+    assert _names(board.lead_rows(rows[:1], _not_installed)) == ""
 
 
 def _arranged(rows: list[LocalCatalogRow], held: frozenset[tuple[str, str]]) -> str:

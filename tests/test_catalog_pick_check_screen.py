@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -38,12 +39,15 @@ from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, KeptFits
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitChip, FitLevel
-from tests._async_wait import laid_out, wait_until
+from tests._async_wait import comes, laid_out, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, settle_workers
 
 _FITS = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.FITS))
 _TOO_BIG = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.WONT_RUN, "No room."))
 _BROKEN = FileAnswer(LoadVerdict(LoadAnswer.REFUSED, "bad"), FitChip(FitLevel.WONT_RUN, "Broken."))
+_FIRST_PICK = pytest.mark.parametrize(
+    "first", [_FITS, _TOO_BIG, NO_ANSWER], ids=["runs", "does-not-run", "no-answer"]
+)
 
 
 @dataclass
@@ -665,6 +669,179 @@ async def test_the_list_judges_the_row_under_its_cursor(
         await pilot.press("G")
 
         assert await wait_until(pilot, lambda: "org/e" in judge.asked)
+
+
+@pytest.fixture
+def many_picks(judge: _Judge, families: list[ModelFamily]) -> list[ModelFamily]:
+    """More chat picks than the screen shows, "a" and "b" first, and one embedding pick."""
+    families[2:] = [_family(f"p{n}", 3000 + n) for n in range(32)]
+    families.append(_family("e", 1, ModelTask.EMBEDDING))
+    return families
+
+
+async def _list_during_the_check(
+    pilot: Pilot, judge: _Judge, screen: CatalogScreen, held: str = "a"
+) -> None:
+    """Open the list, until no card shows, while the pick *held* waits for its answer."""
+    await _asked(pilot, judge, held)
+    await pilot.press("v")
+    grid = _grid(screen)
+    assert grid is not None
+    assert await wait_until(pilot, lambda: not screen._grid_view and not grid.rows_on_screen())
+
+
+async def _check_ends(pilot: Pilot, judge: _Judge, screen: CatalogScreen) -> None:
+    """The check ends, and asks again only for a pick that got no answer: once."""
+
+    def asked_too_often() -> list[str]:
+        allowed = {repo: 1 + (answer is NO_ANSWER) for repo, answer in judge.answers.items()}
+        return [r for r, n in Counter(judge.asked).items() if n > allowed.get(r, 1)]
+
+    await _judged(pilot, screen)
+    assert not await comes(pilot, lambda: bool(asked_too_often()))
+
+
+async def _go_to(pilot: Pilot, screen: CatalogScreen, tab: str) -> None:
+    screen.query_one("#catalog-tabs", TabbedContent).active = tab
+    assert await wait_until(pilot, lambda: screen._active_tab_id() == tab, timeout=30.0)
+
+
+@_FIRST_PICK
+@pytest.mark.parametrize("held", ["a", "b"])
+@pytest.mark.parametrize("step", ["stay", "sort", "tab-and-back"])
+async def test_the_check_ends_in_the_list(
+    judge: _Judge, many_picks: list[ModelFamily], first: FileAnswer, held: str, step: str
+) -> None:
+    """The hidden grid keeps its old rows, so they say nothing about what was asked."""
+    judge.answers, judge.late = {"org/a": first}, {f"org/{held}"}
+    async with _catalog() as (pilot, screen):
+        await _list_during_the_check(pilot, judge, screen, held)
+        if step == "sort":
+            await pilot.press("s")
+        elif step == "tab-and-back":
+            await _go_to(pilot, screen, "embed")
+            await _go_to(pilot, screen, "chat")
+        judge.release.set()
+
+        await _check_ends(pilot, judge, screen)
+
+
+@_FIRST_PICK
+@pytest.mark.parametrize("back", ["during-the-check", "after-the-check"])
+async def test_the_check_goes_on_when_the_grid_comes_back(
+    judge: _Judge, many_picks: list[ModelFamily], first: FileAnswer, back: str
+) -> None:
+    judge.answers, judge.late = {"org/a": first}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        await _list_during_the_check(pilot, judge, screen)
+        if back == "after-the-check":
+            judge.release.set()
+            await _judged(pilot, screen)
+        await pilot.press("v")
+        grid = _grid(screen)
+        assert grid is not None
+        judge.release.set()
+
+        def shown() -> set[str]:
+            return {r.ref for r in grid.rows_on_screen()}
+
+        assert await wait_until(
+            pilot, lambda: len(shown()) > 2 and shown() <= set(judge.asked), timeout=30.0
+        )
+        await _check_ends(pilot, judge, screen)
+
+
+@_FIRST_PICK
+async def test_the_check_of_a_second_catalog_ends(
+    judge: _Judge, many_picks: list[ModelFamily], first: FileAnswer
+) -> None:
+    judge.answers, judge.late = {"org/a": first}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        await _list_during_the_check(pilot, judge, screen)
+        await pilot.app.pop_screen()
+        judge.release.set()
+        await settle_workers(pilot)
+        judge.asked.clear()
+
+        second = CatalogScreen()
+        await pilot.app.push_screen(second)
+        assert await wait_until(pilot, lambda: second._activation_settled, timeout=30.0)
+        await _open(pilot, second, "chat")
+
+        await _check_ends(pilot, judge, second)
+        assert "org/a" in judge.asked
+
+
+async def test_a_pick_without_an_answer_gets_a_second_chance_in_the_list(
+    judge: _Judge, many_picks: list[ModelFamily]
+) -> None:
+    judge.answers, judge.late = {"org/a": NO_ANSWER}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        await _list_during_the_check(pilot, judge, screen)
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        for key in ("G", "g"):
+            await pilot.press(key)
+            await _judged(pilot, screen)
+
+        assert await wait_until(pilot, lambda: judge.asked.count("org/a") == 2, timeout=30.0)
+
+
+async def _change_setting(pilot: Pilot, judge: _Judge, answers: dict[str, FileAnswer]) -> None:
+    """Change a setting on another screen, then come back to the catalog."""
+    judge.answers, judge.facts = answers, "later"
+    judge.asked.clear()
+    await pilot.app.push_screen(ConfirmDialog("t", "b"))
+    await pilot.app.pop_screen()
+
+
+async def test_the_check_ends_in_the_list_when_a_setting_makes_the_first_pick_run(
+    judge: _Judge, many_picks: list[ModelFamily]
+) -> None:
+    judge.answers = {f.variants[0].hf_repo: NO_ANSWER for f in many_picks}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+
+        await _change_setting(pilot, judge, {})
+
+        assert await wait_until(pilot, lambda: "org/a" in judge.asked, timeout=30.0)
+        await _check_ends(pilot, judge, screen)
+
+
+async def test_a_changed_setting_asks_for_each_shown_pick_of_the_grid_once(
+    judge: _Judge, many_picks: list[ModelFamily]
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        shown = set(judge.asked)
+        assert len(shown) > 2
+
+        await _change_setting(pilot, judge, {})
+
+        assert await wait_until(pilot, lambda: shown <= set(judge.asked), timeout=30.0)
+        await _check_ends(pilot, judge, screen)
+
+
+async def test_a_changed_setting_judges_the_list_again(
+    judge: _Judge, many_picks: list[ModelFamily]
+) -> None:
+    judge.late = {"org/a"}
+    async with _catalog() as (pilot, screen):
+        await _list_during_the_check(pilot, judge, screen)
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        await _change_setting(pilot, judge, {"org/a": _TOO_BIG})
+
+        def chip() -> FitLevel | None:
+            row = next(r for r in screen._rows if r.name == "a")
+            return row.fit and row.fit.level
+
+        assert await wait_until(pilot, lambda: chip() is FitLevel.WONT_RUN, timeout=30.0)
+        await _check_ends(pilot, judge, screen)
 
 
 async def test_the_picks_show_when_the_kept_answers_cannot_be_read(
