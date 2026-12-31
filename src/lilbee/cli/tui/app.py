@@ -371,6 +371,8 @@ class LilbeeApp(App[None]):
         self._installed_screen_names: set[str] = set()
         # A download or a delete changed the installed models.
         self.models_changed_signal: Signal[None] = Signal(self, "models_changed")
+        # A download found a pick that the engine refuses.
+        self.pick_refused_signal: Signal[None] = Signal(self, "pick_refused")
         self.settings_changed_signal: Signal[tuple[str, object]] = Signal(self, "settings_changed")
         # The TUI runs until the user closes it and takes every key, a provider switch too.
         self._config_follower = follow_config_long_running(frozenset(), keeper="the TUI")

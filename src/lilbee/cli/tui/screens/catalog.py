@@ -702,6 +702,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def on_mount(self) -> None:
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
         self.app.models_changed_signal.subscribe(self, self._on_models_changed)
+        self.app.pick_refused_signal.subscribe(self, self._on_pick_refused)
         self._fetch_installed_names()
         self._fetch_families()
         # Force Chat as the initial active tab. Deliberately not
@@ -1351,8 +1352,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             self.notify(text, severity="warning")
         self._restamp_fit()
         if refused:
-            self._families_in_flight = True
-            self._fetch_families()
+            self._refetch_picks()
         self._plan_retry()
         self.call_after_refresh(self._start_fit_check)
 
@@ -2965,6 +2965,14 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             self._fit.retry_timer = None
         self._fit.retries = 0
         self._fit.reopen()
+
+    def _on_pick_refused(self, _payload: None) -> None:
+        """Read the picks again: a download found one that the engine refuses."""
+        self._refetch_picks()
+
+    def _refetch_picks(self) -> None:
+        self._families_in_flight = True
+        self._fetch_families()
 
     def _on_models_changed(self, _payload: None) -> None:
         self._fetch_installed_names()

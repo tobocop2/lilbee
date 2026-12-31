@@ -41,6 +41,7 @@ from lilbee.modelhub.fit_judge import (
     FileAnswer,
     KeptFits,
 )
+from lilbee.modelhub.pick_check import ModelNotLoadableError
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -1449,3 +1450,21 @@ async def test_the_next_failure_after_a_recovery_gets_every_wait_again(
         assert await wait_until(pilot, lambda: screen._fit.retries >= 1, timeout=30.0)
         judge.answers = {}
         assert await wait_until(pilot, lambda: screen._fit.retries == 0, timeout=30.0)
+
+
+async def test_a_pick_refused_by_a_download_leaves_the_open_catalog(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+
+        def pull(*_args: object, **_kwargs: object) -> None:
+            # As the pick list does it: a refused pick loses its place.
+            del families[0]
+            raise ModelNotLoadableError("The engine cannot load this file.")
+
+        monkeypatch.setattr("lilbee.app.models.pull_model_data", pull)
+
+        pilot.app.task_bar.start_download(make_test_catalog_model(hf_repo="org/a"))
+
+        assert await wait_until(pilot, lambda: _names(screen) == "b c d", timeout=30.0)
