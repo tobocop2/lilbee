@@ -15,7 +15,7 @@ from lilbee.cli.tui.screens.catalog import CatalogScreen
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import RemoteModel
-from tests._async_wait import wait_until
+from tests._async_wait import laid_out, wait_until
 from tests._tui_census import SurfaceApp, is_reached, open_surface, settle
 
 NINE = [f"model{i}:{i}b" for i in range(9)]
@@ -82,7 +82,7 @@ async def _tall_grid(pilot: Any, app: SurfaceApp) -> tuple[Any, ModelGrid]:
     screen = await open_surface(pilot, app)
     await wait_until(pilot, lambda: bool(_installed_grids(screen)), max_pauses=60)
     await settle(pilot)
-    grid = _installed_grids(screen)[0]
+    grid = await laid_out(pilot, _installed_grids(screen)[0])
     assert len(grid.rows) == len(NINE)
     return screen, grid
 

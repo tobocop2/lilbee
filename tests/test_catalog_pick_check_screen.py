@@ -38,7 +38,7 @@ from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, KeptFits
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitChip, FitLevel
-from tests._async_wait import wait_until
+from tests._async_wait import laid_out, wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost, settle_workers
 
 _FITS = FileAnswer(LoadVerdict(LoadAnswer.ACCEPTED), FitChip(FitLevel.FITS))
@@ -291,6 +291,7 @@ async def test_a_late_answer_does_not_move_the_row_under_the_pointer(
         grid = _grid(screen)
         assert grid is not None
         screen.set_focus(None)
+        await laid_out(pilot, grid)
         await pilot.hover(grid, offset=(grid.size.width - 5, 1))
         [pointed] = [r.name for r in grid.held_rows()]
 
@@ -332,6 +333,7 @@ async def _hold_by(
         await _hold(pilot, grid, index)
         return
     screen.set_focus(None)
+    await laid_out(pilot, grid)
     width = grid.size.width // grid.columns_per_row
     await pilot.hover(grid, offset=(width * index + 5, 1))
     assert grid.held_rows() == [grid.rows[index]]
