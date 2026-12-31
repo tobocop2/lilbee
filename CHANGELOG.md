@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
+
 The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.
 
 On a terminal 80 columns wide, the status line at the bottom is no longer cut in the middle of a word. A long model or task name ends in `…`, and the hint for Tasks shows only when the whole of it fits.
