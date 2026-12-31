@@ -6,10 +6,14 @@
 #   SMOKE_CALLS          file each subcommand is appended to (required)
 #   SMOKE_CRAWL_INDEXED  1 when the crawled page is searchable (default: 1)
 #   SMOKE_FAIL_LEG       leg that prints an error on stdout and exits 3
-#                        (search, ask, cache-ask, crawl, browser or browser-search; default: none).
+#                        (search, export-jsonl, export-parquet, import, export-imported, ask,
+#                        cache-ask, crawl, browser or browser-search; default: none).
 #                        cache-ask-error and cache-ask-empty make the ask from the cache
 #                        folders exit 0 with an error line or with no output.
 #   SMOKE_ASK_MODELS     file that gets one line per ask: what its models folder holds (required)
+#   SMOKE_JSONL_ROWS     what the JSONL export holds: page (the right row), none, doubled,
+#                        no-source or no-text (default: page)
+#   SMOKE_PARQUET_ROWS   the same for the library that the parquet file was imported into
 #   SMOKE_NO_BROWSER      1 when a browser-mode add ignores the setting and
 #                        installs no Chromium (default: 0)
 #   SMOKE_BROWSER_INDEXED  1 when the browser-mode crawl is searchable (default: 1)
@@ -21,7 +25,9 @@
 
 set -euo pipefail
 
+data_dir=""
 if [ "${1:-}" = "--data-dir" ]; then
+  data_dir="$2"
   shift 2
 fi
 json=0
@@ -32,7 +38,7 @@ fi
 sub="${1:-}"
 shift || true
 
-echo "${sub} $* [render=${LILBEE_CRAWL_RENDER_MODE:-}]" >> "${SMOKE_CALLS:?SMOKE_CALLS is required}"
+echo "${sub} $* [render=${LILBEE_CRAWL_RENDER_MODE:-}] [data-dir=${data_dir}]" >> "${SMOKE_CALLS:?SMOKE_CALLS is required}"
 
 # The real CLI prints its errors on stdout, which is what the captured legs
 # discard when the command substitution takes the script down with it.
@@ -103,6 +109,25 @@ case "${sub}" in
     : > "${SMOKE_PULL_READY:?SMOKE_PULL_READY is required}"
     [ "${SMOKE_PULL:-progress}" != dies ] || exit 1
     exec tail -f /dev/null
+    ;;
+  export)
+    row='{"source": "smoke-doc.md", "page": 1, "text": "calibrated to 432 megahertz"}'
+    case "${1:?export needs a path}" in
+      */imported.jsonl) fail_leg export-imported; rows="${SMOKE_PARQUET_ROWS:-page}" ;;
+      *.jsonl) fail_leg export-jsonl; rows="${SMOKE_JSONL_ROWS:-page}" ;;
+      *) fail_leg export-parquet; rows=page ;;
+    esac
+    case "${rows}" in
+      page) printf '%s\n' "${row}" ;;
+      none) ;;
+      doubled) printf '%s\n%s\n' "${row}" "${row}" ;;
+      no-source) printf '%s\n' "${row/smoke-doc.md/}" ;;
+      no-text) printf '%s\n' "${row/432 megahertz/}" ;;
+    esac > "$1"
+    ;;
+  import)
+    fail_leg import
+    [ -s "${1:?import needs a path}" ]
     ;;
   ask)
     # Record what the models folder holds, so a test sees which ask ran from

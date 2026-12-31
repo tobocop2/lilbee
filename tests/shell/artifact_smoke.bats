@@ -39,6 +39,7 @@ smoke() {
   SMOKE_NO_BROWSER="${SMOKE_NO_BROWSER:-0}" SMOKE_BROWSER_URL_ONLY="${SMOKE_BROWSER_URL_ONLY:-0}" \
   SMOKE_CURL_CALLS="${CURL_CALLS}" SMOKE_RESOLVE_FAILS="${SMOKE_RESOLVE_FAILS:-0}" \
   SMOKE_CURL_EXIT="${SMOKE_CURL_EXIT:-}" SLEEP_LOG="${SLEEPS}" \
+  SMOKE_JSONL_ROWS="${SMOKE_JSONL_ROWS:-page}" SMOKE_PARQUET_ROWS="${SMOKE_PARQUET_ROWS:-page}" \
   SMOKE_PULL="${SMOKE_PULL:-progress}" SMOKE_PULL_DIR="${FIXTURE}/pull-dir" \
   SMOKE_PULL_PID="${FIXTURE}/pull-pid" SMOKE_PULL_READY="${FIXTURE}/pull-ready" \
   SMOKE_HUB_RESOLVE_FAILS="${SMOKE_HUB_RESOLVE_FAILS:-0}" DOWNLOAD_TIMEOUT="${DOWNLOAD_TIMEOUT:-5}" \
@@ -60,15 +61,15 @@ old_leg() {
 
 # The error the CLI printed reaches the log as a line of its own, rather than
 # inside the `set -x` trace of the assignment that swallowed it.
-printed_as_output() {
-  printf '%s\n' "$1" | grep -q '^Error: the search leg'
+printed_as_output() {  # output leg
+  printf '%s\n' "$1" | grep -q "^Error: the ${2} leg"
 }
 
 @test "control: the old leg names neither the failing leg nor its exit code" {
   run old_leg
   [ "$status" -ne 0 ]
   [[ "$output" != *"FAIL: search exited"* ]]
-  ! printed_as_output "$output"
+  ! printed_as_output "$output" search
 }
 
 @test "every leg runs and the gate passes" {
@@ -78,7 +79,7 @@ printed_as_output() {
   [[ "$(cat "${CALLS}")" == *"search blue quartz resonator"* ]]
   [[ "$(cat "${CALLS}")" == *"ask What frequency"* ]]
   [[ "$(cat "${CALLS}")" == *"add https://example.com"* ]]
-  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, export, ask"* ]]
 }
 
 @test "a crawled page that is not searchable fails the gate" {
@@ -98,8 +99,62 @@ printed_as_output() {
 @test "a failing search leg prints the error the CLI printed, then fails" {
   SMOKE_FAIL_LEG=search run smoke
   [ "$status" -eq 1 ]
-  printed_as_output "$output"
+  printed_as_output "$output" search
   [[ "$output" == *"FAIL: search exited 3"* ]]
+}
+
+@test "the gate exports both formats and imports the parquet file" {
+  run smoke
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^export .*/pages\.jsonl ' "${CALLS}")" -eq 1 ]
+  [ "$(grep -c '^export .*/pages\.parquet ' "${CALLS}")" -eq 1 ]
+  [ "$(grep -c '^import .*/pages\.parquet ' "${CALLS}")" -eq 1 ]
+}
+
+data_dir_of() {  # command file
+  sed -n "s|^${1} .*/${2} .*\\[data-dir=\\(.*\\)\\]\$|\\1|p" "${CALLS}"
+}
+
+@test "the parquet file goes into a library of its own, and that library is exported" {
+  run smoke
+  [ "$status" -eq 0 ]
+  exported="$(data_dir_of export pages.parquet)"
+  imported="$(data_dir_of import pages.parquet)"
+  [ -n "${exported}" ]
+  [ -n "${imported}" ]
+  [ "${imported}" != "${exported}" ]
+  [ "$(data_dir_of export imported.jsonl)" = "${imported}" ]
+}
+
+@test "an export or an import that fails prints its error, then fails the gate" {
+  while read -r leg name; do
+    SMOKE_FAIL_LEG="${leg}" run smoke < /dev/null
+    [ "$status" -eq 1 ]
+    printed_as_output "$output" "${leg}"
+    [[ "$output" == *"FAIL: ${name} exited 3"* ]]
+    [[ "$output" != *"ARTIFACT SMOKE PASSED"* ]]
+  done <<'LEGS'
+export-jsonl JSONL export
+export-parquet parquet export
+import parquet import
+export-imported export after the import
+LEGS
+}
+
+@test "an export with the wrong rows fails the gate" {
+  while read -r rows message; do
+    SMOKE_JSONL_ROWS="${rows}" run smoke < /dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL: the JSONL export ${message}"* ]]
+    SMOKE_PARQUET_ROWS="${rows}" run smoke < /dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL: the parquet export ${message}"* ]]
+  done <<'ROWS'
+none holds 0 rows, not 1
+doubled holds 2 rows, not 1
+no-source does not name its source
+no-text lost the page text
+ROWS
 }
 
 @test "a failing ask leg prints the error the CLI printed, then fails" {
@@ -177,7 +232,7 @@ printed_as_output() {
   [ "$(grep -c 'render=browser' "${CALLS}")" -ge 1 ]
   [ "$(grep -c '^add https://.*render=browser' "${CALLS}")" -eq 1 ]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=]"* ]]
-  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, browser crawl"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, export, ask, browser crawl"* ]]
 }
 
 @test "a browser-mode crawl that cannot start fails the gate with its error" {
@@ -308,7 +363,7 @@ probes_of() {  # host
   SMOKE_RESOLVE_FAILS=always run smoke
   [ "$status" -eq 0 ]
   [[ "$output" == *"::warning::"*"example.com"* ]]
-  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, crawl skipped: example.com did not resolve"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, export, ask, crawl skipped: example.com did not resolve"* ]]
   [[ "$output" != *"browser crawl"* ]]
   [[ "$(cat "${CALLS}")" != *"add https://"* ]]
 }
@@ -370,7 +425,7 @@ probes_of() {  # host
   [ "$(probes_of example.com)" -eq 3 ]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=]"* ]]
   [[ "$(cat "${CALLS}")" == *"add https://example.com [render=browser]"* ]]
-  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask, browser crawl"* ]]
+  [[ "$output" == *"ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, export, ask, browser crawl"* ]]
   [[ "$output" != *"::warning::"* ]]
 }
 

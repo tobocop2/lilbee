@@ -2,9 +2,9 @@
 # Core-functionality gate for a built lilbee artifact (standalone executable or
 # an installed wheel's entrypoint). Drives the user-facing surface end to end:
 # bundled extras (self-check-extras), engine inference
-# (self-check: chat + embedding), document ingest + search, a RAG ask, an ask
-# that finds the chat model by scanning the HuggingFace cache alone, an
-# http-mode crawl, a browser-mode crawl that proves the frozen binary loads
+# (self-check: chat + embedding), document ingest + search, an export in both
+# dataset formats, a RAG ask, an ask that finds the chat model by scanning the
+# HuggingFace cache alone, an http-mode crawl, a browser-mode crawl that proves the frozen binary loads
 # the crawler's native library and starts Chromium, and a model download that
 # proves the download child starts. Models come from a pre-populated models
 # directory (the ci-models mirror in CI); only the download leg contacts
@@ -105,6 +105,32 @@ search_out=$("${exe}" --data-dir "${data_dir}" search "blue quartz resonator") |
 echo "${search_out}"
 [ "${rc}" -eq 0 ] || { echo "FAIL: search exited ${rc}" >&2; exit 1; }
 echo "${search_out}" | grep -qi "quartz" || { echo "FAIL: search returned no quartz hit" >&2; exit 1; }
+
+# Leg 2b: export the library in both dataset formats and check the rows. The
+# JSONL file is read as it is. The parquet file goes through an import into a
+# fresh library, whose JSONL export must hold the same row.
+run_leg() {  # name command...
+  local name="$1" out rc=0
+  shift
+  out=$("$@") || rc=$?
+  echo "${out}"
+  [ "${rc}" -eq 0 ] || { echo "FAIL: ${name} exited ${rc}" >&2; exit 1; }
+}
+assert_marker_row() {  # name file
+  local rows
+  cat "$2"
+  rows=$(grep -c '' "$2" || true)
+  [ "${rows}" -eq 1 ] || { echo "FAIL: ${1} holds ${rows} rows, not 1" >&2; exit 1; }
+  grep -q 'smoke-doc\.md' "$2" || { echo "FAIL: ${1} does not name its source" >&2; exit 1; }
+  grep -q '432 megahertz' "$2" || { echo "FAIL: ${1} lost the page text" >&2; exit 1; }
+}
+run_leg "JSONL export" "${exe}" --data-dir "${data_dir}" export "${work}/pages.jsonl"
+assert_marker_row "the JSONL export" "${work}/pages.jsonl"
+run_leg "parquet export" "${exe}" --data-dir "${data_dir}" export "${work}/pages.parquet"
+run_leg "parquet import" "${exe}" --data-dir "${work}/import-data" import "${work}/pages.parquet"
+run_leg "export after the import" \
+  "${exe}" --data-dir "${work}/import-data" export "${work}/imported.jsonl"
+assert_marker_row "the parquet export" "${work}/imported.jsonl"
 
 # Leg 3: RAG ask through the real chat engine. Asserts the pipeline produces
 # an answer, not the answer's content: a 0.6B model quoting the document is
@@ -255,4 +281,4 @@ fi
 skipped=""
 [ "${crawl}" = "off" ] && skipped=" (extras and crawl skipped)"
 [ "${crawl}" = "skip" ] && skipped=", crawl skipped: ${crawl_host} did not resolve"
-echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, ask${browser}${skipped}${download}"
+echo "ARTIFACT SMOKE PASSED: extras, self-check, ingest, search, export, ask${browser}${skipped}${download}"

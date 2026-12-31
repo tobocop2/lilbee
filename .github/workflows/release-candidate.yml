@@ -235,7 +235,7 @@ jobs:
 
   # PyPI-channel gate: install the built lilbee wheel plus the cpu engine wheel
   # exactly like a pip user would, then run the core-functionality sweep
-  # (engine inference, ingest, search, ask, crawl) against the installed tree.
+  # (engine inference, ingest, search, export, ask, crawl) against the installed tree.
   smoke-wheels:
     needs: [resolve, build-default-wheels, build-multigpu]
     if: ${{ !cancelled() && needs.build-default-wheels.result == 'success' }}

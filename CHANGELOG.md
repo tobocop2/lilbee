@@ -178,6 +178,8 @@ The `.gitignore` in a project's `.lilbee` folder now leaves out `exports/` too, 
 
 When lilbee cannot write to the library, because its folder is read-only or its lock file cannot be made or opened, `remove`, `add`, `sync`, `rebuild`, `memory add` and `wiki wipe` now say so in one plain error. So do their MCP tools and HTTP routes, and `/delete` and `/remember` in the terminal app. Over HTTP the status is 409. `add`, `sync` and `rebuild` stream their progress, so they send the error as an event instead. The text that an MCP or HTTP client gets names no folder of the server. A wiki wipe also checks for a full disk before it deletes a page, so a refused wipe keeps your pages.
 
+In the standalone executable, `lilbee export` now writes the parquet or JSONL file. Before, it stopped with an error about a missing `pyarrow.acero` module, and so did `/export` and the export over HTTP and MCP.
+
 When an export fails on Windows, the error now shows the path as you write it. Before, each backslash in it was doubled.
 
 The engines that lilbee starts on your computer now ask for a key. lilbee makes a new key each time it starts them and sends it by itself, so you set nothing. mistral.rs and the model server that Lemonade starts do not ask for the key.
