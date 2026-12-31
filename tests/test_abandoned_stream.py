@@ -18,6 +18,7 @@ import pytest
 from lilbee.providers.backends.liter_llm import backend as sdk_backend
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
 from lilbee.providers.fleet import client as fleet_client
+from lilbee.providers.fleet import provider as fleet_provider
 from lilbee.providers.fleet import request_transport
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.provider import _ReservedStream
@@ -255,6 +256,22 @@ def test_a_collection_under_a_lock_of_the_count_hangs_no_thread(
     thread.join(_LIMIT_S)
     assert not thread.is_alive()
     assert client.wait_idle(_LIMIT_S), "the count never went down"
+
+
+def test_a_collected_reservation_asks_nobody_for_its_loop(
+    client: LlamaServerClient, monkeypatch
+) -> None:
+    """The owner of the loop gives it out under a lock that the interrupted thread can hold."""
+    own = BackgroundLoop("test-reservation-loop")
+    monkeypatch.setattr(fleet_provider, "request_loop", own)
+    stream = _reserved(client)
+    asked: list[None] = []
+    monkeypatch.setattr(own, "get", lambda: asked.append(None))
+    del stream
+    gc.collect()
+    released = client.wait_idle(_LIMIT_S)
+    own.shutdown(1.0)
+    assert (asked, released) == ([], True)
 
 
 def test_a_closed_stream_ends_its_prefill_reading_and_its_clock_on_the_loop(
