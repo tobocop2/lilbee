@@ -253,3 +253,31 @@ def test_a_cloud_row_counts_as_a_match(search: str, says_none: bool) -> None:
 
     expected = msg.CATALOG_NO_MATCH.format(query=search) if says_none else ""
     assert screen._no_match_note() == expected
+
+
+async def test_a_search_whose_only_match_is_installed_claims_no_loaded_count(monkeypatch) -> None:
+    _listing(monkeypatch)
+    repo = "a/zebra-GGUF"
+    # Installed, and in no HuggingFace answer, so the only match is the installed row.
+    stub_hf_listing(monkeypatch, {})
+    manager = get_services().model_manager
+    monkeypatch.setattr(manager, "list_native_identities", lambda: frozenset({repo}))
+    monkeypatch.setattr(manager, "installed_entries", lambda: [_row(repo)])
+    # Tall enough that a banner above the grid does not push the search prompt out of view.
+    async with _App().run_test(size=(80, 40)) as pilot:
+        screen = CatalogScreen()
+        await pilot.app.push_screen(screen)
+        await pilot.press("2")
+        await open_filter(pilot)
+        await pilot.press(*"zebra")
+        cta = msg.CATALOG_SEARCH_HF_CTA.format(query="zebra")
+        shown = await wait_until(
+            pilot,
+            lambda: cta in _screen_text(screen) and "installed" in _screen_text(screen),
+            timeout=_SCREEN_TIMEOUT,
+        )
+        assert shown, _screen_text(screen)
+        await settle_workers(pilot)
+        assert "models loaded" not in _screen_text(screen)
+        # No empty box stands where the count line would be.
+        assert not screen._grid_container.query(".scroll-hint")

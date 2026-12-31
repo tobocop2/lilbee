@@ -1683,8 +1683,8 @@ async def test_spinner_tick_updates_the_loading_more_hint() -> None:
         screen._activation_settled = True
         screen._active_tab_id_cache = "chat"
         screen._grid_view = True
-        # The hint mounts via the compose cascade, which needs more than one
-        # tick on the slower runners.
+        screen._refresh_grid_ctas(hf_count=1)
+        # The hint mounts more than one tick later on the slower runners.
         await wait_until(pilot, lambda: bool(screen.query("#grid-chat .scroll-hint")))
         hint = screen.query_one("#grid-chat .scroll-hint", Static)
 
