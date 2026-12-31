@@ -1020,13 +1020,13 @@ def test_chat_stream_forwards_caller_timeout() -> None:
     """A caller deadline must reach the streaming request, not be silently dropped."""
     client = _client()
     seen: dict[str, object] = {}
-    real_stream = client._http.stream
+    real_build = client._http.build_request
 
-    def _spy_stream(method, url, **kwargs):
+    def _spy_build(method, url, **kwargs):
         seen["timeout"] = kwargs.get("timeout")
-        return real_stream(method, url, **kwargs)
+        return real_build(method, url, **kwargs)
 
-    client._http.stream = _spy_stream  # type: ignore[method-assign]
+    client._http.build_request = _spy_build  # type: ignore[method-assign]
     list(client.chat([{"role": "user", "content": "hi"}], stream=True, timeout=7.5))
     assert seen["timeout"] == 7.5
 

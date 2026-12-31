@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 import gc
 import json
+import queue
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -25,6 +27,7 @@ from lilbee.runtime.asyncio_loop import BackgroundLoop, request_loop
 from lilbee.runtime.sleep_hold import NullBackend, SleepHold
 from tests import _fake_sdk as fakes
 from tests._chat_turn_rig import chat_client, engine, stream_frame
+from tests._exit_probe import assert_probe_exits
 
 _LIMIT_S = 10.0
 
@@ -283,3 +286,57 @@ def test_a_closed_stream_ends_its_prefill_reading_and_its_clock_on_the_loop(
         assert client.wait_idle(_LIMIT_S)
     loop_thread = request_loop._thread.name
     assert seen == [("clock", loop_thread), (None, loop_thread)]
+
+
+_HALF_READ_AT_EXIT = """
+import os, sys, threading
+import httpx
+from tests._chat_turn_rig import chat_client
+
+real_close = httpx.Response.close
+
+def close(self, ending=sys.is_finalizing, write=os.write):
+    if ending():
+        write(1, b"closed while Python ends")
+    real_close(self)
+
+httpx.Response.close = close
+question = [{{"role": "user", "content": "Where are the seedlings?"}}]
+stream = chat_client({url!r}).{call}
+assert next(stream) == "first"
+"""
+
+_ROUTES = {
+    "items": "chat_stream_items(question, cancel=threading.Event())",
+    "text": "chat(question, stream=True)",
+}
+
+
+@pytest.mark.parametrize("route", _ROUTES)
+def test_a_half_read_answer_is_not_closed_while_python_ends(tmp_path: Path, route: str) -> None:
+    """httpx makes a timedelta at a close, which crashes Python 3.13 once its modules are gone."""
+    frames = [stream_frame({"content": word}) for word in ("first", "second")]
+    with engine(*frames) as url:
+        probe = _HALF_READ_AT_EXIT.format(url=url, call=_ROUTES[route])
+        assert_probe_exits(probe, tmp_path, "")
+
+
+@pytest.mark.parametrize("route", ["items", "text"])
+def test_an_abandoned_answer_is_closed_on_the_request_loop(
+    client: LlamaServerClient, monkeypatch, route: str
+) -> None:
+    closers: queue.SimpleQueue[str] = queue.SimpleQueue()
+    real_close = httpx.Response.close
+
+    def close(self: httpx.Response) -> None:
+        if closing:
+            closers.put(threading.current_thread().name)
+        real_close(self)
+
+    closing = False
+    monkeypatch.setattr(httpx.Response, "close", close)
+    stream = _chat(client) if route == "items" else client.chat(_QUESTION, stream=True)
+    assert next(stream) == "first"
+    closing = True
+    stream.close()
+    assert closers.get(timeout=_LIMIT_S) == request_loop._thread.name

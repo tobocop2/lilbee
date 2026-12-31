@@ -1566,17 +1566,9 @@ class LlamaServerClient:
         ended = False
         bounded: httpx.Request | None = None
         try:
-            with (
-                self._track(),
-                self._http.stream(
-                    "POST",
-                    _CHAT_PATH,
-                    json={**payload, "stream": True},
-                    timeout=timeout,
-                    extensions=_streaming_under(None),
-                ) as resp,
-            ):
-                self._raise_for_status(resp)
+            with self._track(), stream_ends(request_loop.get()) as ends:
+                resp = self._open_answer({**payload, "stream": True}, timeout=timeout)
+                ends.callback(resp.close)
                 bounded = self._bound_body(resp)
                 for line in self._body_lines(resp):
                     self._raise_on_stream_error(line)
@@ -2007,16 +1999,28 @@ class LlamaServerClient:
         stop = EitherSet(cancel, self._closing)
         return retry_on_gateway_error(send, closing=stop, kinds=_CHAT_RETRY_KINDS)
 
-    @contextlib.contextmanager
-    def _answering_stream(
-        self, payload: dict[str, Any], cancel: CancelSignal | None = None
-    ) -> Iterator[httpx.Response]:
-        """One open chat stream whose status is not an error."""
-        with self._http.stream(
-            "POST", _CHAT_PATH, json=payload, extensions=_streaming_under(cancel)
-        ) as resp:
+    def _open_answer(
+        self,
+        payload: dict[str, Any],
+        cancel: CancelSignal | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    ) -> httpx.Response:
+        """One open chat stream whose status is not an error; the caller closes it.
+
+        The caller gives the close to ``stream_ends``, so none runs while Python ends:
+        there the datetime that httpx makes at a close crashes Python 3.13.
+        """
+        extensions = _streaming_under(cancel)
+        request = self._http.build_request(
+            "POST", _CHAT_PATH, json=payload, timeout=timeout, extensions=extensions
+        )
+        resp = self._http.send(request, stream=True)
+        try:
             self._raise_for_status(resp)
-            yield resp
+        except BaseException:
+            resp.close()
+            raise
+        return resp
 
     def chat_stream_items(
         self,
@@ -2126,37 +2130,34 @@ class LlamaServerClient:
                     payload, messages, tools, tool_choice, options, stream=True, cancel=cancel
                 )
                 ends.callback(_close_watch, watch)
-                with contextlib.ExitStack() as opened:
-                    # A gateway error has no frame, so a stream is opened again before its first.
-                    resp = self._until_answered(
-                        lambda: opened.enter_context(self._answering_stream(payload, cancel)),
-                        cancel,
-                    )
-                    bounded = self._bound_body(resp)
-                    for line in self._body_lines(resp):
-                        self._raise_on_stream_error(line)
-                        if on_prefill is not None:
-                            progress = _prefill_progress(line)
-                            if progress is not None:
-                                prefilling = True
-                                on_prefill(progress)
-                        for item in _parse_sse_stream_items(
-                            line, splitter, self._profile.reasoning_field, self._lift_reasoning
-                        ):
-                            if prefilling and on_prefill is not None:
-                                # The first real frame proves prefill is over.
-                                prefilling = False
-                                on_prefill(None)
-                            started = True
-                            ended |= isinstance(item, StreamFinish)
-                            _watch_item(watch, item, line)
-                            yield item
-                        ended |= _is_done_line(line)
-                    for item in splitter.finish():
+                # A gateway error has no frame, so a stream is opened again before its first.
+                resp = self._until_answered(lambda: self._open_answer(payload, cancel), cancel)
+                ends.callback(resp.close)
+                bounded = self._bound_body(resp)
+                for line in self._body_lines(resp):
+                    self._raise_on_stream_error(line)
+                    if on_prefill is not None:
+                        progress = _prefill_progress(line)
+                        if progress is not None:
+                            prefilling = True
+                            on_prefill(progress)
+                    for item in _parse_sse_stream_items(
+                        line, splitter, self._profile.reasoning_field, self._lift_reasoning
+                    ):
+                        if prefilling and on_prefill is not None:
+                            # The first real frame proves prefill is over.
+                            prefilling = False
+                            on_prefill(None)
                         started = True
+                        ended |= isinstance(item, StreamFinish)
+                        _watch_item(watch, item, line)
                         yield item
-                    _raise_if_cut(started=started, ended=ended)
-                    _report_finished(watch, ())
+                    ended |= _is_done_line(line)
+                for item in splitter.finish():
+                    started = True
+                    yield item
+                _raise_if_cut(started=started, ended=ended)
+                _report_finished(watch, ())
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=started, bounded=bounded)
             raise

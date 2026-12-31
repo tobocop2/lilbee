@@ -26,6 +26,8 @@ When the disk is full, a command that changes the library now says so, names the
 
 When the engine fails to load, the terminal app now suggests another model only if another model can help. A wrong `LILBEE_LLAMA_SERVER_PATH` now says how to repair it.
 
+On Python 3.13, a script that uses lilbee as a library no longer crashes at its end when it left an answer of a local engine half read.
+
 A chat no longer stops answering until you start lilbee again. Before, this could happen when lilbee cleaned up an earlier answer that it had not read to its end while a new question was on its way. After that, each question waited without end. 0.6.900rc2 has this fault.
 
 A choice of an engine that cannot load a model is now refused, with the engines that can. Before, lilbee saved it and each search failed. A choice or a preferred engine that you saved before gives way to an engine that loads the model, or the role says why it has none. `lilbee status` shows that reason, and the name on a download is an engine that loads the model.
