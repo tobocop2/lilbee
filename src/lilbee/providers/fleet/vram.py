@@ -122,13 +122,22 @@ _CACHE_SIZE = 256
 _ENGINE_FIT_MARGIN_MIB = 1024
 
 
-def fit_free_bytes(headroom_bytes: float = 0) -> float:
+def usable_share_bounds_fit() -> bool:
+    """Whether the engine's fit keeps to the usable share: only one set below its default."""
+    from lilbee.core.config import Config
+
+    default = float(Config.model_fields["usable_vram_fraction"].default)
+    return usable_vram_fraction() < default
+
+
+def fit_free_bytes(headroom_bytes: float) -> float:
     """Bytes the engine's fit leaves free on a card that holds *headroom_bytes* past its share.
 
-    Never less than the engine's own margin. The launch and placement both read it, so
-    the two cannot drift.
+    The engine's own margin, or the headroom where the share bounds the fit and it is
+    larger. The launch and placement both read it, so the two cannot drift.
     """
-    return max(_ENGINE_FIT_MARGIN_MIB * MIB, headroom_bytes)
+    margin = _ENGINE_FIT_MARGIN_MIB * MIB
+    return max(margin, headroom_bytes) if usable_share_bounds_fit() else margin
 
 
 def fit_target_mib(headroom_bytes: float = 0, reserved_bytes: int = 0) -> int:

@@ -47,6 +47,7 @@ def _role_draft(plan: InstancePlan, _ref, _by, **_k) -> SimpleNamespace:
         held_bytes=0,
         checkpoint_bytes=0,
         keeps_prompts=False,
+        card_fit=planning._CardFit(),
     )
 
 

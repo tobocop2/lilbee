@@ -4,7 +4,7 @@
 
 A chat no longer stops answering until you start lilbee again. Before, this could happen when lilbee cleaned up an earlier answer that it had not read to its end while a new question was on its way. After that, each question waited without end. 0.6.900rc2 has this fault.
 
-When the engine moves layers of a chat model to system memory, it now leaves free the part of the graphics card that `usable_vram_fraction` excludes, and never less than 1 GiB. Before, it filled the card up to the last 1 GiB, whatever you set. On a card of more than 10 GiB with the default of 0.9, a model that nearly fills the card can now keep a few layers in system memory. To let the engine fill the card as before, set `usable_vram_fraction` to 1.0.
+When you set `usable_vram_fraction` below its default of 0.9 and the engine moves layers of a chat model to system memory, it now leaves free the part of the graphics card that the setting excludes. Before, it filled the card up to the last 1 GiB, whatever you set. At 0.9 and above, the engine does as before. When the setting is what limits a model, the warnings about GPU memory now tell you to raise it.
 
 A choice of an engine that cannot load a model is now refused, with the engines that can. Before, lilbee saved it and each search failed. A choice or a preferred engine that you saved before gives way to an engine that loads the model, or the role says why it has none. `lilbee status` shows that reason, and the name on a download is an engine that loads the model.
 

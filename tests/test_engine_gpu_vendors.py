@@ -872,3 +872,29 @@ def test_the_plan_that_replaces_saved_pins_leaves_out_a_role_refused_alone(
     assert list(_cards_of_roles(resolved)) == [WorkerRole.EMBED]
     monkeypatch.setattr(cfg, "placement", spec)
     assert [launch.role for launch in _plan(engines).launches] == [WorkerRole.EMBED]
+
+
+def test_the_plan_and_the_view_report_the_tight_roles_of_the_launches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    devices = [_vulkan(0, IGPU_NAME, 8, unified=True), _vulkan(1, AMD_NAME, 7, unified=True)]
+    engines, _roles = _arc_engines(tmp_path, monkeypatch, [IGPU, AMD_1], devices, 1, 1)
+    judge = planning._as_launched
+
+    def tight_chat(placement, drafts):
+        return replace(
+            judge(placement, drafts),
+            tight_roles={WorkerRole.CHAT: GIB},
+            share_bound=frozenset({WorkerRole.CHAT}),
+        )
+
+    monkeypatch.setattr(planning, "_as_launched", tight_chat)
+    view = _view_of(engines, None)
+    caplog.clear()
+    _plan(engines)
+
+    assert view.tight_roles == {WorkerRole.CHAT: GIB}
+    assert view.share_bound_roles == {WorkerRole.CHAT}
+    warned = [m for m in caplog.messages if m.startswith("Memory is tight")]
+    assert len(warned) == 1
+    assert "raise usable_vram_fraction" in warned[0]

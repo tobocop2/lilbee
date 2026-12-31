@@ -359,9 +359,57 @@ def test_the_tight_sentence_scales_by_a_binary_gib_and_never_shows_zero():
     from lilbee.providers.fleet.model_memory import tight_memory_text
 
     assert "estimated to need 1000.0 GiB more GPU memory" in tight_memory_text(
-        "the chat model", 1000 * 1024**3
+        "the chat model", 1000 * 1024**3, share_bound=False
     )
-    assert "estimated to need 0.1 GiB more GPU memory" in tight_memory_text("the chat model", 1)
+    assert "estimated to need 0.1 GiB more GPU memory" in tight_memory_text(
+        "the chat model", 1, share_bound=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("share_bound", "remedy"),
+    [(True, "raise usable_vram_fraction"), (False, "free up GPU memory")],
+)
+def test_the_tight_sentence_names_the_setting_only_where_it_limits_the_model(share_bound, remedy):
+    from lilbee.providers.fleet.model_memory import tight_memory_text
+
+    sentence = tight_memory_text("the chat model", 1024**3, share_bound=share_bound)
+
+    assert sentence.endswith(f"if it runs slowly, {remedy} or use a smaller model.")
+
+
+@pytest.mark.parametrize(
+    ("bound", "remedy"),
+    [
+        (frozenset({WorkerRole.CHAT}), "raise usable_vram_fraction"),
+        (frozenset(), "free up GPU memory"),
+    ],
+)
+def test_the_view_and_the_log_name_the_setting_for_a_share_bound_role(bound, remedy, caplog):
+    from lilbee.app.placement import _view
+    from lilbee.providers.fleet.planning import ResolvedPlacement
+
+    resolved = ResolvedPlacement(
+        devices=(),
+        instances=(),
+        unplaceable_roles=(),
+        model_refs={WorkerRole.CHAT: "org/chat.gguf"},
+        tight_roles={WorkerRole.CHAT: 1024**3},
+        share_bound_roles=bound,
+    )
+    placement = Placement(
+        instances=(),
+        unplaceable_roles=(),
+        tight_roles={WorkerRole.CHAT: 1024**3},
+        share_bound=bound,
+    )
+
+    view = _view(resolved, engines_for_all_roles(LLAMA), manual=False, spec_json=None)
+    with caplog.at_level(logging.WARNING, logger="lilbee.providers.fleet.planning"):
+        planning._log_placement_findings(placement, {WorkerRole.CHAT: "org/chat.gguf"})
+
+    assert remedy in view.tight[0].notice
+    assert remedy in caplog.text
 
 
 def test_memory_size_text_uses_mib_below_one_gib_and_gib_from_one() -> None:
@@ -397,6 +445,6 @@ def test_the_planner_logs_the_tight_sentence_and_the_co_tenant_line_as_written(c
         planning._log_placement_findings(placement, {WorkerRole.CHAT: "org/chat.gguf"})
 
     assert [r.getMessage() for r in caplog.records] == [
-        tight_memory_text("the chat model org/chat.gguf", 2 * 1024**3),
+        tight_memory_text("the chat model org/chat.gguf", 2 * 1024**3, share_bound=False),
         "chat + embed: share memory, one group loaded at a time",
     ]

@@ -133,6 +133,8 @@ class InstanceLaunch:
     ``est_host_bytes``: the readback compares that with the engine's buffers, and
     these caches are not buffers.
     """
+    share_bound: bool = field(default=False, repr=False)
+    """Whether the engine's fit moves chat layers only because of the usable share."""
     swap_extras: Mapping[str, Any] = field(default_factory=dict)
     """Keys the engine adds to its llama-swap model entry; empty for llama.cpp."""
     server_binary: str = ""
@@ -178,6 +180,7 @@ class InstanceLaunch:
             "est_unreported_bytes": self.est_unreported_bytes,
             "est_host_bytes": self.est_host_bytes,
             "est_host_cache_bytes": self.est_host_cache_bytes,
+            "share_bound": self.share_bound,
             "settings": self.settings,
             "swap_extras": dict(self.swap_extras),
             "server_binary": self.server_binary,
@@ -203,6 +206,7 @@ class InstanceLaunch:
             est_unreported_bytes=int(payload.get("est_unreported_bytes") or 0),
             est_host_bytes=int(payload.get("est_host_bytes") or 0),
             est_host_cache_bytes=int(payload.get("est_host_cache_bytes") or 0),
+            share_bound=bool(payload.get("share_bound")),
             est_vram_by_device={
                 str(k): int(v) for k, v in (payload.get("est_vram_by_device") or {}).items()
             },

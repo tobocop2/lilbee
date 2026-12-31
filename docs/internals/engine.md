@@ -206,8 +206,9 @@ flowchart LR
   `engine_params.resolve_chat_ctx`), so both paths price the cache the model's
   architecture holds. **llama-server's own fit places the layers** (`--n-gpu-layers -1`):
   lilbee keeps the window, the slot count and the cross-card placement, and sends
-  `--fit-target` per card: the part of the card's free memory past `usable_vram_fraction`
-  (never less than the engine's own 1024 MiB margin) plus the memory held for the
+  `--fit-target` per card: the engine's own 1024 MiB margin, or, where
+  `usable_vram_fraction` is below its default and the part of the card's free memory past it
+  is larger, that part; plus the memory held for the
   roles that load after chat on that card (vision, which warms on the first OCR). Embed
   and rerank warm before chat, so the card's free memory already excludes them when the
   fit runs. When full offload leaves KV room for less than a grounded

@@ -119,7 +119,11 @@ def _drafted(build):
 
     def draft(*args, **kwargs):
         return SimpleNamespace(
-            launch=build(*args, **kwargs), held_bytes=0, checkpoint_bytes=0, keeps_prompts=False
+            launch=build(*args, **kwargs),
+            held_bytes=0,
+            checkpoint_bytes=0,
+            keeps_prompts=False,
+            card_fit=planning_mod._CardFit(),
         )
 
     return draft
@@ -1813,15 +1817,17 @@ class TestBuildFleetWiring:
     @pytest.mark.parametrize(
         ("usable", "total_gib", "free_gib", "target"),
         [
-            # A tenth of the 24 GiB card stays free.
-            (0.9, 24, 24, "2458"),
-            (0.5, 24, 24, "12288"),
-            # The whole card may fill, so only the engine's own margin stays free.
+            # The default and above keep the engine's own margin.
+            (0.9, 24, 24, "1024"),
+            (0.95, 24, 24, "1024"),
             (1.0, 24, 24, "1024"),
+            # One step below the default, the part past the share stays free.
+            (0.89, 24, 24, "2704"),
+            (0.5, 24, 24, "12288"),
             # Another process holds 4 GiB: the share is of the free memory.
             (0.5, 24, 20, "10240"),
-            # A tenth of 8 GiB is under the engine margin.
-            (0.9, 8, 8, "1024"),
+            # 11% of 8 GiB is under the engine margin.
+            (0.89, 8, 8, "1024"),
         ],
     )
     def test_launch_for_chat_fit_target_leaves_free_the_part_past_the_usable_share(
@@ -1850,24 +1856,24 @@ class TestBuildFleetWiring:
     def test_launch_for_chat_fit_target_holds_back_its_own_card_only(
         self, tmp_path, monkeypatch
     ) -> None:
-        # The tenth of the card past the usable share plus the 1 GiB vision that loads
-        # after chat on this card. The 5 GiB held on card 1 is another card's and is not charged.
+        # The engine's 1024 MiB margin plus the 1 GiB vision that loads after chat
+        # on this card. The 5 GiB held on card 1 is another card's and is not charged.
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         launch, _calls = self._chat_launch(
             tmp_path, monkeypatch, num_ctx=None, after_chat={0: _GB, 1: 5 * _GB}
         )
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == "3482"
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == "2048"
 
     def test_launch_for_chat_fit_target_skips_roles_resident_before_chat(
         self, tmp_path, monkeypatch
     ) -> None:
         # 8 GiB embed and 1 GiB rerank warm before chat on its 24 GiB card, so the
-        # engine's live free memory already excludes them: only the usable share applies.
+        # engine's live free memory already excludes them: only its own margin.
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         launch, _calls = self._chat_launch(
             tmp_path, monkeypatch, num_ctx=None, reserved={0: 9 * _GB}
         )
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == "2458"
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == "1024"
 
     def test_launch_for_chat_fit_target_charges_vision_but_not_the_resident_embed(
         self, tmp_path, monkeypatch
@@ -1878,7 +1884,78 @@ class TestBuildFleetWiring:
         launch, _calls = self._chat_launch(
             tmp_path, monkeypatch, num_ctx=None, reserved={0: 11 * _GB}, after_chat={0: 3 * _GB}
         )
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == str(2458 + 3 * 1024)
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == str(1024 + 3 * 1024)
+
+    @staticmethod
+    def _launch_window_needs(monkeypatch, need_gib: float | None) -> None:
+        """Make chat's launch window need *need_gib* of card memory; None when unsized."""
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        monkeypatch.setattr(planning_mod, "plan_sizing_is_unified", lambda engine: False)
+        estimate = (
+            None
+            if need_gib is None
+            else SimpleNamespace(device_bytes=int(need_gib * _GB), host_bytes=0)
+        )
+        monkeypatch.setattr(planning_mod, "_chat_estimate", lambda *_a, **_k: estimate)
+
+    # At a share of 0.5 the fit leaves 12 of 24 GiB; at the default it leaves 1 GiB.
+    @pytest.mark.parametrize(
+        ("usable", "need_gib", "kwargs", "share_bound"),
+        [
+            (0.5, 10, {}, False),
+            (0.5, 18, {}, True),
+            (0.5, 23.5, {}, False),
+            (0.9, 18, {}, False),
+            (0.5, 18, {"cards": 2}, False),
+            (0.5, None, {}, False),
+            # 9 GiB of embed loads before chat, so 3 GiB stay under the share.
+            (0.5, 4, {"reserved": {0: 9 * _GB}}, True),
+            # 3 GiB of vision loads after chat: the target holds it, once.
+            (0.5, 10, {"reserved": {0: 3 * _GB}, "after_chat": {0: 3 * _GB}}, True),
+            (0.5, 8, {"reserved": {0: 3 * _GB}, "after_chat": {0: 3 * _GB}}, False),
+        ],
+    )
+    def test_launch_for_chat_marks_a_fit_that_only_the_usable_share_limits(
+        self, tmp_path, monkeypatch, usable, need_gib, kwargs, share_bound
+    ) -> None:
+        self._launch_window_needs(monkeypatch, need_gib)
+        launch, _calls = self._chat_launch(
+            tmp_path, monkeypatch, num_ctx=4096, usable=usable, **kwargs
+        )
+        assert launch.share_bound is share_bound
+
+    @pytest.mark.parametrize(
+        ("need_gib", "tight", "share_bound"),
+        [(10, False, False), (18, True, True), (23.5, True, False)],
+    )
+    def test_a_chat_is_tight_only_where_its_launch_window_leaves_the_card(
+        self, tmp_path, monkeypatch, need_gib, tight, share_bound
+    ) -> None:
+        self._launch_window_needs(monkeypatch, need_gib)
+        launched, _calls = self._chat_launch(tmp_path, monkeypatch, num_ctx=4096, usable=0.5)
+        device = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 24 * _GB)
+        # Placement priced chat at a wider window than the launch uses.
+        placement = Placement(
+            instances=(InstancePlan(role=WorkerRole.CHAT, devices=(0,)),),
+            unplaceable_roles=(),
+            tight_roles={WorkerRole.CHAT: _GB},
+        )
+
+        _launches, refused, as_launched = planning_mod._launches_and_refusals(
+            placement,
+            [ModelPlacementInput(WorkerRole.CHAT, 20 * _GB, engine_fits=True)],
+            {WorkerRole.CHAT: launched.model},
+            {0: device},
+            engines={WorkerRole.CHAT: LLAMA},
+            unified_budget=None,
+            chat_reservation=0,
+            capacity={0: 24 * _GB},
+            clean_box=False,
+        )
+
+        assert refused == {}
+        assert (WorkerRole.CHAT in as_launched.tight_roles) is tight
+        assert (WorkerRole.CHAT in as_launched.share_bound) is share_bound
 
     def test_launch_for_chat_carries_the_host_estimate_where_the_engine_fits(
         self, tmp_path, monkeypatch

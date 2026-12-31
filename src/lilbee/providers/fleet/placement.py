@@ -22,6 +22,7 @@ from functools import reduce
 from math import ceil, gcd
 from types import MappingProxyType
 
+from lilbee.core.config.context import active_config, config_scope
 from lilbee.providers.fleet.groups import class_roles, residency_classes
 from lilbee.providers.fleet.memory_types import MemoryKind
 from lilbee.providers.fleet.model_memory import memory_size_text
@@ -31,7 +32,11 @@ from lilbee.providers.fleet.placement_spec import (
     RolePlacement,
     TargetRefusedError,
 )
-from lilbee.providers.fleet.vram import fit_free_bytes, usable_vram_fraction
+from lilbee.providers.fleet.vram import (
+    fit_free_bytes,
+    usable_share_bounds_fit,
+    usable_vram_fraction,
+)
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, RunsOn, WorkerRole
 
 log = logging.getLogger(__name__)
@@ -177,6 +182,8 @@ class Placement:
     """Per card, the usable bytes the packer left after it charged every placed role."""
     role_refusals: dict[WorkerRole, str] = field(default_factory=dict)
     """Per role that no GPU or CPU can run, the sentence that says so."""
+    share_bound: frozenset[WorkerRole] = frozenset()
+    """The tight roles that the default usable share would not leave tight."""
 
     @property
     def co_tenants(self) -> frozenset[WorkerRole]:
@@ -278,12 +285,27 @@ def plan_placement(
     )
     instances.extend(_place_elastic(replicated, instances, remaining, class_roles(swap_classes)))
 
+    share_bound: frozenset[WorkerRole] = frozenset()
+    if tight and usable_share_bounds_fit():
+        default = type(active_config()).model_fields["usable_vram_fraction"].default
+        with config_scope(active_config().model_copy(update={"usable_vram_fraction": default})):
+            roomier = plan_placement(
+                models,
+                devices,
+                estimate_peak=estimate_peak,
+                chat_ctx_fit=chat_ctx_fit,
+                chat_ctx_target=chat_ctx_target,
+                budget_basis=budget_basis,
+            )
+        share_bound = frozenset(tight.keys() - roomier.tight_roles.keys())
+
     return Placement(
         instances=tuple(instances),
         unplaceable_roles=(),
         swap_classes=swap_classes,
         tight_roles=tight,
         room_left=_room_left(remaining),
+        share_bound=share_bound,
     )
 
 
@@ -716,9 +738,8 @@ def _fit_charges(
 ) -> dict[int, float]:
     """What the engine fit places of *footprint* on each of *devices*, roomiest first.
 
-    The fit fills a card up to its usable share, or less where the engine margin is larger,
-    so a card holds what the packer left it plus *fit_slack* (zero or negative); the rest of
-    the footprint runs from system memory.
+    The fit fills a card up to its free memory less :func:`fit_free_bytes`, so a card holds
+    what the packer left it plus *fit_slack*; the rest of the footprint runs from system memory.
     """
     left = float(footprint)
     charges: dict[int, float] = {}

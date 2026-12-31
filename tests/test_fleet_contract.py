@@ -196,6 +196,15 @@ def test_built_slots_target_round_trips_through_the_state_file() -> None:
     assert InstanceLaunch.from_state(legacy).built_slots_target == 0
 
 
+def test_share_bound_round_trips_through_the_state_file() -> None:
+    launch = _launch(WorkerRole.CHAT, "m-chat", slots=1)
+    launch.share_bound = True
+    assert InstanceLaunch.from_state(launch.to_state()).share_bound is True
+    legacy = launch.to_state()
+    del legacy["share_bound"]
+    assert InstanceLaunch.from_state(legacy).share_bound is False
+
+
 def test_est_host_bytes_round_trips_through_the_state_file() -> None:
     launch = _launch(WorkerRole.CHAT, "m-chat", slots=1)
     launch.est_host_bytes = 3 << 30

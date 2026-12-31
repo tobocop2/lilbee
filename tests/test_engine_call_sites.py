@@ -928,7 +928,7 @@ class TestEngineCapabilities:
             spy.binary(), card, {}, engine=_NoFitSpy(spy._binary)
         )
 
-    @pytest.mark.parametrize("usable", [0.5, 0.9, 0.95, 1.0])
+    @pytest.mark.parametrize("usable", [0.5, 0.89, 0.9, 0.95, 1.0])
     @pytest.mark.parametrize("card_gib", [8, 24])
     def test_placement_charges_a_spilled_chat_what_the_launch_fit_target_leaves_it(
         self, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch, usable: float, card_gib: int

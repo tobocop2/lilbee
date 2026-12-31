@@ -1328,7 +1328,9 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         help_text=(
             "Share of a GPU placement may fill, leaving room for fragmentation and driver "
             "overhead (0.5-1.0). Raise it if a model that should fit is being refused; "
-            "lower it if loads fail near the top of the card."
+            "lower it if loads fail near the top of the card. Below the default of 0.9, the "
+            "engine also leaves the rest of the card free when it moves chat layers to system "
+            "memory, so even 0.89 holds back about a tenth of the card."
         ),
         advanced=True,
     ),

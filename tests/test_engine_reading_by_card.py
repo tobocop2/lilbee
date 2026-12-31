@@ -194,5 +194,4 @@ def test_a_chat_fit_target_charges_the_reservation_of_the_card_it_sits_on(
     launch = planning._launch_for(
         plan, "ref", by_index, reserved_after_chat={1: 3 * _GIB}, engine=LLAMA
     )
-    # A tenth of the small card's 11 GiB free memory (1127 MiB) stays free beside it.
-    assert launch.argv[launch.argv.index("--fit-target") + 1] == str(1127 + 3 * 1024)
+    assert launch.argv[launch.argv.index("--fit-target") + 1] == str(1024 + 3 * 1024)

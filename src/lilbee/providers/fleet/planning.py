@@ -79,6 +79,7 @@ from lilbee.providers.fleet.launch import CtxLimit, CtxStep, InstanceLaunch, ctx
 from lilbee.providers.fleet.memory_types import (
     NO_DISK_TENSORS,
     DiskTensors,
+    MemoryEstimate,
     MemoryKind,
     MemoryRequest,
     chat_ubatch_size,
@@ -121,7 +122,11 @@ from lilbee.providers.fleet.read_rate import measured_read_rate
 from lilbee.providers.fleet.readback import device_label
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
-from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
+from lilbee.providers.fleet.vram import (
+    fit_target_mib,
+    usable_share_bounds_fit,
+    usable_vram_fraction,
+)
 from lilbee.providers.gguf_meta import (
     declares_vision_config,
     needs_sidecar_projector,
@@ -753,8 +758,16 @@ def _engine_binary(engine: EngineAdapter) -> Path | None:
         return None
 
 
-def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAdapter) -> int:
-    """Host bytes gguf-parser expects chat to hold at its configured offload; 0 when unsized."""
+def _chat_estimate(
+    model_path: Path,
+    ctx: int,
+    slots: int,
+    engine: EngineAdapter,
+    *,
+    mmproj_path: Path | None = None,
+    ubatch_size: int | None = None,
+) -> MemoryEstimate | None:
+    """The estimate of chat at a launch window and its configured offload; None when unsized."""
     on_disk = _disk_tensors(model_path, engine=engine)
     try:
         estimate = engine.estimate_memory(
@@ -762,6 +775,8 @@ def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAd
                 model_path=model_path,
                 ctx=ctx,
                 slots=slots,
+                mmproj_path=mmproj_path,
+                ubatch_size=ubatch_size,
                 gpu_layers=_role_gpu_layers(WorkerRole.CHAT),
                 disk_tensors=on_disk,
                 flash_attn=_role_flash(WorkerRole.CHAT, engine=engine),
@@ -774,11 +789,68 @@ def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAd
             )
         )
     except (ProviderError, OSError):
-        return 0
-    if not estimate.size_known or not estimate.host_bytes:
+        return None
+    return estimate if estimate.size_known else None
+
+
+def _chat_host_estimate(model_path: Path, ctx: int, slots: int, engine: EngineAdapter) -> int:
+    """Host bytes gguf-parser expects chat to hold at its configured offload; 0 when unsized."""
+    estimate = _chat_estimate(model_path, ctx, slots, engine)
+    if estimate is None or not estimate.host_bytes:
         return 0
     # The engine reports the bytes it reads from disk as host memory.
-    return estimate.host_bytes + on_disk.nbytes
+    return estimate.host_bytes + _disk_tensors(model_path, engine=engine).nbytes
+
+
+@dataclass(frozen=True)
+class _CardFit:
+    """What a usable share below the default does to a chat launch on one card."""
+
+    keeps_every_layer: bool = False
+    share_bound: bool = False
+    """The default share would keep every layer on the card, and this one does not."""
+
+
+def _chat_card_fit(
+    request: LaunchRequest,
+    chosen: tuple[FleetDevice, ...],
+    reserved: Mapping[int, int],
+    reserved_after: Mapping[int, int],
+    *,
+    ctx: int,
+    engine: EngineAdapter,
+) -> _CardFit:
+    """Whether the launch window of *request* keeps every layer on its one card.
+
+    Empty at the default share and above, on several cards, and with no fit target.
+    """
+    if not usable_share_bounds_fit() or len(request.fit_target_mib) != 1:
+        return _CardFit()
+    estimate = _chat_estimate(
+        request.model_path,
+        ctx,
+        request.slots,
+        engine,
+        mmproj_path=request.mmproj,
+        ubatch_size=request.ubatch_size,
+    )
+    if estimate is None:
+        return _CardFit()
+    ((device,), (target,)) = chosen, request.fit_target_mib
+    later = reserved_after.get(device.index, 0)
+    # The engine's free memory already excludes the roles that load before chat.
+    free = device.free_bytes - max(0, reserved.get(device.index, 0) - later)
+    keeps = estimate.device_bytes <= free - target * MIB
+    at_default = free - fit_target_mib(0, later) * MIB
+    return _CardFit(keeps, not keeps and estimate.device_bytes <= at_default)
+
+
+def _as_launched(placement: Placement, drafts: Sequence[_LaunchDraft]) -> Placement:
+    """*placement* with its tight roles judged at the window each one launches with."""
+    fits = {d.launch.role for d in drafts if d.card_fit.keeps_every_layer}
+    tight = {role: short for role, short in placement.tight_roles.items() if role not in fits}
+    bound = placement.share_bound | {d.launch.role for d in drafts if d.card_fit.share_bound}
+    return replace(placement, tight_roles=tight, share_bound=bound & tight.keys())
 
 
 def _disk_tensors(model_path: Path, *, engine: EngineAdapter) -> DiskTensors:
@@ -2714,6 +2786,7 @@ class _LaunchDraft:
     """One context checkpoint of one sequence; 0 for a model that makes none."""
     keeps_prompts: bool
     """Whether the engine was told to bound a prompt cache and checkpoints for this instance."""
+    card_fit: _CardFit
 
 
 @dataclass(frozen=True)
@@ -2992,7 +3065,6 @@ def _draft_launch(
             plan.role, _placed_role_ctx(plan, model_path, meta, placed_device, engine=engine)
         )
     rerank_mode = _role_rerank_mode(plan.role, meta)
-    is_llm_rerank = rerank_mode is RerankMode.LLM
     keeps_prompts = _keeps_prompts(plan.role, rerank_mode)
     # A multi-card chat runs as many full-context slots as its cards' KV headroom
     # holds (split_slots, one when a num_ctx pin skips the fit); other roles size
@@ -3023,7 +3095,7 @@ def _draft_launch(
     )
     # Cross-encoder embed/rerank pools the whole input in one batch; an LLM reranker
     # is generative and uses the default batching plus flash attention.
-    cross_encoder_pooled = plan.role in _EMBED_ROLES and not is_llm_rerank
+    cross_encoder_pooled = plan.role in _EMBED_ROLES and rerank_mode is not RerankMode.LLM
     one_pool = (
         unified_budget is not None
         or plan.target is RoleTarget.CPU
@@ -3103,6 +3175,11 @@ def _draft_launch(
         if is_chat
         else ()
     )
+    card_fit = (
+        _chat_card_fit(request, chosen, reserved, reserved_after, ctx=ctx, engine=engine)
+        if fit_moves_chat
+        else _CardFit()
+    )
     launch = InstanceLaunch(
         role=plan.role,
         argv=engine.launch_argv(spec, request),
@@ -3131,6 +3208,7 @@ def _draft_launch(
         est_vram_by_device=_charge_by_device(chosen, plan.tensor_split, est_vram_bytes),
         est_unreported_bytes=_unreported_bytes(plan.role, mmproj),
         est_host_bytes=_chat_host_estimate(model_path, ctx, slots, engine) if fit_moves_chat else 0,
+        share_bound=card_fit.share_bound,
         settings=launch_settings(plan.role, rerank_mode, meta, model_path, engine=engine),
         server_binary=str(binary),
         engine=str(engine.name),
@@ -3168,6 +3246,7 @@ def _draft_launch(
         engine=engine,
         held_bytes=held_bytes,
         checkpoint_bytes=checkpoint_bytes,
+        card_fit=card_fit,
         keeps_prompts=keeps_prompts
         and (FLAG_CACHE_RAM in launch.argv or FLAG_CTX_CHECKPOINTS in launch.argv),
     )
@@ -5306,6 +5385,8 @@ class ResolvedPlacement:
     # planner has always known this and only logged it, so a surface showed a
     # tight role as comfortably placed.
     tight_roles: dict[WorkerRole, int] = field(default_factory=dict)
+    # The tight roles that the usable share, not the card, leaves tight.
+    share_bound_roles: frozenset[WorkerRole] = frozenset()
     swap_classes: tuple[frozenset[WorkerRole], ...] = ()
     # False when a spec was given but did not fit the hardware, so these instances
     # are the auto planner's and a surface must not present them as the manual plan.
@@ -5436,7 +5517,7 @@ def _resolved_placement_plan(
         else ""
     )
     capacity = _auto_capacity(devices, False, _named_cards(placement))
-    _, unlaunched = _launches_and_refusals(
+    _, unlaunched, as_launched = _launches_and_refusals(
         resolved,
         inputs,
         model_refs,
@@ -5472,9 +5553,10 @@ def _resolved_placement_plan(
         refused_roles=refused_roles,
         tight_roles={
             role: shortfall
-            for role, shortfall in resolved.tight_roles.items()
+            for role, shortfall in as_launched.tight_roles.items()
             if role not in unlaunched
         },
+        share_bound_roles=as_launched.share_bound,
         engine_backend=reading.backend,
         unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
@@ -5698,7 +5780,12 @@ def _log_placement_findings(
     """
     for role, shortfall in placement.tight_roles.items():
         log.warning(
-            "%s", tight_memory_text(f"the {role.value} model {model_refs[role]}", shortfall)
+            "%s",
+            tight_memory_text(
+                f"the {role.value} model {model_refs[role]}",
+                shortfall,
+                share_bound=role in placement.share_bound,
+            ),
         )
     if placement.swap_classes:
         log.info("%s", swap_summary(placement.swap_classes))
@@ -5897,7 +5984,6 @@ def _planned_launches(
         unified_budget=admission_budget,
         capacity=capacity,
     )
-    _log_placement_findings(placement, model_refs)
     _log_roles_left_unpinned(placement, by_index, engines)
     for inp in inputs:
         if not inp.size_known:
@@ -5905,7 +5991,7 @@ def _planned_launches(
                 "%s", unknown_size_text(f"the {inp.role.value} model {model_refs[inp.role]}")
             )
     placement, canary_refused = _without_failed_canaries(placement, model_refs, engines)
-    launches, unlaunched = _launches_and_refusals(
+    launches, unlaunched, as_launched = _launches_and_refusals(
         placement,
         inputs,
         model_refs,
@@ -5916,6 +6002,7 @@ def _planned_launches(
         capacity=capacity,
         clean_box=clean_box,
     )
+    _log_placement_findings(as_launched, model_refs)
     unlaunched = {**placement.role_refusals, **canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(full_text(reason))
@@ -5997,8 +6084,8 @@ def _launches_and_refusals(
     chat_reservation: int,
     capacity: dict[int, int],
     clean_box: bool,
-) -> tuple[list[InstanceLaunch], dict[WorkerRole, str]]:
-    """The launches *placement* starts, and each role the launch refuses with its reason.
+) -> tuple[list[InstanceLaunch], dict[WorkerRole, str], Placement]:
+    """The launches *placement* starts, each refused role's reason, and the plan as launched.
 
     The launch and the placement view both read this, so a chat below the prompt
     floor or past its card is refused in the view for the reason the launch gives.
@@ -6075,7 +6162,8 @@ def _launches_and_refusals(
         drafts.append(draft)
     # Sized once every resident instance is known: the room is what all of them leave.
     bounds = _host_cache_bounds(drafts, model_cache.host_memory_budget())
-    return [_finished_launch(d, b) for d, b in zip(drafts, bounds, strict=True)], refused
+    launches = [_finished_launch(d, b) for d, b in zip(drafts, bounds, strict=True)]
+    return launches, refused, _as_launched(placement, drafts)
 
 
 class _VisionRequestGrant:

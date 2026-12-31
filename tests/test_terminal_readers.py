@@ -49,6 +49,7 @@ from lilbee.providers.fleet import planning
 from lilbee.providers.fleet import provider as fleet_provider
 from lilbee.providers.fleet.devices import FleetDevice
 from lilbee.providers.fleet.host_caps import HostOS
+from lilbee.providers.fleet.placement import Placement
 from lilbee.providers.fleet.placement_spec import PlacementError, TargetRefusedError
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmPhase
@@ -410,7 +411,8 @@ class TestTheFleetLog:
         card = FleetDevice("CUDA", 0, "NVIDIA GeForce GTX 1650 Ti", 4 << 30, 4 << 30)
         prepare_host(monkeypatch, tmp_path, chat, 64 << 30)
         engine = CardEngine("engine-a", tmp_path / "engine-server", chat, [card])
-        refused = ((), {WorkerRole.CHAT: _REASON})
+        placed = Placement(instances=(), unplaceable_roles=())
+        refused = ((), {WorkerRole.CHAT: _REASON}, placed)
         monkeypatch.setattr(planning, "_launches_and_refusals", lambda *_a, **_k: refused)
 
         planning.plan_launches(None, {0: card}, [card], engines=engines_for_all_roles(engine))

@@ -81,6 +81,7 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import NoEngineError, PinError
 from lilbee.providers.fleet.engines.host_gate import HostGate
 from lilbee.providers.fleet.first_use import PackNotPublishedError
+from lilbee.providers.fleet.placement import Placement
 from lilbee.providers.fleet.placement_spec import PlacementError
 from lilbee.providers.fleet.provider import FleetProvider, _no_server_message
 from lilbee.providers.fleet.tool_install import ToolNotPublishedError
@@ -1042,9 +1043,9 @@ class TestNotices:
         plan = SimpleNamespace(role=WorkerRole.RERANK, devices=(0,))
         monkeypatch.setattr(planning, "_non_chat_reservation", lambda *_args: {})
         monkeypatch.setattr(planning, "_reservation_past_the_card", lambda *_args: {})
-        placement = SimpleNamespace(instances=[plan], swap_classes=(), tight_roles={})
+        placement = Placement(instances=(plan,), unplaceable_roles=())
 
-        launches, reasons = planning._launches_and_refusals(
+        launches, reasons, _as_launched = planning._launches_and_refusals(
             placement,
             [],
             {WorkerRole.RERANK: "org/repo"},

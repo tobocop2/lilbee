@@ -347,14 +347,16 @@ def _with_auto_entries(spec: PlacementSpec | None) -> PlacementSpec | None:
     return PlacementSpec(roles={**spec.roles, **missing})
 
 
-def _tight_role(role: WorkerRole, model: str, shortfall_bytes: int) -> TightRole:
+def _tight_role(
+    role: WorkerRole, model: str, shortfall_bytes: int, *, share_bound: bool
+) -> TightRole:
     """A tight role with the sentence that says how much memory it lacks and what to do."""
     subject = f"the {role.value} model {model}" if model else f"the {role.value} model"
     return TightRole(
         role=role,
         model=model,
         shortfall_bytes=shortfall_bytes,
-        notice=tight_memory_text(subject, shortfall_bytes),
+        notice=tight_memory_text(subject, shortfall_bytes, share_bound=share_bound),
     )
 
 
@@ -424,7 +426,12 @@ def _view(
         manual=manual,
         spec_json=spec_json,
         tight=tuple(
-            _tight_role(role, resolved.model_refs.get(role, ""), shortfall)
+            _tight_role(
+                role,
+                resolved.model_refs.get(role, ""),
+                shortfall,
+                share_bound=role in resolved.share_bound_roles,
+            )
             for role, shortfall in sorted(resolved.tight_roles.items(), key=lambda kv: kv[0].value)
         ),
         skipped_not_installed=tuple(

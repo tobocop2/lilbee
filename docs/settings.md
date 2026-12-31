@@ -159,7 +159,7 @@ An agent changes settings over MCP on its own, with no person in between. So a s
 | `temperature` | `LILBEE_TEMPERATURE` | `float|null` | *(none)* | yes | yes | yes | `lilbee settings set` | no | Sampling temperature (higher = more creative). Unset leaves it to the engine: the model's value when the model file has one, else the engine's default. |
 | `top_k_sampling` | `LILBEE_TOP_K_SAMPLING` | `int|null` | *(none)* | yes | yes | yes | `lilbee settings set` | no | Top-K sampling: number of tokens to consider. Unset leaves it to the engine: the model's value when the model file has one, else the engine's default. |
 | `top_p` | `LILBEE_TOP_P` | `float|null` | *(none)* | yes | yes | yes | `lilbee settings set` | no | Nucleus sampling cutoff probability. Unset leaves it to the engine: the model's value when the model file has one, else the engine's default. |
-| `usable_vram_fraction` | `LILBEE_USABLE_VRAM_FRACTION` | `float` | `0.9` | yes | yes | yes | `lilbee settings set` | yes | Share of a GPU placement may fill, leaving room for fragmentation and driver overhead (0.5-1.0). Raise it if a model that should fit is being refused; lower it if loads fail near the top of the card. |
+| `usable_vram_fraction` | `LILBEE_USABLE_VRAM_FRACTION` | `float` | `0.9` | yes | yes | yes | `lilbee settings set` | yes | Share of a GPU placement may fill, leaving room for fragmentation and driver overhead (0.5-1.0). Raise it if a model that should fit is being refused; lower it if loads fail near the top of the card. Below the default of 0.9, the engine also leaves the rest of the card free when it moves chat layers to system memory, so even 0.89 holds back about a tenth of the card. |
 
 ## Ingest
 

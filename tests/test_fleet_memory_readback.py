@@ -261,6 +261,67 @@ class TestHostSpillWarning:
             check_memory_report(WorkerRole.CHAT, "qwen-32b", 0, None, _SPILLED_PAYLOAD)
         assert not [r for r in caplog.records if "system memory" in r.getMessage()]
 
+    @pytest.mark.parametrize("share_bound", [True, False])
+    def test_the_spill_names_the_setting_only_where_it_limits_the_model(
+        self, tmp_path: Path, caplog, share_bound: bool
+    ) -> None:
+        readback.engine_log_path(tmp_path, "chat-0").write_text(
+            "load_tensors:   CPU_Mapped model buffer size =  5894.48 MiB\n"
+            "load_tensors:        CUDA0 model buffer size = 10547.92 MiB\n",
+            encoding="utf-8",
+        )
+        spills: list = []
+
+        check_launch(
+            tmp_path,
+            "chat-0",
+            WorkerRole.CHAT,
+            "qwen-32b",
+            10 * GIB,
+            est_host_bytes=GIB,
+            spills=spills,
+            share_bound=share_bound,
+        )
+        check_memory_report(
+            WorkerRole.CHAT,
+            "qwen-32b",
+            0,
+            None,
+            _SPILLED_PAYLOAD,
+            est_host_bytes=GIB,
+            spills=spills,
+            share_bound=share_bound,
+        )
+
+        remedy = "Raise usable_vram_fraction" if share_bound else "Free GPU memory"
+        assert [s.remedy for s in spills] == [f"{remedy} or use a smaller model."] * 2
+
+    @pytest.mark.parametrize("argv", [["/bin/llama-server", MEMORY_FLAG], ["/bin/llama-server"]])
+    def test_a_started_engine_spill_reads_the_share_from_its_launch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, argv: list[str]
+    ) -> None:
+        monkeypatch.setattr(
+            sm, "_probe_client", lambda: _FakeClient(lambda _url: _MemoryResponse(_SPILLED_PAYLOAD))
+        )
+        manager = _manager_with_launch(tmp_path, argv)
+        launch = next(iter(manager._launch_by_model.values()))
+        launch.est_host_bytes = GIB
+        launch.share_bound = True
+        log_path = readback.engine_log_path(manager.log_path.parent, "chat-0")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(
+            "load_tensors:   CPU_Mapped model buffer size =  5894.48 MiB\n"
+            "load_tensors:        CUDA0 model buffer size =  4096.00 MiB\n",
+            encoding="utf-8",
+        )
+
+        with caplog.at_level(logging.WARNING):
+            manager._check_estimates({"chat-0"})
+
+        spills = [r.getMessage() for r in caplog.records if "system memory" in r.getMessage()]
+        assert len(spills) == 1
+        assert "Raise usable_vram_fraction" in spills[0]
+
     def test_the_log_path_reads_the_host_buffers(self, tmp_path: Path, caplog) -> None:
         readback.engine_log_path(tmp_path, "chat-0").write_text(
             "load_tensors:   CPU_Mapped model buffer size =  5894.48 MiB\n"

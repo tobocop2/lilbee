@@ -1994,7 +1994,7 @@ Defaults suit most machines; these exist for the cases where they don't.
 
 | Setting | Env var | Default | Description |
 |---------|---------|---------|-------------|
-| `usable_vram_fraction` | `LILBEE_USABLE_VRAM_FRACTION` | `0.9` | Fraction of a card's **free** VRAM the planner may fill. The rest absorbs driver overhead and allocator fragmentation, which the engine's own report does not include. When the engine moves chat layers to system memory, it leaves that rest free, and never less than 1 GiB. Range 0.5–1.0 |
+| `usable_vram_fraction` | `LILBEE_USABLE_VRAM_FRACTION` | `0.9` | Fraction of a card's **free** VRAM the planner may fill. The rest absorbs driver overhead and allocator fragmentation, which the engine's own report does not include. Below the default of 0.9, the engine also leaves the rest of the card free when it moves chat layers to system memory, so even 0.89 holds back about a tenth of the card. At 0.9 and above, the engine fills the card up to its last 1 GiB. Range 0.5–1.0 |
 | `system_memory_reserve_gb` | `LILBEE_SYSTEM_MEMORY_RESERVE_GB` | `4.0` | Host RAM held back from any model that offloads to system memory, so the OS and everything else keep room. It is not a reserve for one server: set `memory_reserve_gb` on a [preset](presets.md#the-memory-reserve) for that. Range 0–64 |
 | `gpu_memory_fraction` | `LILBEE_GPU_MEMORY_FRACTION` | `0.75` | Fraction of the card chat sizes its KV cache against. Keep it at or below `usable_vram_fraction`; raising it past that only shrinks what chat is charged |
 

@@ -256,7 +256,11 @@ def _draft(role: WorkerRole, *, held: int, checkpoint: int, keeps: bool):
         role=role, argv=["/bin/llama-server"], env_overrides={}, model=f"{role}.gguf", slots=1
     )
     return SimpleNamespace(
-        launch=launch, held_bytes=held, checkpoint_bytes=checkpoint, keeps_prompts=keeps
+        launch=launch,
+        held_bytes=held,
+        checkpoint_bytes=checkpoint,
+        keeps_prompts=keeps,
+        card_fit=planning_mod._CardFit(),
     )
 
 
@@ -316,7 +320,7 @@ class TestPlanWideRoom:
             instances=tuple(InstancePlan(r, (), target=RoleTarget.CPU) for r in roles),
             unplaceable_roles=(),
         )
-        launches, refused = planning_mod._launches_and_refusals(
+        launches, refused, _as_launched = planning_mod._launches_and_refusals(
             placement,
             [ModelPlacementInput(r, _HELD) for r in roles],
             {r: "ref" for r in roles},

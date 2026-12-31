@@ -808,6 +808,7 @@ class SwapManager:
             launch.est_unreported_bytes,
             launch.est_host_bytes,
             spills,
+            launch.share_bound,
         )
         self._record_findings(model_id, generation, warning, spills)
 
@@ -847,6 +848,7 @@ class SwapManager:
             payload,
             launch.est_host_bytes,
             spills,
+            launch.share_bound,
         )
         self._record_findings(model_id, generation, warning, spills)
 
