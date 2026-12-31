@@ -145,6 +145,103 @@ def test_a_shutdown_ends_a_request_that_holds_the_background_loop() -> None:
     assert [loop.is_closed() for loop in loops] == [True, True]
 
 
+def test_a_close_returns_while_its_loop_is_busy() -> None:
+    busy, release, closed = threading.Event(), threading.Event(), threading.Event()
+    loop = asyncio_loop.request_loop.get()
+
+    async def close() -> None:
+        closed.set()
+
+    def hold() -> None:
+        busy.set()
+        release.wait(10)
+
+    loop.call_soon_threadsafe(hold)
+    assert busy.wait(10)
+    try:
+        asyncio_loop.close_soon(loop, close)
+        assert not closed.is_set()
+    finally:
+        release.set()
+    assert closed.wait(10)
+
+
+def test_a_failed_close_is_logged_and_its_loop_goes_on(caplog) -> None:
+    async def close() -> None:
+        raise OSError("the engine is gone")
+
+    async def work() -> int:
+        return 3
+
+    with caplog.at_level("DEBUG", logger=asyncio_loop.__name__):
+        asyncio_loop.close_soon(asyncio_loop.request_loop.get(), close)
+        # The loop runs in order, so this ends after the close.
+        assert asyncio_loop.request_loop.run(work()) == 3
+    assert [str(record.exc_info[1]) for record in caplog.records] == ["the engine is gone"]
+
+
+def test_a_closed_loop_drops_a_close() -> None:
+    begun: list[None] = []
+
+    async def close() -> None:
+        begun.append(None)
+
+    loop = asyncio.new_event_loop()
+    loop.close()
+    asyncio_loop.close_soon(loop, close)
+    assert begun == []
+
+
+def test_a_step_queued_before_the_shutdown_still_runs() -> None:
+    own = asyncio_loop.BackgroundLoop("test-step-loop")
+    ran = threading.Event()
+    asyncio_loop.run_soon(own.get(), ran.set)
+    own.shutdown()
+    assert ran.is_set()
+
+
+def test_a_step_for_a_closed_loop_still_runs() -> None:
+    loop = asyncio.new_event_loop()
+    loop.close()
+    ran = threading.Event()
+    asyncio_loop.run_soon(loop, ran.set)
+    assert ran.wait(10)
+
+
+def test_a_step_that_no_thread_can_run_raises_nothing(monkeypatch) -> None:
+    """Python refuses each new thread while it exits."""
+
+    def refuse(*_args: object) -> None:
+        raise RuntimeError("can't create new thread at interpreter shutdown")
+
+    loop = asyncio.new_event_loop()
+    loop.close()
+    ran: list[None] = []
+    monkeypatch.setattr(asyncio_loop._thread, "start_new_thread", refuse)
+    asyncio_loop.run_soon(loop, lambda: ran.append(None))
+    assert ran == []
+
+
+def test_the_last_steps_of_a_generator_run_at_its_end_and_on_the_loop_after_a_close() -> None:
+    ended: list[str] = []
+    done = threading.Event()
+
+    def words() -> Iterator[int]:
+        with asyncio_loop.stream_ends(asyncio_loop.request_loop.get()) as ends:
+            ends.callback(done.set)
+            ends.callback(lambda: ended.append(threading.current_thread().name))
+            yield 1
+
+    assert list(words()) == [1]
+    assert ended == [threading.current_thread().name]
+    done.clear()
+    left = words()
+    next(left)
+    left.close()
+    assert done.wait(10)
+    assert ended[1:] == [asyncio_loop.request_loop._thread.name]
+
+
 def test_a_run_on_the_loops_own_thread_is_refused() -> None:
     async def work() -> None:
         """Never awaited: the run is refused before it starts."""

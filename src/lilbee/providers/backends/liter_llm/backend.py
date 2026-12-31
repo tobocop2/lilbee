@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Generator
@@ -67,7 +68,7 @@ from lilbee.providers.sdk_backend import (
     StreamChunk,
 )
 from lilbee.providers.server_registry import is_loopback_url
-from lilbee.runtime.asyncio_loop import request_loop
+from lilbee.runtime.asyncio_loop import close_soon, request_loop
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
 log = logging.getLogger(__name__)
@@ -92,24 +93,15 @@ def _entry_names(data: object, collection: str, key: str) -> list[str] | None:
     return None if entries is None else [e[key] for e in entries]
 
 
-def _close_chunk_stream(stream: Any) -> None:
-    """Close an async chunk stream so the SDK releases its connection.
-
-    A failure to close is logged and dropped, so it never hides the error
-    that ended the stream.
-    """
-    try:
-        request_loop.run(stream.aclose())
-    except Exception:
-        log.debug("Closing the chat stream failed", exc_info=True)
-
-
 class _OpenStream:
     """Chunk iterator that owns the SDK stream and closes it when it ends, fails or is closed."""
 
-    def __init__(self, chunks: Generator[StreamChunk], stream: Any) -> None:
+    def __init__(
+        self, chunks: Generator[StreamChunk], stream: Any, loop: asyncio.AbstractEventLoop
+    ) -> None:
         self._chunks = chunks
         self._stream = stream
+        self._loop = loop
 
     def __iter__(self) -> _OpenStream:
         return self
@@ -124,7 +116,7 @@ class _OpenStream:
     def close(self) -> None:
         """Close the chunk generator and the SDK stream, whether or not iteration began."""
         self._chunks.close()
-        _close_chunk_stream(self._stream)
+        close_soon(self._loop, self._stream.aclose)
 
 
 def _item_chunk(item: str | ReasoningDelta) -> StreamChunk:
@@ -260,6 +252,7 @@ class LiterLlmBackend:
         liter_llm = _require_sdk()
         model = request.ref.for_display()
         preset = _preset_call(request.ref, request.api_base, request.role)
+        loop = request_loop.get()
         try:
             fields = _chat_fields(request, stream=True)
             client = _client(
@@ -271,7 +264,7 @@ class LiterLlmBackend:
             stream = liter_llm.chat_stream(client, liter_llm.ChatCompletionRequest(**fields))
             first = request_loop.run(_next_chunk(stream), request.cancel)
         except TaskCancelledError:
-            _close_chunk_stream(stream)
+            close_soon(loop, stream.aclose)
             raise
         except Exception as exc:
             raise _provider_error(
@@ -291,7 +284,7 @@ class LiterLlmBackend:
         chunks = self._stream_chunks(
             stream, first, model, preset, request.role is WorkerRole.CHAT, request.cancel
         )
-        return _OpenStream(chunks, stream)
+        return _OpenStream(chunks, stream, loop)
 
     @staticmethod
     def _stream_chunks(

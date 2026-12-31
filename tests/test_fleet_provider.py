@@ -64,6 +64,7 @@ from tests._exit_probe import assert_probe_exits
 from tests._fleet_engines import engines_for_all_roles
 from tests._prior_run import request_keep_warm_in_prior_run
 from tests._recorded_waits import recording_limits
+from tests._request_loop import run_queued_steps
 from tests._router_release import ROUTER, router_reports
 from tests.conformance.fake_adapter import FAKE
 
@@ -4303,6 +4304,7 @@ def test_chat_stream_dropped_unread_gives_the_reservation_back() -> None:
     assert client.in_flight == 1
     del stream
     gc.collect()
+    run_queued_steps()
     assert client.in_flight == 0
 
 

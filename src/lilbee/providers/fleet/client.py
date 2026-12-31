@@ -92,7 +92,7 @@ from lilbee.providers.reasoning_limit import (
 )
 from lilbee.providers.roles import RerankMode
 from lilbee.providers.truncation import note_cut_to_limit, note_truncated
-from lilbee.runtime.asyncio_loop import run_main
+from lilbee.runtime.asyncio_loop import request_loop, run_main, stream_ends
 from lilbee.runtime.cancellation import (
     STOP_POLL_S,
     CancelSignal,
@@ -2088,18 +2088,27 @@ class LlamaServerClient:
             with_defaults=with_defaults,
             cancel=cancel,
         )
-        watch: EngineLimitWatch | None = None
         splitter = ThinkTagSplitter()
         on_prefill = self._on_prefill
         prefilling = False
         started = False
         ended = False
         bounded: httpx.Request | None = None
+
+        def end_prefill() -> None:
+            # A stream that dies or is closed mid-prefill must not leave a
+            # stale in-progress reading on the status surface.
+            if prefilling and on_prefill is not None:
+                on_prefill(None)
+
         try:
-            with self._track(cancel):
+            with stream_ends(request_loop.get()) as ends:
+                ends.enter_context(self._track(cancel))
+                ends.callback(end_prefill)
                 watch = self._engine_limit(
                     payload, messages, tools, tool_choice, options, stream=True, cancel=cancel
                 )
+                ends.callback(_close_watch, watch)
                 with contextlib.ExitStack() as opened:
                     # A gateway error has no frame, so a stream is opened again before its first.
                     resp = self._until_answered(
@@ -2134,13 +2143,6 @@ class LlamaServerClient:
         except httpx.TransportError as exc:
             _raise_stream_failure(exc, started=started, bounded=bounded)
             raise
-        finally:
-            if watch is not None:
-                watch.close()
-            # A stream that dies or is closed mid-prefill must not leave a
-            # stale in-progress reading on the status surface.
-            if prefilling and on_prefill is not None:
-                on_prefill(None)
 
     def _chat_payload(
         self,
@@ -3738,6 +3740,12 @@ def _report_finished(watch: EngineLimitWatch | None, reasoning: tuple[str, ...])
     if watch is not None:
         watch.reasoning("".join(reasoning), None)
         watch.answered()
+
+
+def _close_watch(watch: EngineLimitWatch | None) -> None:
+    """End the clock of the limit watch."""
+    if watch is not None:
+        watch.close()
 
 
 def _watch_item(watch: EngineLimitWatch | None, item: ChatStreamItem, line: str) -> None:

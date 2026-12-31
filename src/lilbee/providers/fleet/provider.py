@@ -139,6 +139,7 @@ from lilbee.providers.windowing import (
     fit_chat_window,
     shorter_window,
 )
+from lilbee.runtime.asyncio_loop import request_loop, run_soon
 from lilbee.runtime.cancellation import (
     CancelSignal,
     TaskCancelledError,
@@ -960,6 +961,7 @@ class _ReservedStream:
     def __init__(self, client: LlamaServerClient, source: ClosableIterator[ChatStreamItem]) -> None:
         self._client = client
         self._source = source
+        self._loop = request_loop.get()
         self._held = True
 
     def __iter__(self) -> _ReservedStream:
@@ -977,15 +979,14 @@ class _ReservedStream:
         try:
             self._source.close()
         finally:
-            self._give_back()
+            if self._held:
+                self._held = False
+                self._client.release()
 
     def __del__(self) -> None:
-        self._give_back()
-
-    def _give_back(self) -> None:
         if self._held:
             self._held = False
-            self._client.release()
+            run_soon(self._loop, self._client.release)
 
 
 def _stream_reserved(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+A chat no longer stops answering until you start lilbee again. Before, this could happen when lilbee cleaned up an earlier answer that it had not read to its end while a new question was on its way. After that, each question waited without end. 0.6.900rc2 has this fault.
+
 A choice of an engine that cannot load a model is now refused, with the engines that can. Before, lilbee saved it and each search failed. A choice or a preferred engine that you saved before gives way to an engine that loads the model, or the role says why it has none. `lilbee status` shows that reason, and the name on a download is an engine that loads the model.
 
 A SafeTensors, OpenVINO or XDNA model now runs on an installed engine that can load it, whether you picked it or set it in `config.toml`, in the environment or with `--model`. Before, it had no engine until you chose one, and `--model` refused a model that only one engine loads. A pick saves the engine, so a later install does not move a model that you picked. If the engine is your preferred engine, the pick saves nothing and the model follows the preference. If no engine for your computer supports the architecture of the model, lilbee chooses none and says so.

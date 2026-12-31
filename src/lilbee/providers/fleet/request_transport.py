@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import math
 import time
 from collections.abc import Iterator
@@ -11,7 +10,7 @@ from typing import cast
 
 import httpx
 
-from lilbee.runtime.asyncio_loop import request_loop
+from lilbee.runtime.asyncio_loop import close_logged, close_soon, request_loop
 from lilbee.runtime.cancellation import (
     CancelSignal,
     EitherSet,
@@ -54,6 +53,7 @@ class RequestTransport(httpx.BaseTransport):
         if cancel is None and load_stop is None:
             return self._noted(request, self._direct.handle_request(request))
         opened: list[httpx.Response] = []
+        loop = request_loop.get()
 
         async def answer() -> httpx.Response:
             resp = await self._cancellable.handle_async_request(request)
@@ -69,7 +69,7 @@ class RequestTransport(httpx.BaseTransport):
         answered = httpx.Response(
             resp.status_code,
             headers=resp.headers,
-            stream=_Body(resp, request, EitherSet(cancel)),
+            stream=_Body(resp, request, EitherSet(cancel), loop),
             extensions=resp.extensions,
         )
         return self._noted(request, answered)
@@ -92,10 +92,17 @@ async def _close_each(responses: list[httpx.Response]) -> None:
 class _Body(httpx.SyncByteStream):
     """A response body read chunk by chunk, each read under the request's cancel."""
 
-    def __init__(self, resp: httpx.Response, request: httpx.Request, cancel: CancelSignal) -> None:
+    def __init__(
+        self,
+        resp: httpx.Response,
+        request: httpx.Request,
+        cancel: CancelSignal,
+        loop: asyncio.AbstractEventLoop,
+    ) -> None:
         self._resp = resp
         self._request = request
         self._cancel = cancel
+        self._loop = loop
         # An async transport always answers with an async stream.
         self._chunks = cast(httpx.AsyncByteStream, resp.stream).__aiter__()
 
@@ -107,10 +114,13 @@ class _Body(httpx.SyncByteStream):
         idle = self._request.extensions.get(IDLE_EXTENSION)
         try:
             async with asyncio.timeout(idle):
-                return await anext(self._chunks, None)
+                chunk = await anext(self._chunks, None)
         except TimeoutError as exc:
             raise httpx.ReadTimeout("No answer in time.", request=self._request) from exc
+        if chunk is None:
+            # The next request finds the connection back in the pool.
+            await close_logged(self._resp.aclose)
+        return chunk
 
     def close(self) -> None:
-        with contextlib.suppress(httpx.TransportError):
-            request_loop.run(self._resp.aclose())
+        close_soon(self._loop, self._resp.aclose)
