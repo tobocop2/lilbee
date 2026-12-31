@@ -6,6 +6,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Iterable
+from copy import copy
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
@@ -293,7 +294,7 @@ class _RowCacheEntry:
 class _GridCacheKey(NamedTuple):
     """Per-tab identity of a painted grid; equal keys mean nothing to repaint."""
 
-    data_version: int
+    version: tuple[int, int]
     rows: tuple[tuple[str, bool], ...]
     search: str
 
@@ -530,6 +531,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # Bumped on every worker callback so the _all_*_rows caches
         # invalidate even when collection lengths happen to coincide.
         self._data_version: int = 0
+        # Bumped when a fit answer changes a chip; the cached rows stay.
+        self._fit_version: int = 0
         self._family_rows_cache: _RowCacheEntry | None = None
         self._hf_rows_cache: _RowCacheEntry | None = None
         self._remote_rows_cache: _RowCacheEntry | None = None
@@ -1218,6 +1221,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
 
     def _take_kept_fits(self, kept: KeptFits) -> None:
         if self._fit.renew(kept):
+            # The engine of a row depends on the settings, so the rows are built again.
+            self._data_version += 1
             self._restamp_fit()
 
     def _start_fit_check(self) -> None:
@@ -1445,7 +1450,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # Update the per-tab cache key (not a stray singular attribute) so a
         # subsequent _refresh_list for this tab sees the appended rows as cached.
         self._list_cache_keys[self._active_tab_id_cache] = (
-            self._data_version,
+            self._paint_version,
             tuple((r.name, r.installed) for r in self._rows),
             self._get_search_text(),
         )
@@ -1580,6 +1585,11 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         except Exception:
             return ""
 
+    @property
+    def _paint_version(self) -> tuple[int, int]:
+        """The version of the rows and the version of their chips."""
+        return self._data_version, self._fit_version
+
     def _local_rows_data_key(self) -> _RowCacheKey:
         """Cache key over the inputs that drive row construction.
 
@@ -1680,8 +1690,15 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._fit.stamp(rows, self._installed_ref_of)
 
     def _restamp_fit(self) -> None:
-        """Rebuild the cached rows, and the drawer, with the answers there are now."""
-        self._data_version += 1
+        """Paint the rows, and the drawer, with the answers there are now.
+
+        A painted row keeps its chip until the next paint, so the new chips go on copies.
+        """
+        self._fit_version += 1
+        for cached in (self._family_rows_cache, self._installed_rows_cache, self._hf_rows_cache):
+            if cached is not None:
+                cached.rows[:] = map(copy, cached.rows)
+                self._stamp_fit(cached.rows)
         self._refresh_view()
         grid = self._focused_grid()
         if grid is not None and grid.highlighted is not None:
@@ -1831,12 +1848,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             r for r in tab_rows if r.kind == CatalogRowKind.LOCAL
         ]
         self._rows = local_tab_rows
-        # _data_version is part of the key: row signatures cover only
+        # _paint_version is part of the key: row signatures cover only
         # (name, installed), so a worker landing that changes rendered state
         # the signature misses (frontier key_status, fit, compat) must still
         # repaint rather than read as cache-hot.
         row_key = _GridCacheKey(
-            self._data_version,
+            self._paint_version,
             tuple(row_cache_signature(r) for r in tab_rows),
             search,
         )
@@ -2252,10 +2269,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         active_task = TAB_ID_TO_TASK[active_tab]
         self._rows = [r for r in all_rows if r.task == active_task.value]
         search = self._get_search_text()
-        # _data_version mirrors the grid key: worker landings must repaint
+        # _paint_version mirrors the grid key: worker landings must repaint
         # even when (name, installed) shapes coincide.
         list_key = (
-            self._data_version,
+            self._paint_version,
             tuple((r.name, r.installed) for r in self._rows),
             search,
         )
@@ -2275,7 +2292,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         # Cache key reflects the filtered shape so a no-op _refresh_list
         # immediately after a filter pass does not double-render.
         self._list_cache_keys[self._active_tab_id_cache] = (
-            self._data_version,
+            self._paint_version,
             tuple((r.name, r.installed) for r in self._rows),
             search,
         )

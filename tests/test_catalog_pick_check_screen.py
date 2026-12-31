@@ -701,6 +701,74 @@ async def test_a_changed_setting_judges_the_rows_again(
         assert judge.asked.count("org/b") == before + 1
 
 
+@pytest.fixture
+def built(monkeypatch: pytest.MonkeyPatch, families: list[ModelFamily]) -> list[str]:
+    """The names of the rows built from a Hub or an installed model; the Hub offers "Hub"."""
+    hub = make_test_catalog_model(hf_repo="other/Hub-GGUF")
+    names: list[str] = []
+    build = screen_mod.catalog_to_row
+
+    def get_catalog(*_args: object, task: ModelTask, **_kw: object) -> CatalogResult:
+        found = [hub] if task == ModelTask.CHAT else []
+        return CatalogResult(total=1, limit=24, offset=0, models=found, has_more=False)
+
+    def catalog_to_row(model: CatalogModel, *args: object) -> LocalCatalogRow:
+        names.append(model.display_name)
+        return build(model, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(screen_mod, "get_catalog", get_catalog)
+    monkeypatch.setattr(screen_mod, "catalog_to_row", catalog_to_row)
+    return names
+
+
+def _drawn(screen: CatalogScreen, view: str) -> str:
+    """The text that *view* draws for its rows."""
+    if view == "list":
+        return "\n".join(str(option.prompt) for option in screen._list_widget.options)
+    grids = screen._active_grids()
+    return "\n".join(grid.render_line(y).text for grid in grids for y in range(grid.size.height))
+
+
+@pytest.mark.parametrize("view", ["grid", "list", "discover"])
+async def test_an_answer_draws_its_chip_and_builds_no_row_again(
+    judge: _Judge, built: list[str], view: str
+) -> None:
+    judge.answers = {"other/Hub-GGUF": NO_ANSWER}
+    async with _catalog("discover" if view == "discover" else "chat") as (pilot, screen):
+        if view == "list":
+            await pilot.press("v")
+        assert await wait_until(pilot, lambda: "Hub" in _drawn(screen, view), timeout=30.0)
+        await _judged(pilot, screen)
+        tight = msg.FORMAT_FIT_TIGHT
+        assert tight not in _drawn(screen, view)
+        built.clear()
+
+        [hub] = screen._all_hf_rows()
+        screen._fit.record(key_of(hub), FitChip(FitLevel.TIGHT))
+        screen._restamp_fit()
+
+        assert await wait_until(pilot, lambda: tight in _drawn(screen, view), timeout=30.0)
+        assert built == []
+
+
+@pytest.mark.parametrize("change", ["settings", "installed"])
+async def test_a_change_that_a_row_shows_builds_the_rows_again(
+    judge: _Judge, built: list[str], change: str
+) -> None:
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: "Hub" in _drawn(screen, "grid"), timeout=30.0)
+        await _judged(pilot, screen)
+        built.clear()
+
+        if change == "settings":
+            await _change_facts(pilot, judge, screen, "d")
+        else:
+            screen._fetch_installed_names()
+            screen._refresh_view()
+
+        assert "Hub" in built
+
+
 async def test_discover_offers_the_next_pick_of_the_role(
     judge: _Judge, families: list[ModelFamily]
 ) -> None:
