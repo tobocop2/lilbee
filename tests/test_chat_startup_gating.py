@@ -257,6 +257,7 @@ async def test_each_engine_wait_toasts_the_free_memory_warning(
         await pilot.pause()
         screen = app.screen
         seen_at_wait: list[bool] = []
+        expected = [True] if says_progress else []
 
         def _wait(*, on_progress, **_kwargs):
             if says_progress:
@@ -276,9 +277,14 @@ async def test_each_engine_wait_toasts_the_free_memory_warning(
                 assert await asyncio.to_thread(screen._await_chat_engine, turn)
             else:
                 getattr(screen, path)()
-            await wait_until(pilot, lambda: _LOW_NOTICE in _warning_toasts())
+            # The worker notes what it saw only after the toast is up.
+            await wait_until(
+                pilot,
+                lambda: _LOW_NOTICE in _warning_toasts() and seen_at_wait == expected,
+                timeout=30.0,
+            )
         assert _warning_toasts() == [_LOW_NOTICE]
-        assert seen_at_wait == ([True] if says_progress else [])
+        assert seen_at_wait == expected
 
 
 async def test_await_engine_cancelled_wait_stays_silent(_warming_services):
