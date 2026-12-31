@@ -571,9 +571,9 @@ alone. If you switch embedding models, your memories are re-embedded from their
 stored text during the rebuild, so recall keeps working.
 
 **Sharing model.** Your own memories are private to you unless you mark them
-shared. Agent memories (see below) are private to that agent by default and
-are never folded into your prompt. This asymmetry keeps an agent's notes out
-of your chat unless you opt in.
+shared. Agent memories are private to that agent by default, except between the
+agents that [share memories](#agent-memory), and are never folded into your prompt.
+This asymmetry keeps an agent's notes out of your chat unless you opt in.
 
 **Auto-extraction (optional, off by default).** With `memory_auto_extract`
 on, the TUI runs a small background pass after each answer that saves durable
@@ -729,7 +729,9 @@ These agents share memories:
 - Agents that shared an owner in an earlier version. They still share the memories
   from that time. When one of them updates such a memory, lilbee stores the new
   one and keeps the old one too. To delete the old one, use
-  `lilbee_memory_forget`.
+  `lilbee_memory_forget`. The old memories can also count toward the
+  `memory_max_per_owner` of one of these agents. Above that limit, lilbee deletes
+  the oldest memories.
 
 To give an agent an owner of its own, set `LILBEE_AGENT_ID` in its MCP server
 config:
@@ -985,9 +987,11 @@ Before you write a pattern, check what sync already excludes on its own:
 `LILBEE_IGNORE_DIRS` adds more directory names, comma-separated. It only
 adds names. There is no way to take a built-in name off the list.
 
-If a folder you add holds your library, lilbee also leaves files of its own out of
-the index. Those that an earlier version indexed stay in the index until you run
-`lilbee rebuild`, or `lilbee remove` with their names.
+If a folder you add holds your library, lilbee also leaves its own files out of the
+index: the data folder, the engine folders, the `logs` and `shards` folders,
+`config.toml`, `state.toml` and `sync.turn.owner.json`. Files of these that an earlier
+version indexed stay in the index until you run `lilbee rebuild`, or `lilbee remove`
+with their names.
 
 ```bash
 LILBEE_IGNORE_DIRS=generated,fixtures lilbee sync
@@ -1372,7 +1376,7 @@ lilbee sessions fork 3f2a --messages 2 # copy only the first two messages
 lilbee sessions rename 3f2a "Brake specs"
 lilbee sessions delete 3f2a            # asks first; --yes skips the prompt
 lilbee sessions export 3f2a > chat.md  # the conversation as markdown on stdout
-lilbee sessions export 3f2a -o notes/  # write notes/<title>-<id>.md, owner-only
+lilbee sessions export 3f2a -o notes/  # write notes/<title>-<id>.md, owner-only on macOS and Linux
 lilbee --json sessions show 3f2a       # transcript + compaction summary as JSON
 lilbee --json sessions export 3f2a     # {"id", "markdown"}; with -o, {"id", "path"}
 ```
@@ -1430,9 +1434,9 @@ the server again. A stop signal during the build ends the server with the status
 that signal, as at any other time.
 
 Every route needs the session token, reads included, `GET /api/health` among
-them; the daemon writes the token to `server.json` (mode `0600`) next to the
-port file, and `lilbee agent-config` hands it to local clients. The surface
-covers search (with SSE streaming variants for `ask` and `chat`),
+them; the daemon writes the token to `server.json` (mode `0600` on macOS and
+Linux) next to the port file, and `lilbee agent-config` hands it to local clients.
+The surface covers search (with SSE streaming variants for `ask` and `chat`),
 document lifecycle, crawling, model management, memory
 (`GET`/`POST`/`PATCH`/`DELETE /api/memories`, when memory is enabled),
 profiles (`/api/profiles`: list, show, the active profile, diff, apply,

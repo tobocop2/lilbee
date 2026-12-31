@@ -352,7 +352,7 @@ These are not configuration fields, so they have no row above and `config.toml` 
 
 | Variable | Description |
 |---|---|
-| `LILBEE_AGENT_ID` | Owner namespace for an MCP agent's memories and sessions. An explicit `agent_id` tool argument wins over it |
+| `LILBEE_AGENT_ID` | Owner namespace for an MCP agent's memories. An explicit `agent_id` tool argument wins over it |
 | `LILBEE_CPU_QUOTA` | CPU concurrency cap. Defaults to half the available cores; a non-positive or unparseable value falls back to that default |
 | `LILBEE_DATA` | Data directory for this library, the same value as `data_root`. The older and more common spelling; `--data-dir` overrides it. It moves the documents, index, config file and logs. The models folder, the engines folder, the machine engine slot and the gguf metadata cache stay outside it; set `LILBEE_MODELS_DIR` and `LILBEE_ENGINE_DIR` to move the first three |
 | `LILBEE_ENGINE_DIR` | Engine directory for this process. Set it to a separate directory to run an engine of its own while other lilbee processes hold the shared one |
