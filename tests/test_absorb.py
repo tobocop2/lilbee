@@ -1796,6 +1796,16 @@ class TestWalkReaches:
         assert walked == _USER_FILES
         assert set(discover_dir(base).files) == _USER_FILES
 
+    def test_a_documents_folder_that_holds_the_library_leaves_its_own_files_out(
+        self, library, tmp_path
+    ):
+        from lilbee.data.ingest.discovery import discover_files
+
+        cfg.documents_dir = _tree_with_a_library(tmp_path)
+        cfg.linked_roots = {}
+
+        assert set(discover_files()) == _USER_FILES
+
     def test_it_reaches_none_of_lilbees_own_files_with_the_data_folder_elsewhere(
         self, library, tmp_path
     ):
