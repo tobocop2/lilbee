@@ -1465,3 +1465,22 @@ async def test_a_pick_refused_by_a_download_leaves_the_open_catalog(
         pilot.app.task_bar.start_download(make_test_catalog_model(hf_repo="org/a"))
 
         assert await wait_until(pilot, lambda: _names(screen) == "b c d", timeout=30.0)
+
+
+async def test_a_hidden_grid_that_kept_the_focus_holds_no_row_at_the_return(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A layout that comes late leaves the focus on the grid of the tab that was left."""
+    monkeypatch.setattr(ModelGrid, "_on_hide", lambda self, event: event.prevent_default(), False)
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 0)
+        await _go_to(pilot, screen, "discover")
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        await _open(pilot, screen, "chat")
+
+        assert await wait_until(pilot, lambda: _names(screen) == "b c d a", timeout=30.0)

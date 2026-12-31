@@ -2536,6 +2536,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         new_tab = event.pane.id or TAB_CHAT
         if not self._activation_settled:
             return
+        # A hidden grid can keep the focus until its layout; its cursor would hold a row in
+        # place and take the first cursor of the opening.
+        if new_tab != self._active_tab_id_cache and isinstance(self.focused, ModelGrid):
+            self.set_focus(None)
         self._active_tab_id_cache = new_tab
         if self._fit.open_tab(new_tab, self._all_judged_rows()):
             self._grid_cache_keys.pop(new_tab, None)
