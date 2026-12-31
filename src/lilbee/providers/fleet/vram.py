@@ -26,6 +26,7 @@ from lilbee.providers.fleet.adapters import (
     override_tensor_value,
 )
 from lilbee.providers.fleet.binary import resolve_gguf_parser
+from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.gguf_meta import (
     parser_run_failed,
@@ -121,13 +122,18 @@ _CACHE_SIZE = 256
 _ENGINE_FIT_MARGIN_MIB = 1024
 
 
-def fit_target_mib(reserved_bytes: int = 0) -> int:
-    """MiB the engine's fit leaves free on a card, given *reserved_bytes* of later roles on it.
+def fit_free_bytes(headroom_bytes: float = 0) -> float:
+    """Bytes the engine's fit leaves free on a card that holds *headroom_bytes* past its share.
 
-    The launch passes it as ``--fit-target``; placement reads it with no reserve as the margin
-    a fit-placed chat leaves, so the two cannot drift.
+    Never less than the engine's own margin. The launch and placement both read it, so
+    the two cannot drift.
     """
-    return _ENGINE_FIT_MARGIN_MIB + -(-reserved_bytes // (1024 * 1024))
+    return max(_ENGINE_FIT_MARGIN_MIB * MIB, headroom_bytes)
+
+
+def fit_target_mib(headroom_bytes: float = 0, reserved_bytes: int = 0) -> int:
+    """A card's ``--fit-target``: :func:`fit_free_bytes` plus *reserved_bytes* of later roles."""
+    return math.ceil((fit_free_bytes(headroom_bytes) + reserved_bytes) / MIB)
 
 
 def usable_vram_fraction() -> float:

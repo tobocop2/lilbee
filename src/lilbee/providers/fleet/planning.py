@@ -2652,13 +2652,19 @@ def _chat_fit_target_mib(
 ) -> tuple[int, ...]:
     """Memory, in MiB, the engine's fit leaves free on each of chat's cards.
 
-    The engine's own margin plus what *reserved* holds on the card for roles
-    that load after chat. Empty for an engine without ``--fit-target`` and on
-    shared memory, where a layer moved off the device frees nothing.
+    The part of the card past its usable share (at least the engine's margin) plus what
+    *reserved* holds on the card for roles that load after chat. Empty for an engine without
+    ``--fit-target`` and on shared memory, where a layer moved off the device frees nothing.
     """
     if any(device.unified for device in chosen) or not engine.supports_fit_target(binary):
         return ()
-    return tuple(fit_target_mib(reserved.get(device.index, 0)) for device in chosen)
+    return tuple(
+        fit_target_mib(
+            device.free_bytes - card_budget(_budget_basis(device), 0),
+            reserved.get(device.index, 0),
+        )
+        for device in chosen
+    )
 
 
 def _moe_cache_mib(

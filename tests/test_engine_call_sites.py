@@ -928,13 +928,24 @@ class TestEngineCapabilities:
             spy.binary(), card, {}, engine=_NoFitSpy(spy._binary)
         )
 
-    def test_the_launch_fit_target_with_no_reserve_is_the_margin_placement_uses(
-        self, spy: SpyEngine
+    @pytest.mark.parametrize("usable", [0.5, 0.9, 0.95, 1.0])
+    @pytest.mark.parametrize("card_gib", [8, 24])
+    def test_placement_charges_a_spilled_chat_what_the_launch_fit_target_leaves_it(
+        self, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch, usable: float, card_gib: int
     ) -> None:
-        launch_target = planning._chat_fit_target_mib(spy.binary(), (SPY_DEVICE,), {}, engine=spy)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", usable)
+        card = card_gib << 30
+        device = dataclasses.replace(SPY_DEVICE, total_bytes=card, free_bytes=card)
 
-        assert launch_target == (placement._FIT_MARGIN_BYTES // (1 << 20),)
-        assert launch_target == (1024,)
+        (target,) = planning._chat_fit_target_mib(spy.binary(), (device,), {}, engine=spy)
+        plan = placement.plan_placement(
+            [placement.ModelPlacementInput(WorkerRole.CHAT, 100 << 30, engine_fits=True)],
+            [(0, card)],
+            estimate_peak=lambda *_a: (100 << 30,),
+        )
+
+        charged = (100 << 30) - plan.tight_roles[WorkerRole.CHAT]
+        assert charged == pytest.approx(card - target * (1 << 20), abs=1 << 20)
 
     def test_the_launch_fit_target_adds_the_reserve_in_whole_mib(self, spy: SpyEngine) -> None:
         reserved = {SPY_DEVICE.index: (2 << 30) + 1}

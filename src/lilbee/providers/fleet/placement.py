@@ -31,7 +31,7 @@ from lilbee.providers.fleet.placement_spec import (
     RolePlacement,
     TargetRefusedError,
 )
-from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
+from lilbee.providers.fleet.vram import fit_free_bytes, usable_vram_fraction
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, RunsOn, WorkerRole
 
 log = logging.getLogger(__name__)
@@ -41,8 +41,6 @@ _POOL = 0
 # Float slack when a merged class is tested against the room left: charges are whole bytes
 # summed as floats, so an exact fit can read a rounding error short.
 _ROUNDING_BYTES = 1.0
-# The free memory the engine's fit leaves on a card, which it fills with layers otherwise.
-_FIT_MARGIN_BYTES = fit_target_mib() * 1024**2
 
 # (role, per-device tensor-split ratio, device indexes of the placement) -> the instance's
 # per-device VRAM footprint vector aligned to that ratio. A split is accepted only when every
@@ -232,7 +230,8 @@ def plan_placement(
         return _place_ungated(models)
     usable = usable_vram_fraction()
     cards: dict[int, float] = {idx: vram * usable for idx, vram in devices}
-    fit_slack = {idx: vram - cards[idx] - _FIT_MARGIN_BYTES for idx, vram in devices}
+    past_share = {idx: vram - cards[idx] for idx, vram in devices}
+    fit_slack = {idx: past - fit_free_bytes(past) for idx, past in past_share.items()}
     misses: dict[WorkerRole, SplitMiss] = {}
     basis = {**dict(devices), **(budget_basis or {})}
 
@@ -717,8 +716,9 @@ def _fit_charges(
 ) -> dict[int, float]:
     """What the engine fit places of *footprint* on each of *devices*, roomiest first.
 
-    The fit fills a card up to its free memory less the fit margin, so a card holds
-    what the packer left it plus *fit_slack*; the rest of the footprint runs from system memory.
+    The fit fills a card up to its usable share, or less where the engine margin is larger,
+    so a card holds what the packer left it plus *fit_slack* (zero or negative); the rest of
+    the footprint runs from system memory.
     """
     left = float(footprint)
     charges: dict[int, float] = {}
@@ -913,7 +913,8 @@ def card_budget(basis_bytes: float, charged_bytes: float) -> int:
     """The bytes chat may use on a card: the usable share of *basis_bytes*, less *charged_bytes*.
 
     *basis_bytes* is the smaller of the card's total and free memory. *charged_bytes* is
-    every other role on the card. Placement and launch both size a split chat here.
+    every other role on the card. Placement and launch both size a split chat here, and the
+    launch sets the engine's fit target from it.
     """
     return max(0, int(usable_vram_fraction() * basis_bytes - charged_bytes))
 

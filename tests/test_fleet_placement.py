@@ -1496,9 +1496,8 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         by_role = {inst.role: inst.devices for inst in plan.instances}
         assert by_role == {WorkerRole.EMBED: (0,), WorkerRole.CHAT: (1,)}
 
-    # A 24 GiB card: the fit may fill 2.4 GiB past the packer's usable share, less its 1 GiB margin.
-    FIT_ROOM_PAST_USABLE = 1.4 * _GB
-    SLACK: ClassVar[dict[int, float]] = {0: 1.4 * _GB, 1: 1.4 * _GB}
+    # A 24 GiB card: the fit fills the packer's usable share and no more.
+    SLACK: ClassVar[dict[int, float]] = {0: 0.0, 1: 0.0}
 
     def test_a_chat_that_fits_a_card_is_charged_its_footprint_not_the_whole_card(self) -> None:
         remaining = {0: 20.0 * _GB, 1: 5.0 * _GB}
@@ -1516,15 +1515,15 @@ class TestAFitMovedChatIsPlacedPastItsCard:
 
         assert placed is not None
         assert placed.plan.devices == (1,)
-        assert placed.charges == {1: pytest.approx(9.0 * _GB + self.FIT_ROOM_PAST_USABLE)}
-        assert remaining == {0: 6.0 * _GB, 1: pytest.approx(-self.FIT_ROOM_PAST_USABLE)}
+        assert placed.charges == {1: float(9 * _GB)}
+        assert remaining == {0: 6.0 * _GB, 1: 0.0}
 
-    def test_a_chat_between_the_usable_room_and_the_fit_room_is_charged_in_full(self) -> None:
+    def test_a_chat_just_past_the_usable_room_is_charged_that_room_only(self) -> None:
         remaining = {0: 9.0 * _GB}
         placed = _place_spilling(self._chat(10 * _GB, engine_fits=True), remaining, self.SLACK)
 
         assert placed is not None
-        assert placed.charges == {0: float(10 * _GB)}
+        assert placed.charges == {0: float(9 * _GB)}
 
     def test_a_small_card_charges_less_than_its_room_because_the_fit_keeps_its_margin(self) -> None:
         remaining = {0: 5.0 * _GB}
@@ -1536,13 +1535,13 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         assert placed.charges == {0: pytest.approx(4.8 * _GB)}
 
     def test_a_card_the_fit_leaves_no_room_places_nothing(self) -> None:
-        remaining = {0: -self.FIT_ROOM_PAST_USABLE}
+        remaining = {0: 0.0}
 
         assert (
             _place_spilling(self._chat(self.SEVENTY_B, engine_fits=True), remaining, self.SLACK)
             is None
         )
-        assert remaining == {0: -self.FIT_ROOM_PAST_USABLE}
+        assert remaining == {0: 0.0}
 
     def test_a_spilled_chat_on_a_real_card_reports_no_negative_room(self) -> None:
         plan = plan_placement(
@@ -1574,7 +1573,7 @@ class TestAFitMovedChatIsPlacedPastItsCard:
             estimate_peak=_never,
         )
 
-        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(21 * _GB, abs=2)}
+        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(22.4 * _GB, abs=2)}
 
     def test_the_non_refusing_plan_charges_a_tight_chat_on_two_cards_the_fit_room_of_each(
         self,
@@ -1586,11 +1585,11 @@ class TestAFitMovedChatIsPlacedPastItsCard:
             estimate_peak=_even(chat),
         )
 
-        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(54 * _GB, abs=2)}
+        assert plan.tight_roles == {WorkerRole.CHAT: pytest.approx(56.8 * _GB, abs=2)}
 
     def test_a_chat_the_fit_places_whole_is_placed_and_not_tight(self) -> None:
         plan = plan_placement(
-            [self._chat(22 * _GB, engine_fits=True)],
+            [self._chat(21 * _GB, engine_fits=True)],
             [(0, 24 * _GB)],
             estimate_peak=_never,
         )
@@ -1610,7 +1609,7 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         )
 
         _placed, shortfall = _place_tight(
-            self._chat(10 * _GB, engine_fits=True), remaining, {}, swap, {0: 1.4 * _GB}
+            self._chat(10 * _GB, engine_fits=True), remaining, {}, swap, {0: 0.0}
         )
         swap.merge(remaining)
 
@@ -1673,14 +1672,14 @@ class TestAFitMovedChatIsPlacedPastItsCard:
     def test_a_tight_card_with_less_room_than_the_fit_margin_is_charged_nothing(self) -> None:
         # Card 1 has 0.5 GiB left and the fit keeps 1 GiB free there: it takes no layer.
         remaining = {0: 10.0 * _GB, 1: 0.5 * _GB}
-        slack = {0: 1.4 * _GB, 1: -1.0 * _GB}
+        slack = {0: 0.0, 1: -1.0 * _GB}
         placed, shortfall = _place_tight(
             self._chat(100 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), slack
         )
 
-        assert placed.charges == {0: pytest.approx(11.4 * _GB), 1: 0.0}
+        assert placed.charges == {0: float(10 * _GB), 1: 0.0}
         assert remaining[1] == 0.5 * _GB
-        assert shortfall == pytest.approx(88.6 * _GB, abs=2)
+        assert shortfall == 90 * _GB
 
     def test_the_fit_fills_cards_in_turn_and_carries_the_rest_to_the_next(self) -> None:
         # 30 GiB over two 24 GiB cards: the first takes 24, the second takes the 6 left.
@@ -1691,7 +1690,7 @@ class TestAFitMovedChatIsPlacedPastItsCard:
     def test_a_fit_placed_tight_chat_leaves_the_rest_of_its_card_unclaimed(self) -> None:
         remaining = {0: 12.0 * _GB}
         placed, shortfall = _place_tight(
-            self._chat(10 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), {0: 1.4 * _GB}
+            self._chat(10 * _GB, engine_fits=True), remaining, {}, _SwapGroup(), {0: 0.0}
         )
 
         assert placed.charges == {0: 10.0 * _GB}
@@ -1713,10 +1712,10 @@ class TestAFitMovedChatIsPlacedPastItsCard:
     def test_a_short_fit_chat_is_tight_and_leaves_the_swap_classes(self) -> None:
         swap = _SwapGroup()
         _placed, shortfall = _place_tight(
-            self._chat(100 * _GB, engine_fits=True), {0: 10.0 * _GB}, {}, swap, {0: 1.4 * _GB}
+            self._chat(100 * _GB, engine_fits=True), {0: 10.0 * _GB}, {}, swap, {0: 0.0}
         )
 
-        assert shortfall == pytest.approx(88.6 * _GB, abs=2)
+        assert shortfall == 90 * _GB
         assert swap.tight == {WorkerRole.CHAT}
 
     @pytest.mark.parametrize(
@@ -1727,9 +1726,9 @@ class TestAFitMovedChatIsPlacedPastItsCard:
         self, missing_bytes: float, shortfall: int | None
     ) -> None:
         # The fit places the footprint less *missing_bytes*; one byte is the rounding slack.
-        slack = {0: 1.0 * _GB - missing_bytes}
+        slack = {0: -missing_bytes}
         _placed, got = _place_tight(
-            self._chat(10 * _GB, engine_fits=True), {0: 9.0 * _GB}, {}, _SwapGroup(), slack
+            self._chat(10 * _GB, engine_fits=True), {0: 10.0 * _GB}, {}, _SwapGroup(), slack
         )
 
         assert got == shortfall

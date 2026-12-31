@@ -1732,8 +1732,12 @@ class TestBuildFleetWiring:
         advertised: bool = True,
         reserved: dict[int, int] | None = None,
         after_chat: dict[int, int] | None = None,
+        usable: float = 0.9,
+        total_gib: int = 24,
+        free_gib: int = 24,
+        cards: int = 1,
     ) -> tuple[InstanceLaunch, list]:
-        """A single-card chat launch on a 24 GiB card whose window fit answers 12288."""
+        """A chat launch on *cards* equal cards whose window fit answers 12288."""
         model = tmp_path / "chat.gguf"
         model.write_bytes(b"x" * 2048)
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_model_path", lambda _r: model)
@@ -1751,13 +1755,15 @@ class TestBuildFleetWiring:
 
         monkeypatch.setattr("lilbee.providers.engine_params.resolve_chat_ctx", _fit)
         monkeypatch.setattr(cfg, "num_ctx", num_ctx)
-        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.9)
-        plan = InstancePlan(role=WorkerRole.CHAT, devices=(0,))
-        device = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 24 * _GB)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", usable)
+        plan = InstancePlan(role=WorkerRole.CHAT, devices=tuple(range(cards)))
+        by_index = {
+            i: FleetDevice("CUDA", i, "gpu", total_gib * _GB, free_gib * _GB) for i in range(cards)
+        }
         launch = planning_mod._launch_for(
             plan,
             "ref",
-            {0: device},
+            by_index,
             reserved_by_device=reserved,
             reserved_after_chat=after_chat,
             engine=LLAMA,
@@ -1804,35 +1810,64 @@ class TestBuildFleetWiring:
         assert launch.server_binary == str(LLAMA.binary())
         assert launch.server_binary != ""
 
-    def test_launch_for_chat_alone_on_its_card_gets_the_engine_default_fit_target(
+    @pytest.mark.parametrize(
+        ("usable", "total_gib", "free_gib", "target"),
+        [
+            # A tenth of the 24 GiB card stays free.
+            (0.9, 24, 24, "2458"),
+            (0.5, 24, 24, "12288"),
+            # The whole card may fill, so only the engine's own margin stays free.
+            (1.0, 24, 24, "1024"),
+            # Another process holds 4 GiB: the share is of the free memory.
+            (0.5, 24, 20, "10240"),
+            # A tenth of 8 GiB is under the engine margin.
+            (0.9, 8, 8, "1024"),
+        ],
+    )
+    def test_launch_for_chat_fit_target_leaves_free_the_part_past_the_usable_share(
+        self, tmp_path, monkeypatch, usable, total_gib, free_gib, target
+    ) -> None:
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        launch, _calls = self._chat_launch(
+            tmp_path,
+            monkeypatch,
+            num_ctx=None,
+            usable=usable,
+            total_gib=total_gib,
+            free_gib=free_gib,
+        )
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == target
+
+    def test_launch_for_chat_fit_target_keeps_the_usable_share_on_each_of_two_cards(
         self, tmp_path, monkeypatch
     ) -> None:
-        # No other role on the card: the engine's own 1024 MiB margin and nothing on top.
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
-        launch, _calls = self._chat_launch(tmp_path, monkeypatch, num_ctx=None)
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == "1024"
+        launch, _calls = self._chat_launch(
+            tmp_path, monkeypatch, num_ctx=4096, usable=0.5, cards=2, after_chat={1: _GB}
+        )
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == "12288,13312"
 
     def test_launch_for_chat_fit_target_holds_back_its_own_card_only(
         self, tmp_path, monkeypatch
     ) -> None:
-        # The engine's 1024 MiB margin plus the 1 GiB vision that loads after chat
-        # on this card. The 5 GiB held on card 1 is another card's and is not charged.
+        # The tenth of the card past the usable share plus the 1 GiB vision that loads
+        # after chat on this card. The 5 GiB held on card 1 is another card's and is not charged.
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         launch, _calls = self._chat_launch(
             tmp_path, monkeypatch, num_ctx=None, after_chat={0: _GB, 1: 5 * _GB}
         )
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == "2048"
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == "3482"
 
     def test_launch_for_chat_fit_target_skips_roles_resident_before_chat(
         self, tmp_path, monkeypatch
     ) -> None:
         # 8 GiB embed and 1 GiB rerank warm before chat on its 24 GiB card, so the
-        # engine's live free memory already excludes them: only its own margin.
+        # engine's live free memory already excludes them: only the usable share applies.
         monkeypatch.setattr(cfg, "n_gpu_layers", None)
         launch, _calls = self._chat_launch(
             tmp_path, monkeypatch, num_ctx=None, reserved={0: 9 * _GB}
         )
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == "1024"
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == "2458"
 
     def test_launch_for_chat_fit_target_charges_vision_but_not_the_resident_embed(
         self, tmp_path, monkeypatch
@@ -1843,7 +1878,7 @@ class TestBuildFleetWiring:
         launch, _calls = self._chat_launch(
             tmp_path, monkeypatch, num_ctx=None, reserved={0: 11 * _GB}, after_chat={0: 3 * _GB}
         )
-        assert launch.argv[launch.argv.index("--fit-target") + 1] == str(1024 + 3 * 1024)
+        assert launch.argv[launch.argv.index("--fit-target") + 1] == str(2458 + 3 * 1024)
 
     def test_launch_for_chat_carries_the_host_estimate_where_the_engine_fits(
         self, tmp_path, monkeypatch
