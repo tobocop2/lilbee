@@ -2974,6 +2974,11 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._families_in_flight = True
         self._fetch_families()
 
+    @on(ModelGrid.Released)
+    def _on_grid_released(self) -> None:
+        self._fit.release()
+        self.call_after_refresh(self._start_fit_check)
+
     def _on_models_changed(self, _payload: None) -> None:
         self._fetch_installed_names()
         self._refresh_view()

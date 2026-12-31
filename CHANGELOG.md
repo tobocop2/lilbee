@@ -12,6 +12,8 @@ A connection to HuggingFace that breaks while lilbee checks a model no longer ma
 
 The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.
 
+A model that does not run now moves down as soon as the pointer or the focus leaves the cards.
+
 A model that the engine refuses during a download now leaves its place in the open catalog at once.
 
 The model catalog now checks a model again when a check failed for a passing reason, such as a rate limit or no network.

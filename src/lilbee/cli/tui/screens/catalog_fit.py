@@ -123,7 +123,8 @@ class FitBoard:
         # The tabs whose first rows were all judged.
         self.finished: set[str] = set()
         self._quiet = False
-        self._held: Collection[RowKey] = frozenset()
+        # None after a release, so the next settle counts as a change.
+        self._held: Collection[RowKey] | None = frozenset()
         # The rows that Discover leaves out.
         self._hidden: frozenset[RowKey] = frozenset()
         self._kept: KeptFits | None = None
@@ -197,6 +198,10 @@ class FitBoard:
     def answered(self, row: LocalCatalogRow) -> bool:
         """True once a run of this catalog got an answer for *row*."""
         return self._answers.get(key_of(row)) is not None
+
+    def release(self) -> None:
+        """Note that a cursor or the pointer left a grid."""
+        self._held = None
 
     def lead_rows(
         self, rows: Iterable[LocalCatalogRow], installed_ref: InstalledRef

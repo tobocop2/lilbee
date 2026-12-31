@@ -263,8 +263,6 @@ async def test_discover_keeps_a_refused_row_under_the_cursor(
         assert _picks_of_discover(screen) == ["a"]
 
         screen.set_focus(None)
-        await pilot.pause()
-        screen._start_fit_check()
         assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["b"])
 
 
@@ -445,7 +443,6 @@ async def _let_go(pilot: Pilot, screen: CatalogScreen) -> None:
     await pilot.hover("#catalog-tabs", offset=(1, 0))
     await pilot.pause()
     assert not screen._held_rows()
-    screen._start_fit_check()
 
 
 async def _change_facts(pilot: Pilot, judge: _Judge, screen: CatalogScreen, last: str) -> None:

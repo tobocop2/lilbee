@@ -132,6 +132,12 @@ class ModelGrid(Widget, can_focus=True):
         grid: ModelGrid
 
     @dataclass
+    class Released(Message):
+        """Posted when the cursor or the pointer leaves the grid."""
+
+        grid: ModelGrid
+
+    @dataclass
     class Highlighted(Message):
         """Posted on every cursor move so the catalog can run keyboard-driven
         prefetch (mouse wheel triggers via the scroll watcher; cell-by-cell
@@ -333,6 +339,7 @@ class ModelGrid(Widget, can_focus=True):
         # stacked catalog sections show two cursors and the user can't tell
         # which grid owns focus.
         self.highlighted = None
+        self.post_message(self.Released(self))
 
     def action_cursor_up(self) -> None:
         if self.highlighted is None:
@@ -424,7 +431,9 @@ class ModelGrid(Widget, can_focus=True):
         self.tooltip = msg.CATALOG_INFO_TOOLTIP if on_mark else None
 
     def on_leave(self) -> None:
-        self._set_hovered(None)
+        if self._hovered is not None:
+            self._set_hovered(None)
+            self.post_message(self.Released(self))
 
     def on_mouse_scroll_down(self) -> None:
         # The card under a still pointer changes, and no mouse move says which.
