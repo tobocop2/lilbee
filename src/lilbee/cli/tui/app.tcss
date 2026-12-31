@@ -65,10 +65,6 @@ HelpPanel #widget-help MarkdownH2 {
     margin: 0 0 1 0;
 }
 
-HelpPanel #widget-help MarkdownBlock:last-child {
-    margin: 0 0 0 0;
-}
-
 #edit-bar {
     height: auto;
     max-height: 3;
