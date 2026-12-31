@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import threading
+import time
 from typing import Any
 from unittest import mock
 
@@ -484,3 +485,49 @@ async def test_a_failed_engine_load_shows_the_words_of_the_app(_warming_services
         rendered = widget.append_content.call_args[0][0]
         assert "Run /engine list." in rendered
         assert "lilbee engine list" not in rendered
+
+
+class _SlowToAnswer(set):
+    """A told-set whose membership test gives way, so that two checks can overlap."""
+
+    def __contains__(self, item: object) -> bool:
+        found = super().__contains__(item)
+        time.sleep(0.2)
+        return found
+
+
+async def test_two_waits_that_run_together_toast_the_free_memory_warning_once(
+    _warming_services, monkeypatch
+):
+    app = _ChatHost()
+    monkeypatch.setattr("lilbee.app.placement.chat_warm_in_flight", lambda: False)
+    both_read = threading.Barrier(2, timeout=30)
+
+    def _roles() -> tuple[LowMemoryRole, ...]:
+        both_read.wait()
+        return (_short(),)
+
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        screen._low_memory_told = _SlowToAnswer()
+        with mock.patch("lilbee.app.placement.low_memory_roles", side_effect=_roles):
+            await asyncio.gather(
+                asyncio.to_thread(screen._tell_low_memory),
+                asyncio.to_thread(screen._tell_low_memory),
+            )
+        await pilot.pause()
+        assert _warning_toasts() == [_LOW_NOTICE]
+
+
+async def test_two_roles_short_of_memory_at_once_are_both_toasted(_warming_services):
+    app = _ChatHost()
+    other = "Running the embed model c/d brings this plan to 26.0 GiB in system memory."
+    roles = (_short(), LowMemoryRole(WorkerRole.EMBED, "c/d", 26 << 30, 18 << 30, other))
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        with mock.patch("lilbee.app.placement.low_memory_roles", return_value=roles):
+            await asyncio.to_thread(screen._tell_low_memory)
+        await pilot.pause()
+        assert _warning_toasts() == [_LOW_NOTICE, other]

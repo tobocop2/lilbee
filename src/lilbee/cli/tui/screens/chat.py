@@ -180,6 +180,7 @@ from lilbee.sessions import (
 )
 
 if TYPE_CHECKING:
+    from lilbee.app.placement import LowMemoryRole
     from lilbee.catalog.models import DownloadProgress
     from lilbee.cli.tui.engine_commands import EngineCommandResult
     from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
@@ -2516,13 +2517,19 @@ class ChatScreen(Screen[None]):
         return False
 
     def _tell_low_memory(self) -> None:
-        """Toast each role and model short of memory once. Worker thread."""
+        """Read the roles short of memory and hand them to the UI thread. Worker thread."""
         from lilbee.app.placement import low_memory_roles
 
-        for short in low_memory_roles():
+        short = low_memory_roles()
+        if short:
+            call_from_thread(self, self._toast_low_memory, short)
+
+    def _toast_low_memory(self, short_roles: tuple[LowMemoryRole, ...]) -> None:
+        """Toast each role and model once. UI thread, so two waits cannot both toast one."""
+        for short in short_roles:
             if (short.role, short.model) not in self._low_memory_told:
                 self._low_memory_told.add((short.role, short.model))
-                call_from_thread(self, self.notify, short.notice, severity="warning")
+                self.notify(short.notice, severity="warning")
 
     def _show_warm_tip_once(self) -> None:
         """Toast the keep-warm tip on the session's first cold-engine wait. Worker thread."""

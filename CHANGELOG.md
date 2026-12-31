@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+The terminal app now shows the warning about low free memory once for each model. Before, it could show the same warning twice.
+
 A removal or a wiki build that you stop, for example with Ctrl+C or `kill`, now ends its write before lilbee exits. While another lilbee is writing, a removal that you stop, or a wiki build that you `kill`, gives up its wait at once. Before, the stop could cut a removal, and the next sync brought the removed files back. It could also leave a wiki page half written.
 
 When the disk is full, a command that changes the library now says so, names the folder and tells you what to do. Before, most of them ended with a traceback or a raw storage error.
