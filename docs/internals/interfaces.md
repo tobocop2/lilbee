@@ -57,7 +57,7 @@ That purpose is why reads are gated too. Reads used to be open on the reasoning 
 The tradeoff is that the token is all-or-nothing: a client trusted with retrieval also gets generation and the mutating tools (`reset`, `remove`, `model_rm`, `settings_set`). That is acceptable for the user's own agents on localhost. The settings that name a folder, a program or an address are the exception: each carries a mark on its configuration field, `ConfigField(settable_from=...)`, which names the least trusted caller that can change it. The shared settings write and reset check the mark, and one refused setting refuses the whole batch. The MCP tools call them as an agent, the config routes as a client app, and the CLI and the TUI as a person at the computer. `init` records that an agent entered the data root, and every later read of that root's `config.toml` in the process leaves out the settings that the mark keeps from an agent: the overlay, the follower of the file, the registry of linked folders and the source shown for a setting. Giving retrieval-only access to a less-trusted client would require a scoped token, which lilbee does not have today.
 
 ### MCP Server
-- Search + lifecycle: `search(query, top_k, scope)`, `ask(question, top_k, scope)`, `status`, `sync`, `add`, `crawl`, `crawl_status`, `init`, `remove`, `list_documents`, `reset`
+- Search + lifecycle: `search(query, top_k, scope)`, `ask(question, top_k, scope, agent_id)`, `status`, `sync`, `add`, `crawl`, `crawl_status`, `init`, `remove`, `list_documents`, `reset`
 - Models: `model_list`, `model_show`, `model_pull`, `model_rm`
 
 #### Model details

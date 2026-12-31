@@ -12,6 +12,8 @@ The name of a model from HuggingFace now shows no HTML tag and no image in eithe
 
 When you add a folder that holds your lilbee library, lilbee now leaves its own files out of the index: the data folder, the engine folders, the `logs` and `shards` folders, `config.toml`, `state.toml` and `sync.turn.owner.json`. The letter case in which you typed their paths does not matter. Files of these that an earlier version indexed stay in the index. To take them out, run `lilbee rebuild`, or `lilbee remove` with their names.
 
+When an agent calls `ask` over MCP, the answer uses the memories of that agent and the ones you marked shared, and a memory that lilbee saves from it belongs to the agent.
+
 An agent that gives no agent id can use the memory tools again. Before, `memory_remember`, `memory_recall`, `memory_list` and `memory_forget` ended with an error over MCP unless you set `LILBEE_AGENT_ID` or the agent sent `agent_id`. lilbee now files those memories under the name of the MCP client.
 
 Agents whose names differ in a sign, an accent or a letter of another alphabet no longer share new memories. Names that differ only in upper and lower case, or in a space, a dot, a hyphen or an underscore between two words, still share them. Agents that give no name now have one set of memories together. They keep it between requests, and each of them can read and delete all of it. Each agent still finds its memories from an earlier version, and so does every other agent that shared them before. When an agent updates such a memory, lilbee stores the new one and keeps the old one too. To delete the old one, use `memory_forget`.

@@ -676,7 +676,7 @@ An MCP server is configured in `.claude/settings.json` for this project. Tools a
 | Tool | Description |
 |------|-------------|
 | `search(query, top_k)` | Search for relevant chunks |
-| `ask(question, top_k, scope)` | Answer a question from the indexed documents, with cited sources |
+| `ask(question, top_k, scope, agent_id)` | Answer a question from the indexed documents, with cited sources |
 | `status()` | Show indexed docs and config |
 | `sync()` | Sync documents to vector store |
 | `add(paths, force, vision_model)` | Add files/dirs and sync |

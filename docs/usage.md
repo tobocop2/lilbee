@@ -560,9 +560,9 @@ Then save things to remember. A leading `pref:` stores a standing preference
 ```
 
 Next time you ask a question, the relevant preference and facts are folded
-into the system prompt before the model answers. Memory is never mixed into
-the document citations: it shapes the answer but only your actual sources show
-up under `Sources:`. Open `/memories` to list, delete, or share entries.
+into the system prompt before the model answers. A recalled fact can also show
+in the sources of an answer, under a `memory:` name beside your documents. A
+preference never shows there. Open `/memories` to list, delete, or share entries.
 
 Memory lives in the active library's data directory, so it follows
 [per-project libraries](#per-project-libraries) automatically. A factory
@@ -574,6 +574,9 @@ stored text during the rebuild, so recall keeps working.
 shared. Agent memories are private to that agent by default, except between the
 agents that [share memories](#agent-memory), and are never folded into your prompt.
 This asymmetry keeps an agent's notes out of your chat unless you opt in.
+The [HTTP API](#http-server) cannot tell a program from you. An answer from
+`/api/ask` or `/api/chat` uses your memories, and `/api/memories` lists them, for
+each program that has the server token.
 
 **Auto-extraction (optional, off by default).** With `memory_auto_extract`
 on, the TUI runs a small background pass after each answer that saves durable
@@ -712,7 +715,9 @@ calls `lilbee_settings_set({"memory_enabled": true})`). An agent's memories are
 scoped to the name of that agent and private by default: an agent with another
 name won't see them (the exceptions are below), and they're never folded into
 the human TUI's prompt. An agent can recall its own
-memories plus any of yours you've marked shared.
+memories plus any of yours you've marked shared. `lilbee_ask` answers with the
+same memories, and a memory that `memory_auto_extract` saves from that answer
+belongs to the agent.
 
 Each agent's memories are namespaced by an owner like `agent:opencode`.
 lilbee derives the agent id from the MCP client name when it can, but pin it
