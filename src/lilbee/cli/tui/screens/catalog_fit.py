@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
+from itertools import takewhile
 
 from lilbee.catalog.header_standin import ByteBudget
 from lilbee.catalog.models import CatalogModel, ModelFamily, ModelVariant, estimate_min_ram_gb
@@ -149,29 +150,37 @@ class FitBoard:
     def stamp(self, rows: Iterable[LocalCatalogRow], installed_ref: InstalledRef) -> None:
         """Set the chip of each row; a row that was not judged gets none, or "not checked"."""
         for row in rows:
-            model = row_model(row)
-            row.fit = None if model is None else self._chip(row, model, installed_ref(row))
+            row.fit = self.chip(row, installed_ref)
             row.unchecked = (
-                model is not None and row.fit is None and (row.featured or row.installed)
+                row_model(row) is not None and row.fit is None and (row.featured or row.installed)
             )
 
-    def _chip(self, row: LocalCatalogRow, model: CatalogModel, ref: str | None) -> FitChip | None:
+    def chip(self, row: LocalCatalogRow, installed_ref: InstalledRef) -> FitChip | None:
+        """The answer for *row* there is now; the chip on the row itself can be an old one."""
+        model = row_model(row)
+        if model is None:
+            return None
         answer = self._answers.get(key_of(row))
         if answer is not None or self._kept is None:
             return answer
+        ref = installed_ref(row)
         if ref is not None:
             return self._kept.of_installed(ref, TASK_ROLE[model.task])
         return self._kept.of_model(model)
 
-    def needs_lead(self, rows: Iterable[LocalCatalogRow], installed_ref: InstalledRef) -> bool:
-        """True when a row that was not judged comes before the first of *rows* that runs."""
-        for row in rows:
-            if row.fit is not None and runs(row.fit):
-                return False
-            judged = row.fit is not None or key_of(row) in self._answers
-            if not judged and row_model(row) is not None and installed_ref(row) is None:
-                return True
-        return False
+    def answered(self, row: LocalCatalogRow) -> bool:
+        """True once a run of this catalog got an answer for *row*."""
+        return self._answers.get(key_of(row)) is not None
+
+    def lead_rows(
+        self, rows: Iterable[LocalCatalogRow], installed_ref: InstalledRef
+    ) -> list[LocalCatalogRow]:
+        """The rows to ask before the first of *rows* that runs; none when all have a chip."""
+        ahead = takewhile(lambda r: not runs(self.chip(r, installed_ref)), rows)
+        # A row that was asked without an answer is in the answers too: no section asks twice.
+        open_rows = [r for r in ahead if key_of(r) not in self._answers and not installed_ref(r)]
+        unjudged = (row_model(r) and self.chip(r, installed_ref) is None for r in open_rows)
+        return open_rows if any(unjudged) else []
 
     def open_tab(self, tab: str, rows: Sequence[LocalCatalogRow]) -> bool:
         """Start an opening of *tab*; True when a section of it is due for a new order.
