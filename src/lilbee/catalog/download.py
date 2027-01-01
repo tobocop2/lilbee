@@ -56,7 +56,7 @@ from lilbee.catalog.refs import (
 from lilbee.catalog.transfers import note_transfer
 from lilbee.catalog.types import DeclaredArch, ModelCompat, ModelFormat
 from lilbee.catalog.xdna import write_ticket
-from lilbee.core.client_text import for_client, joined, split_text
+from lilbee.core.client_text import for_client, joined, split_text, without_period
 from lilbee.core.remedy import Step, remedy
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 
@@ -395,6 +395,7 @@ class OfflineDownloadError(RuntimeError):
 
 
 OFFLINE_SWITCHES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+_OFFLINE_FOR_CLIENT = "Downloads are switched off, so lilbee did not fetch the file."
 """The environment variables that turn the hub's offline mode on."""
 
 _SWITCH_ON_VALUES = frozenset({"1", "ON", "YES", "TRUE"})
@@ -542,7 +543,7 @@ def download_url(
         except OfflineModeIsEnabled as exc:
             raise for_client(
                 OfflineDownloadError(f"Downloads are switched off, so {url} was not fetched."),
-                "Downloads are switched off, so lilbee did not fetch the file.",
+                _OFFLINE_FOR_CLIENT,
             ) from exc
         except (httpx2.RequestError, OSError) as exc:
             raise _TransientDownloadError(f"Transfer failed: {exc}") from None
@@ -605,9 +606,74 @@ def _download_with_retry(
     return _retry_transient(lambda: _hf_download_or_translate(entry, config), on_retry, cancel)
 
 
+def _status_error(hf_repo: str, filename: str, status: int, *, token_set: bool) -> Exception:
+    """The error for an HTTP status that HuggingFace gave in place of the file."""
+    message = f"HuggingFace did not give {filename!r} of {hf_repo} (HTTP {status})."
+    if status == HTTPStatus.UNAUTHORIZED and token_set:
+        message += " It did not accept your HuggingFace token."
+    elif status == HTTPStatus.UNAUTHORIZED:
+        message = (
+            message
+            + " It asks for a sign-in. "
+            + remedy(Step.LOGIN, "Run `lilbee login`, run `/login` in the TUI, or set HF_TOKEN.")
+        )
+    elif status == HTTPStatus.PROXY_AUTHENTICATION_REQUIRED:
+        message += " The proxy asks for a sign-in."
+    elif status == HTTPStatus.TOO_MANY_REQUESTS or status >= HTTPStatus.INTERNAL_SERVER_ERROR:
+        message += " Try again later."
+    return for_client(RuntimeError(message))
+
+
+def _unreachable_error(entry: CatalogModel, config: DownloadConfig, exc: Exception) -> Exception:
+    """The error for a file the hub library could not look up, worded by its cause."""
+    from huggingface_hub.errors import FileMetadataError, HfHubHTTPError, OfflineModeIsEnabled
+
+    cause = exc.__cause__
+    # The library raises one class for all of these; only the cause tells them apart.
+    if isinstance(cause, OfflineModeIsEnabled):
+        return for_client(
+            OfflineDownloadError(
+                f"Downloads are switched off, so {entry.hf_repo} was not fetched."
+            ),
+            _OFFLINE_FOR_CLIENT,
+        )
+    if isinstance(cause, HfHubHTTPError):
+        return _status_error(
+            entry.hf_repo,
+            config.filename,
+            cause.response.status_code,
+            token_set=bool(config.token),
+        )
+    if isinstance(cause, FileMetadataError):
+        answer = (
+            f"The answer for {entry.hf_repo} is not what HuggingFace sends. Something between, "
+            "for example a proxy or a sign-in page, changes it."
+        )
+        return for_client(RuntimeError(f"{answer} {cause}"), answer)
+    advice = "Check your connection and try again."
+    detail = without_period(str(cause)) or type(cause).__name__
+    return for_client(
+        RuntimeError(f"{network_error_message(entry.hf_repo, detail)}. {advice}"),
+        f"lilbee could not connect to HuggingFace for {entry.hf_repo}. {advice}",
+    )
+
+
+def _os_error(entry: CatalogModel, config: DownloadConfig, exc: OSError) -> Exception:
+    """The error for an OSError of a transfer: a refused sign-in ends, the rest retries."""
+    from huggingface_hub.errors import HfHubHTTPError
+
+    # A refused status is an OSError too, and another attempt cannot sign in.
+    if isinstance(exc, HfHubHTTPError) and exc.response.status_code == HTTPStatus.UNAUTHORIZED:
+        return _status_error(
+            entry.hf_repo, config.filename, HTTPStatus.UNAUTHORIZED, token_set=bool(config.token)
+        )
+    return _TransientDownloadError(f"I/O error downloading {entry.hf_repo}: {exc}")
+
+
 def _hf_download_or_translate(entry: CatalogModel, config: DownloadConfig) -> Path:
     """Run the HF download, record a file it transferred, and translate every error."""
     from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
     from huggingface_hub.utils import EntryNotFoundError, GatedRepoError, RepositoryNotFoundError
     from huggingface_hub.utils import tqdm as hub_bar
 
@@ -630,6 +696,8 @@ def _hf_download_or_translate(entry: CatalogModel, config: DownloadConfig) -> Pa
         raise for_client(
             RuntimeError(f"Repository {entry.hf_repo!r} not found on HuggingFace.")
         ) from None
+    except LocalEntryNotFoundError as exc:
+        raise _unreachable_error(entry, config, exc) from exc
     except EntryNotFoundError:
         raise for_client(
             RuntimeError(_missing_file_message(entry.hf_repo, config.filename))
@@ -637,7 +705,7 @@ def _hf_download_or_translate(entry: CatalogModel, config: DownloadConfig) -> Pa
     except httpx2.TransportError as exc:
         raise _TransientDownloadError(network_error_message(entry.hf_repo, exc)) from None
     except OSError as exc:
-        raise _TransientDownloadError(f"I/O error downloading {entry.hf_repo}: {exc}") from None
+        raise _os_error(entry, config, exc) from None
     except Exception as exc:
         _raise_if_disk_exhausted(entry, config, exc)
         raise for_client(

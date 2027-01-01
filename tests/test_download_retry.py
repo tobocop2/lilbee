@@ -9,15 +9,20 @@ download entry point runs under the retry loop.
 
 from __future__ import annotations
 
+import http.server
+import socket
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
+import huggingface_hub
 import pytest
+from huggingface_hub import constants as hub_constants
 
 from lilbee.catalog import download as dl
 from lilbee.catalog.models import CatalogModel
-from lilbee.core.client_text import full_text
+from lilbee.core.client_text import client_words, full_text
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -247,3 +252,201 @@ class TestTransientErrorTranslation:
     def test_an_io_error_is_transient(self, monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(dl._TransientDownloadError, match="I/O error"):
             self._download(monkeypatch, OSError("disk hiccup"))
+
+
+class _MadeUpHub:
+    """A loopback server that answers each request of the hub library with one fixed reply."""
+
+    def __init__(self) -> None:
+        self.status = 200
+        self.headers: dict[str, str] = {}
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self) -> None:
+                self.send_response(owner.status)
+                for name, value in owner.headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+@pytest.fixture
+def hub(monkeypatch: pytest.MonkeyPatch) -> Iterator[_MadeUpHub]:
+    """The real hub library, pointed at a made-up server, with no waits between attempts."""
+    made_up = _MadeUpHub()
+    thread = threading.Thread(target=made_up.server.serve_forever, daemon=True)
+    thread.start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", False)
+    _point_at(monkeypatch, made_up.url)
+    monkeypatch.setattr(dl.time, "sleep", lambda seconds: None)
+    yield made_up
+    made_up.server.shutdown()
+    made_up.server.server_close()
+    thread.join()
+
+
+def _point_at(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setattr(hub_constants, "ENDPOINT", url)
+    monkeypatch.setattr(
+        hub_constants,
+        "HUGGINGFACE_CO_URL_TEMPLATE",
+        url + "/{repo_id}/resolve/{revision}/{filename}",
+    )
+
+
+def _refusal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None = None
+) -> tuple[Exception, int]:
+    """The error of a real transfer of user/repo, and how often the transfer was tried."""
+    attempts = []
+    real = huggingface_hub.hf_hub_download
+
+    def counted(**kwargs: object) -> str:
+        attempts.append(1)
+        return real(**kwargs)
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", counted)
+    config = dl.DownloadConfig(
+        repo_id="user/repo", filename="f.gguf", token=token, cache_dir=str(tmp_path)
+    )
+    with pytest.raises(Exception) as raised:
+        dl._download_with_retry(_entry(), config)
+    return raised.value, len(attempts)
+
+
+class TestAFileTheHubCannotLookUp:
+    def test_no_connection_is_a_network_error(
+        self, hub: _MadeUpHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            port = closed.getsockname()[1]
+        _point_at(monkeypatch, f"http://127.0.0.1:{port}")
+
+        error, attempts = _refusal(monkeypatch, tmp_path)
+
+        assert type(error) is RuntimeError
+        assert str(error).startswith("Network error downloading user/repo: ")
+        assert str(error).lower().count("check your connection") == 1
+        assert client_words(error) == (
+            "lilbee could not connect to HuggingFace for user/repo. "
+            "Check your connection and try again."
+        )
+        assert attempts == 1
+
+    def test_offline_mode_says_that_downloads_are_off(
+        self, hub: _MadeUpHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(hub_constants, "HF_HUB_OFFLINE", True)
+
+        error, attempts = _refusal(monkeypatch, tmp_path)
+
+        assert type(error) is dl.OfflineDownloadError
+        assert str(error) == "Downloads are switched off, so user/repo was not fetched."
+        assert client_words(error) == (
+            "Downloads are switched off, so lilbee did not fetch the file."
+        )
+        assert attempts == 1
+
+    @pytest.mark.parametrize(
+        ("status", "advice"),
+        [
+            pytest.param(403, "", id="forbidden"),
+            pytest.param(404, "", id="not-found-without-a-hub-code"),
+            pytest.param(451, "", id="unavailable-for-legal-reasons"),
+            pytest.param(407, " The proxy asks for a sign-in.", id="proxy"),
+            pytest.param(429, " Try again later.", id="busy"),
+            pytest.param(500, " Try again later.", id="server-error"),
+            pytest.param(503, " Try again later.", id="unavailable"),
+        ],
+    )
+    def test_a_status_is_named(
+        self,
+        hub: _MadeUpHub,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        status: int,
+        advice: str,
+    ) -> None:
+        hub.status = status
+
+        error, attempts = _refusal(monkeypatch, tmp_path)
+
+        expected = f"HuggingFace did not give 'f.gguf' of user/repo (HTTP {status}).{advice}"
+        assert type(error) is RuntimeError
+        assert str(error) == expected
+        assert client_words(error) == expected
+        assert attempts == 1
+
+    @pytest.mark.parametrize(
+        ("token", "advice"),
+        [
+            pytest.param(None, "It asks for a sign-in. Run `lilbee login`", id="no-token"),
+            pytest.param("hf_made_up", "It did not accept your HuggingFace token.", id="token"),
+        ],
+    )
+    def test_a_refused_sign_in_ends_at_once(
+        self,
+        hub: _MadeUpHub,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        token: str | None,
+        advice: str,
+    ) -> None:
+        hub.status = 401
+
+        error, attempts = _refusal(monkeypatch, tmp_path, token)
+
+        assert str(error).startswith(
+            f"HuggingFace did not give 'f.gguf' of user/repo (HTTP 401). {advice}"
+        )
+        assert client_words(error) == str(error)
+        assert attempts == 1
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            pytest.param({"ETag": '"abc"'}, id="no-commit-header"),
+            pytest.param({"X-Repo-Commit": "a" * 40}, id="no-etag"),
+        ],
+    )
+    def test_a_changed_answer_names_what_changes_it(
+        self,
+        hub: _MadeUpHub,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        headers: dict[str, str],
+    ) -> None:
+        hub.headers = headers
+        expected = (
+            "The answer for user/repo is not what HuggingFace sends. Something between, "
+            "for example a proxy or a sign-in page, changes it."
+        )
+
+        error, attempts = _refusal(monkeypatch, tmp_path)
+
+        assert type(error) is RuntimeError
+        assert str(error).startswith(expected + " ")
+        assert client_words(error) == expected
+        assert attempts == 1
+
+    def test_a_missing_file_with_the_hub_code_still_does_not_exist(
+        self, hub: _MadeUpHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        hub.status = 404
+        hub.headers = {"X-Error-Code": "EntryNotFound", "X-Repo-Commit": "a" * 40}
+
+        error, attempts = _refusal(monkeypatch, tmp_path)
+
+        assert str(error).startswith("File 'f.gguf' does not exist in user/repo")
+        assert attempts == 1

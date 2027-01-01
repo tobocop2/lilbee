@@ -38,6 +38,8 @@ A download by repository name no longer installs a vision projector or a DSpark 
 
 Setting a model from Ollama, LM Studio or a hosted service now works when you type its name in another letter case, or with a space for a dash, and only one such name is listed. lilbee saves the name as it is listed, and setting the name that is already saved changes nothing. If your library was built under the old spelling and you switch to the listed one, lilbee asks for a rebuild.
 
+A model download that fails before it starts now says why: no connection, downloads switched off, the HTTP status that HuggingFace gave, or a proxy or sign-in page that changes its answers. Before, it mostly said that the file did not exist.
+
 When you add a folder that holds your lilbee library, lilbee now leaves its own files out of the index: the data folder, the engine folders, the `logs` and `shards` folders, `config.toml`, `state.toml` and `sync.turn.owner.json`. The letter case in which you typed their paths does not matter. Files of these that an earlier version indexed stay in the index. To take them out, run `lilbee rebuild`, or `lilbee remove` with their names.
 
 When an agent calls `ask` over MCP, the answer uses the memories of that agent and the ones you marked shared, and a memory that lilbee saves from it belongs to the agent.

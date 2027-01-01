@@ -16,6 +16,7 @@ from tests.e2e.driver import (
     CellSkipped,
     Install,
     StepFailure,
+    Target,
     run_scenario,
     scenario_folder_name,
 )
@@ -32,6 +33,9 @@ MACHINE_MODELS = Path(__file__).parent / "fixtures" / "machine-models"
 MACHINE_VARIABLES = frozenset(
     {"HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"}
 )
+SERVER_ENV = "LILBEE_LLAMA_SERVER_PATH"
+# Read at import, because the suite removes the variable before each test.
+MACHINE_SERVER = os.environ.get(SERVER_ENV, "")
 
 pytestmark = pytest.mark.e2e
 
@@ -85,6 +89,13 @@ def _install() -> Install:
     pytest.skip(f"set {INSTALL_ENV} to source or frozen to run the scenarios")
 
 
+def _engine_env(scenario: Scenario, install: Install) -> dict[str, str]:
+    """The machine's llama-server, for a source install whose scenario needs a load check."""
+    if not (MACHINE_SERVER and scenario.setup.broken_model and install.target is Target.SOURCE):
+        return {}
+    return {SERVER_ENV: MACHINE_SERVER}
+
+
 def _run(scenario: Scenario, install: Install, out: Path) -> None:
     """Run one scenario, against the recorded Hub unless it needs the real one."""
     if not uses_recorded_hub(scenario):
@@ -93,7 +104,8 @@ def _run(scenario: Scenario, install: Install, out: Path) -> None:
     work = out / "hub" / scenario_folder_name(scenario)
     with RecordedHub(scenario.id, work, broken_model=scenario.setup.broken_model) as hub:
         try:
-            run_scenario(scenario, install, out, process_extra=hub.env)
+            extra = {**hub.env, **_engine_env(scenario, install)}
+            run_scenario(scenario, install, out, process_extra=extra)
         except StepFailure as failure:
             hub.check(failure)
             raise

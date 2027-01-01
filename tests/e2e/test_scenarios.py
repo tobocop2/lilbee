@@ -12,6 +12,7 @@ import typer
 import typer.main
 
 from tests.e2e import scenarios
+from tests.e2e.driver import Install
 from tests.e2e.engine_matrix import HostKind
 from tests.e2e.scenarios import (
     FileCheck,
@@ -26,7 +27,13 @@ from tests.e2e.scenarios import (
 )
 from tests.e2e.scripted_chat import ChatMode
 from tests.e2e.terminal import KEYS
-from tests.e2e.test_scenarios_run import FROZEN_ENV, INSTALL_ENV, _install, _selected
+from tests.e2e.test_scenarios_run import (
+    FROZEN_ENV,
+    INSTALL_ENV,
+    _engine_env,
+    _install,
+    _selected,
+)
 
 SOURCE = Path("t.toml")
 CLI_STEP = {"kind": "cli", "argv": ["version"]}
@@ -355,6 +362,24 @@ def test_a_selection_names_its_scenarios() -> None:
     assert [s.id for s in _selected(load_scenarios(), "new-user:*")] == [
         "new-user:empty-library-to-answer"
     ]
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "install", "named", "handed"),
+    [
+        ("cli-broken-model:pull", Install.source(), "/e/llama-server", True),
+        ("cli-broken-model:pull", Install.source(), "", False),
+        ("cli-broken-model:pull", Install.frozen(Path("lilbee")), "/e/llama-server", False),
+        ("new-user:empty-library-to-answer", Install.source(), "/e/llama-server", False),
+    ],
+)
+def test_only_a_source_load_check_takes_the_engine_the_machine_names(
+    monkeypatch: pytest.MonkeyPatch, scenario_id: str, install: Install, named: str, handed: bool
+) -> None:
+    (scenario,) = _selected(load_scenarios(), scenario_id)
+    monkeypatch.setattr("tests.e2e.test_scenarios_run.MACHINE_SERVER", named)
+    expected = {"LILBEE_LLAMA_SERVER_PATH": named} if handed else {}
+    assert _engine_env(scenario, install) == expected
 
 
 def test_no_selection_takes_every_scenario() -> None:

@@ -223,7 +223,8 @@ class Setup:
     # Start the scripted chat server and point the chat model at it.
     chat: ChatMode | None = None
     hub: HubSource = HubSource.RECORDED
-    # The repository whose model files the engine refuses; it needs the recorded Hub.
+    # The repository whose model files the engine refuses; it needs the recorded Hub, and an
+    # engine: the install's own, or for a source install the one LILBEE_LLAMA_SERVER_PATH names.
     broken_model: str = ""
 
 
