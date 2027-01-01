@@ -1193,6 +1193,16 @@ class EngineStore:
         """Every complete build; a directory without a valid record is not listed."""
         return [found for _, found in self._walk() if isinstance(found, InstalledEngine)]
 
+    def holds_build(self, engine: str) -> bool:
+        """True when the folder of *engine* has a complete build; no other folder is read."""
+        folder = self.root / engine
+        try:
+            if folder.is_symlink() or not folder.is_dir():
+                return False
+            return any(isinstance(found, InstalledEngine) for _, found in _builds(folder))
+        except (OSError, EngineFolderError):
+            return False
+
     def damaged(self) -> list[EngineFolderError]:
         """An error for each engine or build folder that holds no complete build."""
         errors = [

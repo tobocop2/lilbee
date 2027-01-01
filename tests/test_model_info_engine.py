@@ -40,7 +40,7 @@ def _serve_chat_with(monkeypatch: pytest.MonkeyPatch, adapter: EngineAdapter, pa
             raise FileNotFoundError(ref)
         return path
 
-    def resolve_engines(config: object) -> object:
+    def resolve_engines(config: object, roles: object = None) -> object:
         if config is not cfg:
             pytest.fail("the engines resolve against the global config")
         return SimpleNamespace(

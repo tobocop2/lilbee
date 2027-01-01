@@ -585,8 +585,7 @@ def installed_engines() -> InstalledEngines:
 def outdated_engines(installed: InstalledEngines) -> frozenset[EngineName]:
     """The engines that hold a build in the store and are not in *installed*."""
     store = EngineStore(engines_root(active_config().models_dir))
-    held = {b.engine for b in store.installed()}
-    return frozenset(name for name in ADAPTERS if name in held and name not in installed)
+    return frozenset(name for name in ADAPTERS if name not in installed and store.holds_build(name))
 
 
 class PinError(Exception):

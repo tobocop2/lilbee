@@ -35,7 +35,7 @@ def _engine_identity(config: Config) -> tuple[str, str] | None:
     from lilbee.providers.fleet.engines.choice import ADAPTERS
     from lilbee.providers.roles import WorkerRole
 
-    name = resolve_engines(config).choices[WorkerRole.EMBED].name
+    name = resolve_engines(config, (WorkerRole.EMBED,)).choices[WorkerRole.EMBED].name
     if name is None or name == EngineName.LLAMA:
         return engine_build_id(), ""
     try:

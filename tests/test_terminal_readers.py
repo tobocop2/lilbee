@@ -436,9 +436,9 @@ class TestTheFleetLog:
 
     def test_a_role_that_did_not_get_its_engine(self, monkeypatch, caplog) -> None:
         chosen = SimpleNamespace(choices={WorkerRole.CHAT: SimpleNamespace(notice=_REASON)})
-        monkeypatch.setattr(routing_provider, "resolve_engines", lambda _config: chosen)
+        provider = SimpleNamespace(_noticed={})
 
-        routing_provider.RoutingProvider._warn_once(SimpleNamespace(_noticed={}), WorkerRole.CHAT)
+        routing_provider.RoutingProvider._warn_once(provider, WorkerRole.CHAT, chosen)
 
         assert _only_full(caplog.text)
 
