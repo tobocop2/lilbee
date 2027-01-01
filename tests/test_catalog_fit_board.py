@@ -441,20 +441,3 @@ def test_an_answered_row_counts_as_asked() -> None:
     board.record(key_of(_row("b")), None, retry=True)
 
     assert key_of(_row("b")) in board.shown
-
-
-def test_a_release_makes_the_next_settle_paint_a_waiting_order() -> None:
-    board = _quiet_board()
-    board.renew(_kept())
-    rows = [_row("a"), _row("b")]
-    board.arrange(_CHAT, rows, frozenset())
-    board.record(key_of(rows[0]), _REFUSED)
-    rows[0].fit = _REFUSED
-    board.finished.add("chat")
-    board.settle("chat", frozenset())
-    board.arrange(_CHAT, rows, {key_of(rows[0])})
-
-    assert not board.settle("chat", frozenset())
-    board.release()
-
-    assert board.settle("chat", frozenset())

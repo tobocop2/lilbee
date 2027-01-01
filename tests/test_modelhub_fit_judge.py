@@ -12,7 +12,9 @@ from types import SimpleNamespace
 import httpx
 import httpx2
 import pytest
+from huggingface_hub.errors import HfHubHTTPError
 
+from lilbee._hub_load import HubSettingError
 from lilbee.catalog import header_standin
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.header_probe import UnsoundHeaderError
@@ -357,7 +359,7 @@ def test_a_web_page_in_place_of_the_file_is_not_kept(
     client = httpx.Client(transport=httpx.MockTransport(_page))
     monkeypatch.setattr(header_standin.httpx, "stream", client.stream)
     monkeypatch.setattr(fit_judge, "fetch_header", header_standin.fetch_header)
-    assert _judge(tmp_path).check(_model()) == NO_ANSWER_YET
+    assert _judge(tmp_path).check(_model()) == NO_ANSWER
     assert len(pages) == 1
 
     monkeypatch.setattr(fit_judge, "fetch_header", lambda *a, **k: b"header")
@@ -410,7 +412,7 @@ def test_no_stand_in_is_no_answer(
 
     monkeypatch.setattr(fit_judge, "sparse_standin", _none)
 
-    assert _judge(tmp_path).check(_model()) == NO_ANSWER_YET
+    assert _judge(tmp_path).check(_model()) == NO_ANSWER
 
 
 def test_a_look_asks_for_no_engine_where_none_is_installed(
@@ -436,7 +438,7 @@ def test_a_spent_budget_leaves_the_model_without_an_answer(world: _World, tmp_pa
     world.headers[_FILE] = None
 
     assert _judge(tmp_path).check(_model(), budget=ByteBudget(0)) is None
-    assert _judge(tmp_path).check(_model(), budget=ByteBudget(10)) == NO_ANSWER_YET
+    assert _judge(tmp_path).check(_model(), budget=ByteBudget(10)) == NO_ANSWER
 
 
 def test_a_vision_model_is_judged_beside_its_projector(world: _World, tmp_path: Path) -> None:
@@ -458,7 +460,7 @@ def test_a_vision_model_whose_projector_cannot_be_read_is_not_judged(
     world.files = {_FILE: 2 * _GIB, _PROJECTOR: _GIB}
     world.headers[_PROJECTOR] = None
 
-    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER_YET
+    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER
     assert not world.judged
 
 
@@ -476,7 +478,7 @@ def test_a_vision_model_without_a_projector_stand_in_is_not_judged(
 
     monkeypatch.setattr(fit_judge, "sparse_standin", _model_only)
 
-    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER_YET
+    assert _judge(tmp_path).check(_model(task=ModelTask.VISION)) == NO_ANSWER
     assert not world.judged
 
 
@@ -560,3 +562,66 @@ def test_an_installed_model_without_a_judgement_has_no_chip(
     installed.unlink()
     assert _judge(tmp_path).check_installed(_REPO, WorkerRole.CHAT) is None
     assert _judge(tmp_path).kept().of_installed(_REPO, WorkerRole.CHAT) is None
+
+
+def _answered_error(status: int) -> HfHubHTTPError:
+    request = httpx2.Request("GET", "http://recorded.invalid")
+    return HfHubHTTPError(str(status), response=httpx2.Response(status, request=request))
+
+
+_PASSING = [
+    httpx2.ConnectError("offline"),
+    httpx2.ReadTimeout("slow"),
+    httpx2.RemoteProtocolError("broken"),
+    ConnectionError("offline mode"),
+    *(_answered_error(status) for status in (408, 429, 500, 503)),
+]
+_FINAL = [
+    *(_answered_error(status) for status in (401, 403, 404)),
+    ValueError("not a listing"),
+    HubSettingError("a refused setting"),
+]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [(e, NO_ANSWER_YET) for e in _PASSING] + [(e, NO_ANSWER) for e in _FINAL],
+    ids=repr,
+)
+@pytest.mark.parametrize("read", ["HfApi", "resolve_filename"])
+def test_only_a_failure_that_can_pass_is_marked_for_another_try(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    error: Exception,
+    expected: FileAnswer,
+) -> None:
+    def _raise(*args: object, **kwargs: object) -> None:
+        raise error
+
+    broken = _raise if read == "resolve_filename" else lambda: SimpleNamespace(model_info=_raise)
+    monkeypatch.setattr(fit_judge, read, broken)
+
+    assert _judge(tmp_path).check(_model()) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(401, NO_ANSWER), (404, NO_ANSWER), (429, NO_ANSWER_YET), (503, NO_ANSWER_YET)],
+)
+def test_the_status_of_a_header_read_decides_another_try_and_is_not_kept(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    expected: FileAnswer,
+) -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(status)))
+    monkeypatch.setattr(header_standin.httpx, "stream", client.stream)
+    monkeypatch.setattr(fit_judge, "fetch_header", header_standin.fetch_header)
+    assert _judge(tmp_path).check(_model()) == expected
+
+    monkeypatch.setattr(fit_judge, "fetch_header", lambda *a, **k: b"header")
+
+    assert _fit(tmp_path) == _FITS

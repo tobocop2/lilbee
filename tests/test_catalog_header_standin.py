@@ -20,6 +20,7 @@ from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.catalog.header_standin import (
     ByteBudget,
     CutShortHeaderError,
+    HeaderUnreadError,
     fetch_header,
     sparse_standin,
 )
@@ -129,7 +130,17 @@ def test_fetch_stops_at_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     ticks: Callable[[], float] = iter([0.0, 1000.0, 2000.0]).__next__
     monkeypatch.setattr(header_standin.time, "monotonic", ticks)
     _serve(monkeypatch, _gguf())
-    assert fetch_header(_URL, _SIZE) is None
+    with pytest.raises(HeaderUnreadError):
+        fetch_header(_URL, _SIZE)
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
+def test_fetch_raises_for_a_status_that_can_pass(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    _serve(monkeypatch, b"", status=status)
+    with pytest.raises(HeaderUnreadError):
+        fetch_header(_URL, _SIZE)
 
 
 def test_fetch_gives_none_for_a_refused_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,12 +166,13 @@ def test_the_bytes_of_a_header_count_against_the_budget(monkeypatch: pytest.Monk
     assert len(seen) == 1
 
 
-def test_fetch_gives_none_with_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_raises_with_no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     def _raise(*args: object, **kwargs: object) -> Iterator[None]:
         raise httpx.ConnectError("offline")
 
     monkeypatch.setattr(httpx, "stream", _raise)
-    assert fetch_header(_URL, _SIZE) is None
+    with pytest.raises(HeaderUnreadError):
+        fetch_header(_URL, _SIZE)
 
 
 def test_standin_has_the_true_size_and_little_on_disk(tmp_path: Path) -> None:

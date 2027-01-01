@@ -14,6 +14,7 @@ from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
 from textual.errors import NoWidget
 from textual.pilot import Pilot
+from textual.screen import Screen
 from textual.widgets import Static, TabbedContent
 from textual.worker import get_current_worker
 
@@ -1423,20 +1424,128 @@ async def test_a_check_without_an_answer_for_good_is_not_asked_again(
         assert not await comes(pilot, lambda: judge.asked.count("org/b") > 1)
 
 
-async def test_coming_back_asks_the_failed_checks_at_once(
+async def _cover(pilot: Pilot, over: Screen) -> None:
+    """Put *over* over the catalog and take it away again."""
+    await pilot.app.push_screen(over)
+    await pilot.pause()
+    await pilot.app.pop_screen()
+    await pilot.pause()
+
+
+async def test_closing_a_dialog_asks_no_failed_check_and_keeps_the_count(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: screen._fit.retries == _WAITS, timeout=30.0)
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        for _ in range(3):
+            await _cover(pilot, ConfirmDialog("t", "b"))
+
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > asked)
+        assert screen._fit.retries == _WAITS
+
+
+async def test_a_return_to_the_catalog_asks_no_failed_check_at_once(
     judge: _Judge, families: list[ModelFamily], slow_retry: None
 ) -> None:
     judge.answers = {"org/b": NO_ANSWER_YET}
     async with _catalog() as (pilot, screen):
         await _judged(pilot, screen)
-        judge.answers = {}
-        judge.asked.clear()
+        asked = judge.asked.count("org/b")
 
-        await pilot.app.push_screen(ConfirmDialog("t", "b"))
-        await pilot.app.pop_screen()
+        await _cover(pilot, Screen())
 
-        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.FITS, timeout=30.0)
-        assert judge.asked == ["org/b"]
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > asked)
+
+
+async def test_a_return_to_the_catalog_starts_the_waits_again(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: screen._fit.retries == _WAITS, timeout=30.0)
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        await _cover(pilot, Screen())
+
+        again = asked + _WAITS
+        assert await wait_until(pilot, lambda: judge.asked.count("org/b") == again, timeout=30.0)
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > again)
+
+
+async def test_a_wait_that_runs_at_a_return_still_ends(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(screen_mod, "_RETRY_DELAYS_S", (5.0,), raising=False)
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        assert await wait_until(pilot, lambda: screen._fit.retry_timer is not None)
+        asked = judge.asked.count("org/b")
+
+        await _cover(pilot, Screen())
+
+        assert await wait_until(pilot, lambda: judge.asked.count("org/b") > asked, timeout=30.0)
+
+
+async def test_an_older_read_of_the_picks_cannot_bring_a_refused_one_back(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    releases = [threading.Event(), threading.Event()]
+    reads: list[int] = []
+
+    def held_read(**_kw: object) -> list[ModelFamily]:
+        picks, turn = list(families), len(reads)
+        reads.append(turn)
+        releases[turn].wait(30.0)
+        return picks
+
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        monkeypatch.setattr(screen_mod, "get_families", held_read)
+        try:
+            for turn in (1, 2):
+                del families[0]
+                pilot.app.pick_refused_signal.publish(None)
+                assert await wait_until(pilot, lambda n=turn: len(reads) == n, timeout=30.0)
+            await pilot.pause()
+            assert screen._families_in_flight
+
+            releases[1].set()
+            assert await wait_until(pilot, lambda: _names(screen) == "c d", timeout=30.0)
+            releases[0].set()
+
+            assert not await comes(pilot, lambda: _names(screen) != "c d")
+        finally:
+            for release in releases:
+                release.set()
+
+
+async def test_a_list_row_repainted_in_place_is_the_one_that_gets_selected(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected: list[object] = []
+    monkeypatch.setattr(CatalogScreen, "_select_row", lambda _self, row: selected.append(row))
+    async with _catalog() as (pilot, screen):
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        listed = screen._list_widget
+        listed.focus()
+        before = listed.highlighted_row()
+        assert before is not None
+
+        # Unchanged picks read again: new row objects in the same places.
+        pilot.app.pick_refused_signal.publish(None)
+        assert await wait_until(pilot, lambda: listed.highlighted_row() is not before, timeout=30.0)
+        await _judged(pilot, screen)
+        await pilot.press("enter")
+
+        assert await wait_until(pilot, lambda: bool(selected))
+        assert selected[0] is listed.highlighted_row()
 
 
 async def test_the_next_failure_after_a_recovery_gets_every_wait_again(

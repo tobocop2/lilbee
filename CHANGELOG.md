@@ -18,7 +18,7 @@ A model that does not run now moves down as soon as the pointer or the focus lea
 
 A model that the engine refuses during a download now leaves its place in the open catalog at once.
 
-The model catalog now checks a model again when a check failed for a passing reason, such as a rate limit or no network.
+The model catalog now checks a model again when a check failed for a passing reason, such as a rate limit or no network. It tries a few times over some minutes, and starts again when you leave the catalog and come back.
 
 In the model catalog, the list view now checks the models that it shows, not only the model under the cursor.
 

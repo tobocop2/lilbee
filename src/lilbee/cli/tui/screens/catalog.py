@@ -20,7 +20,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.events import Click, DescendantFocus, MouseScrollDown
 from textual.notifications import SeverityLevel
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Footer, Input, Static, TabbedContent, TabPane
@@ -785,10 +785,15 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         of main-thread CPU forever.
         """
         self._stop_spinner_timer()
+        # isinstance: a dialog is a modal screen, and its close is no return to the catalog
+        dialog = isinstance(self.app.screen, ModalScreen)
+        self._fit.left = self.app.screen is not self and not dialog
 
     def on_screen_resume(self) -> None:
         """Re-arm the spinner if a fetch is in flight, and go on judging the rows."""
-        self._forget_retries()
+        if self._fit.left:
+            self._fit.left = False
+            self._restart_waits()
         self._resume_fits()
         if self._loading_more or self._search_in_flight:
             self._sync_loading_spinner()
@@ -1197,7 +1202,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _fetch_remote_models(self) -> list[RemoteModel]:
         return classify_all_remote_models()
 
-    @work(thread=True, name=_WORKER_FETCH_FAMILIES)
+    @work(thread=True, name=_WORKER_FETCH_FAMILIES, group=_WORKER_FETCH_FAMILIES, exclusive=True)
     def _fetch_families(self) -> list[ModelFamily]:
         """Group the picks into families off the UI thread.
 
@@ -1412,7 +1417,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         # PENDING/RUNNING fire here too; only ERROR/CANCELLED should release latches.
         if event.state in (WorkerState.ERROR, WorkerState.CANCELLED):
-            self._handle_worker_error_or_cancel(event.worker.name)
+            if not self._replaced_read(event.worker.name):
+                self._handle_worker_error_or_cancel(event.worker.name)
             return
         if event.state != WorkerState.SUCCESS:
             return
@@ -1488,6 +1494,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if name == _WORKER_FETCH_FAMILIES:
             self._families_in_flight = False
         self._sync_loading_spinner()
+
+    def _replaced_read(self, name: str) -> bool:
+        """True when a newer read of the picks took the place of the one that stopped."""
+        if name != _WORKER_FETCH_FAMILIES:
+            return False
+        return any(w.name == name and not w.is_finished for w in self.workers)
 
     def _add_hf_models(self, models: list[CatalogModel]) -> None:
         """Hold one row per repo, the first that landed."""
@@ -2962,13 +2974,15 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if self._fit.reopen():
             self._start_fit_check()
 
-    def _forget_retries(self) -> None:
-        """Ask the failed checks at once, and count the waits again from the first."""
+    def _restart_waits(self) -> None:
+        """Count the waits again from the first; no failed row is asked before one ends."""
         if self._fit.retry_timer is not None:
             self._fit.retry_timer.stop()
             self._fit.retry_timer = None
         self._fit.retries = 0
-        self._fit.reopen()
+        # A run that goes on plans the wait when it ends.
+        if not self._fit.running:
+            self._plan_retry()
 
     def _on_pick_refused(self, _payload: None) -> None:
         """Read the picks again: a download found one that the engine refuses."""
@@ -2980,7 +2994,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
 
     @on(ModelGrid.Released)
     def _on_grid_released(self) -> None:
-        self._fit.release()
         self.call_after_refresh(self._start_fit_check)
 
     def _on_models_changed(self, _payload: None) -> None:
