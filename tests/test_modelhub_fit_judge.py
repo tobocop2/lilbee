@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import httpx
 import httpx2
+import huggingface_hub
 import pytest
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, RepositoryNotFoundError
 
 from lilbee._hub_load import HubSettingError
-from lilbee.catalog import header_standin
+from lilbee.catalog import download, header_standin
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.catalog.header_standin import ByteBudget
@@ -625,3 +626,41 @@ def test_the_status_of_a_header_read_decides_another_try_and_is_not_kept(
     monkeypatch.setattr(fit_judge, "fetch_header", lambda *a, **k: b"header")
 
     assert _fit(tmp_path) == _FITS
+
+
+def _hub_refusal(kind: type[HfHubHTTPError], status: int) -> HfHubHTTPError:
+    request = httpx2.Request("GET", "http://recorded.invalid")
+    return kind(str(status), response=httpx2.Response(status, request=request))
+
+
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (["readme.md"], NO_ANSWER),
+        (["draft.gguf"], NO_ANSWER),
+        (_hub_refusal(GatedRepoError, 403), NO_ANSWER),
+        (_hub_refusal(RepositoryNotFoundError, 404), NO_ANSWER),
+        (_hub_refusal(HfHubHTTPError, 429), NO_ANSWER_YET),
+        (httpx2.ConnectError("offline"), NO_ANSWER_YET),
+    ],
+    ids=["no_weights", "drafters_only", "gated", "missing", "rate_limit", "no_network"],
+)
+def test_a_filename_that_cannot_be_named_is_retried_only_when_the_failure_can_pass(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: list[str] | Exception,
+    expected: FileAnswer,
+) -> None:
+    def _model_info(*args: object, **kwargs: object) -> SimpleNamespace:
+        if isinstance(listing, Exception):
+            raise listing
+        return SimpleNamespace(siblings=[SimpleNamespace(rfilename=name) for name in listing])
+
+    monkeypatch.setattr(fit_judge, "resolve_filename", download.resolve_filename)
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda: SimpleNamespace(model_info=_model_info))
+    header = SimpleNamespace(is_model=True, architecture="llama")
+    monkeypatch.setattr(download, "file_header", lambda *_a: header)
+    monkeypatch.setattr(download, "is_drafter_file", lambda *_a: True)
+
+    assert _judge(tmp_path).check(_model(gguf_filename="*.gguf")) == expected

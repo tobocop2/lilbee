@@ -18,7 +18,13 @@ from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import build_hf_headers
 
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.download import engine_load_check, pick_projector, resolve_filename
+from lilbee.catalog.download import (
+    ListingFailedError,
+    NoModelFileError,
+    engine_load_check,
+    pick_projector,
+    resolve_filename,
+)
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME, UnsoundHeaderError
 from lilbee.catalog.header_standin import (
     PROJECTOR_SUFFIX,
@@ -85,6 +91,8 @@ _TOO_LARGE = "The model is larger than all the memory of this computer."
 _READ_ERRORS = (*HUB_READ_ERRORS, ProviderError, NoEngineError, RuntimeError, OSError)
 # The errors without an HTTP status that a later check can get past.
 _PASSING_ERRORS = (httpx2.TransportError, OSError, ProviderError, NoEngineError, RuntimeError)
+# Final although their base types pass: a gated repo, and a repo without a model file.
+_FINAL_ERRORS = (PermissionError, NoModelFileError)
 
 EngineOf = Callable[[str], EngineAdapter]
 Engines = Callable[[], Mapping[WorkerRole, EngineAdapter]]
@@ -316,14 +324,20 @@ def repo_listing(repo: str) -> RepoListing:
     return RepoListing(info.sha or "", {s.rfilename: s.size or 0 for s in info.siblings or []})
 
 
-def _failed(exc: Exception) -> FileAnswer:
-    """The answer for a read that raised *exc*."""
+def _can_pass(exc: BaseException | None) -> bool:
+    """True when a later read can get past *exc*."""
+    # isinstance: a failed listing keeps the answer of the Hub as its cause
+    if isinstance(exc, ListingFailedError):
+        return _can_pass(exc.__cause__)
     # isinstance: only an answered request carries a status
     if isinstance(exc, HfHubHTTPError):
-        passes = status_can_pass(exc.response.status_code)
-    else:
-        passes = isinstance(exc, _PASSING_ERRORS)
-    return NO_ANSWER_YET if passes else NO_ANSWER
+        return status_can_pass(exc.response.status_code)
+    return isinstance(exc, _PASSING_ERRORS) and not isinstance(exc, _FINAL_ERRORS)
+
+
+def _failed(exc: Exception) -> FileAnswer:
+    """The answer for a read that raised *exc*."""
+    return NO_ANSWER_YET if _can_pass(exc) else NO_ANSWER
 
 
 def _unread_answer(listed: ListedFile | None) -> FileAnswer | None:

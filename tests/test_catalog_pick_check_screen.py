@@ -119,14 +119,23 @@ def families(monkeypatch: pytest.MonkeyPatch, judge: _Judge) -> list[ModelFamily
 
 
 class _App(LilbeeAppHost):
+    landing: str | None = None
+
     def on_mount(self) -> None:
-        self.push_screen(CatalogScreen())
+        self.push_screen(CatalogScreen(focus_task=self.landing))
+
+
+class _DiscoverApp(_App):
+    """Opens on Discover, so that no check of the Chat tab starts first."""
+
+    landing = "discover"
 
 
 @asynccontextmanager
 async def _catalog(tab: str = "chat") -> AsyncIterator[tuple[Pilot, CatalogScreen]]:
     """The catalog with *tab* in front and its picks on the screen."""
-    async with _App().run_test(size=(120, 40)) as pilot:
+    app = _DiscoverApp() if tab == "discover" else _App()
+    async with app.run_test(size=(120, 40)) as pilot:
         assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
         screen = pilot.app.screen
         assert await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
@@ -1475,6 +1484,47 @@ async def test_a_return_to_the_catalog_starts_the_waits_again(
         again = asked + _WAITS
         assert await wait_until(pilot, lambda: judge.asked.count("org/b") == again, timeout=30.0)
         assert not await comes(pilot, lambda: judge.asked.count("org/b") > again)
+
+
+@pytest.mark.parametrize("runs_before", [0, 1], ids=["first_run", "retry_run"])
+async def test_a_run_that_ends_under_a_dialog_plans_the_next_wait(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None, runs_before: int
+) -> None:
+    # The last row of the walk: a run that ends under the dialog has no other row to ask.
+    judge.answers = {"org/d": NO_ANSWER_YET}
+    if not runs_before:
+        judge.late = {"org/d"}
+    async with _catalog() as (pilot, screen):
+        if runs_before:
+            await _judged(pilot, screen)
+            judge.late = {"org/d"}
+        held = runs_before + 1
+        assert await wait_until(pilot, lambda: judge.asked.count("org/d") == held, timeout=30.0)
+        await pilot.app.push_screen(ConfirmDialog("t", "b"))
+        judge.release.set()
+        assert await wait_until(pilot, lambda: not screen._fit.running, timeout=30.0)
+        await pilot.app.pop_screen()
+
+        all_tries = 1 + _WAITS
+        assert await wait_until(
+            pilot, lambda: judge.asked.count("org/d") >= all_tries, timeout=30.0
+        )
+
+
+async def test_a_run_that_ends_behind_another_screen_plans_no_wait(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers, judge.late = {"org/d": NO_ANSWER_YET}, {"org/d"}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: judge.asked.count("org/d") == 1, timeout=30.0)
+        await pilot.app.push_screen(Screen())
+        judge.release.set()
+        assert await wait_until(pilot, lambda: not screen._fit.running, timeout=30.0)
+        assert not await comes(pilot, lambda: screen._fit.retry_timer is not None)
+
+        await pilot.app.pop_screen()
+        assert await wait_until(pilot, lambda: screen._fit.retry_timer is not None)
+        assert not await comes(pilot, lambda: judge.asked.count("org/d") > 1)
 
 
 async def test_a_wait_that_runs_at_a_return_still_ends(

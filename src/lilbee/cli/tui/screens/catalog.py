@@ -1347,8 +1347,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 board.shown |= shown_keys
         finally:
             board.running = False
+            call_from_thread(app, self._end_run)
         if not _left():
             call_from_thread(app, self._fits_landed, refused)
+
+    def _end_run(self) -> None:
+        """Plan the next wait, also under a dialog; a return to the catalog plans its own."""
+        if not self.is_attached or self._fit.left:
+            return
+        # A run that a dialog stopped asked too little to count the failed rows as recovered.
+        if self._fit.failed or self.app.screen is self:
+            self._plan_retry()
 
     def _fits_landed(self, refused: list[CatalogModel]) -> None:
         """Paint the answers of a run; the picks that replace *refused* ones are judged next."""
@@ -1358,7 +1367,6 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         self._restamp_fit()
         if refused:
             self._refetch_picks()
-        self._plan_retry()
         self.call_after_refresh(self._start_fit_check)
 
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
