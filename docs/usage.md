@@ -487,14 +487,14 @@ to run at any time.
 
 A stop signal, such as `kill` or the hangup of a closed terminal, makes each
 lilbee command stop the engine and exit within 30 seconds, and `lilbee serve`
-within 60 seconds. If `lilbee sync`, `lilbee add` or `lilbee rebuild` is writing
-a batch of files to your library at that moment, that write ends first, however
-long it takes. The signal can cut a write of another command, such as
-`lilbee remove` or `lilbee wiki build`, and `lilbee serve` cuts a write that still
-runs after 60 seconds. On Linux and macOS the TUI also exits when its terminal is
-gone and no signal arrives. A second signal ends lilbee at once, or within 2
-seconds if nothing reads its error output, and it can cut a write. Repeated
-hangups count as one.
+within 60 seconds. If `lilbee sync`, `lilbee add`, `lilbee rebuild` or
+`lilbee remove` is writing to your library at that moment, that write ends first,
+however long it takes. The signal can cut a write of another command.
+`lilbee serve`, and the MCP server after the program that started it ends, wait
+60 more seconds for a write and then cut it. On Linux and macOS the TUI also
+exits when its terminal is gone and no signal arrives. A second signal ends lilbee
+at once, or within 2 seconds if nothing reads its error output, and it can cut a
+write. Repeated hangups count as one.
 If an engine needs longer to stop, lilbee exits first and the engine ends about a
 second later. If the exit cuts a sync, the next sync does the rest.
 

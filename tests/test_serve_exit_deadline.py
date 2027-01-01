@@ -715,6 +715,7 @@ def test_the_deadline_removes_the_temp_file_of_a_running_export(
 
     monkeypatch.setattr(cfg, "data_root", tmp_path)
     monkeypatch.setattr(serve_logging.os, "_exit", record_exit)
+    monkeypatch.setattr(serve_logging, "_set_backstop", lambda seconds: None)  # no real alarm
 
     with exit_removals.hold(held), pytest.raises(_Exited):
         serve_logging._exit_at_the_deadline(1.0)
@@ -744,6 +745,7 @@ def test_a_failed_dump_still_removes_the_temp_file_and_exits(
 
     monkeypatch.setattr(serve_logging, "_fault_log_path", broken_path)
     monkeypatch.setattr(serve_logging.os, "_exit", record_exit)
+    monkeypatch.setattr(serve_logging, "_set_backstop", lambda seconds: None)  # no real alarm
 
     with exit_removals.hold(held), pytest.raises(_Exited):
         serve_logging._exit_at_the_deadline(1.0)
@@ -774,6 +776,7 @@ def test_a_failed_removal_still_exits_at_the_deadline(
         type(serve_logging.exit_removals), "remove_all", staticmethod(broken_removal)
     )
     monkeypatch.setattr(serve_logging.os, "_exit", record_exit)
+    monkeypatch.setattr(serve_logging, "_set_backstop", lambda seconds: None)  # no real alarm
 
     with pytest.raises(_Exited):
         serve_logging._exit_at_the_deadline(1.0)

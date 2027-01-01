@@ -22,6 +22,7 @@ from lilbee.cli.log_redaction import (
 from lilbee.core.config import cfg, load_warnings
 from lilbee.core.config.defaults import LOG_DIR_NAME
 from lilbee.runtime.exit_removals import exit_removals
+from lilbee.runtime.lock import EXIT_WRITE_LIMIT_S, finish_writes_for_exit
 
 logger = logging.getLogger(__name__)
 
@@ -114,17 +115,34 @@ def enable_fault_log() -> Path:
 
 
 def _exit_at_the_deadline(seconds: float) -> None:
-    """Dump every thread to the fault log, remove the exports' temporary files, then exit."""
+    """Dump every thread to the fault log, end the library writes in work, then exit."""
     try:
         try:
+            _set_backstop(EXIT_WRITE_LIMIT_S)
             with _fault_log_path().open("a", encoding="utf-8") as fault_log:
                 fault_log.write(f"Timeout ({seconds:g} s)!\n")
                 fault_log.flush()
                 faulthandler.dump_traceback(file=fault_log, all_threads=True)
         finally:
-            exit_removals.remove_all()
+            _end_the_writes()
     finally:
         os._exit(_DEADLINE_EXIT_STATUS)
+
+
+def _end_the_writes() -> None:
+    """Wait for the library writes, then remove the exports' temporary files."""
+    try:
+        if not finish_writes_for_exit(EXIT_WRITE_LIMIT_S):
+            with _fault_log_path().open("a", encoding="utf-8") as fault_log:
+                fault_log.write(f"A library write did not end in {EXIT_WRITE_LIMIT_S:g} s.\n")
+    finally:
+        exit_removals.remove_all()
+
+
+def _set_backstop(seconds: float) -> None:
+    """Set the kernel timer that kills the process when the exit after *seconds* does not run."""
+    if sys.platform != "win32":  # pragma: no cover - Windows has no interval timer
+        signal.setitimer(signal.ITIMER_REAL, seconds + _BACKSTOP_LEAD_S)
 
 
 class _ExitDeadline:
@@ -155,11 +173,12 @@ def arm_exit_deadline(seconds: float) -> None:
     it, so the Python timer thread wins when it can run. The kernel timer needs
     no GIL: it writes every thread to the fault log, then kills the process. It
     names a native call that holds the GIL across the deadline, and a hang in
-    finalization.
+    finalization. A library write in work at the deadline holds the exit for
+    ``EXIT_WRITE_LIMIT_S`` more seconds at most.
     """
     _exit_deadline.arm(seconds)
     if sys.platform != "win32":  # pragma: no cover - Windows has no interval timer
-        signal.setitimer(signal.ITIMER_REAL, seconds + _BACKSTOP_LEAD_S)
+        _set_backstop(seconds)
         _fault_log.dump_on_alarm()
 
 
