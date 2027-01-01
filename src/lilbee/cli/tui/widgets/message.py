@@ -17,6 +17,7 @@ from textual.widgets import Collapsible, Markdown, Static
 from typing_extensions import override
 
 from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.mount_guard import MountWhenAttached
 from lilbee.cli.tui.widgets.thinking_header import ThinkingHeader
 from lilbee.core.config import cfg
 from lilbee.core.markdown_links import bound_link_search
@@ -101,7 +102,7 @@ class UserMessage(Vertical):
         yield Static(Content(self._text), classes="message-content")
 
 
-class AssistantMessage(Vertical):
+class AssistantMessage(MountWhenAttached, Vertical):
     """An assistant's response with streaming markdown, reasoning, and citations."""
 
     DEFAULT_CSS: ClassVar[str] = _MESSAGE_CSS
