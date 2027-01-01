@@ -2962,9 +2962,17 @@ async def test_choosing_auto_drops_a_replica_count_from_the_cpu_choice(monkeypat
     assert calls == ['{"chat": {"target": "auto"}, "embed": {"target": "auto"}}']
 
 
+def _row_controls(app) -> tuple[list[str | None], list[str]]:  # type: ignore[no-untyped-def]
+    """The lit toggles and the replica counts of the role rows."""
+    lit = [pill.id for pill in app.screen.query(".dev-toggle.on")]
+    return lit, [str(count.render()) for count in app.screen.query(".rep-count")]
+
+
 async def _press_pill(app, pilot, selector: str) -> None:  # type: ignore[no-untyped-def]
+    """Press a pill of a role row and wait until the rows show the change."""
+    before = _row_controls(app)
     app.screen.query_one(selector, FleetPill).press()
-    await pilot.pause()
+    assert await wait_until(pilot, lambda: _row_controls(app) != before, timeout=30), selector
 
 
 def _shown_count(app, role: str) -> str:  # type: ignore[no-untyped-def]
@@ -2994,7 +3002,9 @@ async def test_plus_on_a_row_freed_from_a_saved_cpu_entry_is_refused_as_automati
         assert _shown_count(app, "embed") == "x1"
         await _press_pill(app, pilot, "#rep-embed-inc")
         assert _shown_count(app, "embed") == "x2"
+        # A key can reach its handler after the press of the key returns.
         await _press_keys(app, pilot, key)
+        assert await wait_until(pilot, lambda: bool(_notices(app)), timeout=30)
         assert _notices(app) == [(_AUTO_ROW_EMBED, "error")]
 
     assert calls == []
