@@ -34,6 +34,7 @@ from lilbee.runtime.ingest_lock import IngestLockRegistry
 from lilbee.runtime.lock import refuse_where_a_sync_cannot_lock
 from lilbee.runtime.progress import SseEvent
 from lilbee.server.handlers.sse import SseStream, sse_event
+from lilbee.server.handlers.threads import to_thread_unbroken
 from lilbee.server.models import AddSummary, SyncSummary
 
 if TYPE_CHECKING:
@@ -47,25 +48,6 @@ _SYNC_STARTER = "lilbee serve"
 # Payload carried alongside each source key through _ingest_stream: a server
 # path (str) for /api/add, or an (filename, content) pair for /api/add/upload.
 _Payload = TypeVar("_Payload")
-_Result = TypeVar("_Result")
-
-
-async def _to_thread_unbroken(work: Callable[[], _Result]) -> _Result:
-    """Run blocking *work* in a thread to its end; a cancel that arrives meanwhile lands after it.
-
-    The caller is cancelled again when *work* has returned, so its next await raises.
-    """
-    running = asyncio.ensure_future(asyncio.to_thread(work))
-    cancelled = False
-    while not running.done():
-        try:
-            await asyncio.shield(running)
-        except asyncio.CancelledError:
-            cancelled = True
-    task = asyncio.current_task()
-    if cancelled and task is not None:
-        task.cancel()
-    return running.result()
 
 
 async def _run_sync_with_sentinel(
@@ -150,7 +132,7 @@ async def _rolled_back(
 
     The undo runs to its end before the add lets go of its ingest locks.
     """
-    await _to_thread_unbroken(rollback.forget_unfinished)
+    await to_thread_unbroken(rollback.forget_unfinished)
     if registration is None:
         registration = RegisterResult()
     return AddSummary(
@@ -195,7 +177,7 @@ async def _run_add(
         rollback = AddRollback(paths=valid, at_sync=False)
         try:
             with leave_as_cancel(rollback, sse.cancel, _not_by_user):
-                reg_result = await _to_thread_unbroken(
+                reg_result = await to_thread_unbroken(
                     functools.partial(_register, valid, force, rollback, sse.cancel)
                 )
         except asyncio.CancelledError:
@@ -473,7 +455,7 @@ async def _run_upload(
     from lilbee.data.ingest import sync
 
     try:
-        written = await _to_thread_unbroken(functools.partial(_write_uploads, files))
+        written = await to_thread_unbroken(functools.partial(_write_uploads, files))
         rollback = AddRollback()
         try:
             with (
@@ -491,7 +473,7 @@ async def _run_upload(
         except asyncio.CancelledError:
             if not sse.stopped_by_user:
                 raise
-            not_added = await _to_thread_unbroken(
+            not_added = await to_thread_unbroken(
                 functools.partial(_delete_unfinished_uploads, written)
             )
             return AddSummary(
