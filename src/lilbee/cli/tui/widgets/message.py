@@ -146,11 +146,15 @@ class AssistantMessage(Vertical):
     def on_mount(self) -> None:
         """Raise the thinking header, unless this turn is already finished.
 
-        ``compose`` populates ``_content_widget`` before this hook runs. A
-        restored turn's answer is already on screen, so a spinner would claim
-        it is still being written.
+        ``compose`` populates ``_content_widget``, and its mount ends, before this
+        hook runs, so the text drawn here is not replaced. A restored turn is
+        finished, so a spinner would claim it is still being written.
         """
-        if self._content_widget is None or self._finished:
+        if self._content_widget is None:
+            return
+        if self._content_parts or self._sources:
+            self._set_content(self._content_widget)
+        if self._finished:
             return
         header = ThinkingHeader()
         self._thinking_header = header
@@ -163,9 +167,8 @@ class AssistantMessage(Vertical):
     def _build_content_widget(self) -> Markdown | Static:
         """Create the content widget based on the current rendering mode.
 
-        The text is passed at construction rather than via a later
-        ``update()``: Textual's Markdown re-renders from its constructor
-        argument on mount, discarding any pre-mount update.
+        A Markdown widget starts empty and is filled after it mounts: a parser error
+        raised by its own first draw closes the app.
 
         ``open_links=False``: clicks route to the chat screen's link handler,
         which opens ``file:`` citations with the OS opener instead of the
@@ -173,7 +176,6 @@ class AssistantMessage(Vertical):
         """
         if self._use_markdown:
             return Markdown(
-                self._shown(markdown=True),
                 classes="response-md",
                 parser_factory=_answer_markdown_parser,
                 open_links=False,
@@ -194,6 +196,7 @@ class AssistantMessage(Vertical):
         new_widget = self._build_content_widget()
         await self.mount(new_widget, after=old)
         self._content_widget = new_widget
+        self._set_content(new_widget)
         await old.remove()
 
     def _set_content(self, widget: Markdown | Static) -> None:
