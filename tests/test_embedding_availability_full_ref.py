@@ -142,6 +142,14 @@ class TestEmbedderSite:
         provider.list_models.return_value = [listed]
         assert is_model_available(stored, provider) is True
 
+    @pytest.mark.parametrize("name", ["shared:1b", "OnlyStudio"])
+    def test_a_name_with_no_server_prefix_is_not_available(
+        self, provider: MagicMock, name: str
+    ) -> None:
+        provider.list_models.return_value = [name]
+
+        assert is_model_available(name, provider) is False
+
     @pytest.mark.parametrize(
         ("ref", "held"),
         [

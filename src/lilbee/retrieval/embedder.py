@@ -52,7 +52,10 @@ def is_model_available(model: str, provider: LLMProvider) -> bool:
     """
     if not model:
         return False
-    ref = parse_model_ref(model)
+    try:
+        ref = parse_model_ref(model)
+    except ValueError:  # a name with no server prefix names no model
+        return False
     if _remote_sees_model(ref, provider):
         return True
     if ref.is_remote:
