@@ -5,21 +5,20 @@ from __future__ import annotations
 import signal
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import pytest
 
 from lilbee.app.services import _FORCE_QUIT_NOTE
-from tests._signals import child_preexec
+from tests._signals import TEST_TIMEOUT_S, child_preexec, killed_at_the_ceiling
 from tests.conftest import clean_env
 
+pytestmark = pytest.mark.timeout(TEST_TIMEOUT_S)
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
 
 # The shell's status for a command that Ctrl+C stops; analyze ends with it too.
 _INTERRUPTED = 128 + signal.SIGINT
 # A kill at this ceiling ends a child that ignores the presses; its status is then -9.
-# It is below pytest's own 60 s, which ends the test worker and reports no status.
 _FAILURE_CEILING_S = 45.0
 
 # The real entry point, with the work inside the command replaced by a step that
@@ -233,10 +232,6 @@ class _Command:
             encoding="utf-8",
             preexec_fn=child_preexec(),
         )
-        # The kill turns a blocked read of the output into an EOF.
-        self.ceiling = threading.Timer(_FAILURE_CEILING_S, self.process.kill)
-        self.ceiling.daemon = True
-        self.ceiling.start()
 
     @property
     def output(self) -> str:
@@ -244,10 +239,11 @@ class _Command:
 
     def read_until(self, marker: str) -> None:
         assert self.process.stdout is not None
-        for line in iter(self.process.stdout.readline, ""):
-            self.lines.append(line)
-            if line.strip() == marker:
-                return
+        with killed_at_the_ceiling(self.process, _FAILURE_CEILING_S):
+            for line in iter(self.process.stdout.readline, ""):
+                self.lines.append(line)
+                if line.strip() == marker:
+                    return
         raise AssertionError(f"the command ended before {marker}:\n{self.output}")
 
     def press_ctrl_c(self) -> None:
@@ -258,13 +254,11 @@ class _Command:
     def status(self) -> int:
         """Read the rest of the output, then return the exit status."""
         assert self.process.stdout is not None
-        self.lines.extend(iter(self.process.stdout.readline, ""))
-        status = self.process.wait()
-        self.ceiling.cancel()
-        return status
+        with killed_at_the_ceiling(self.process, _FAILURE_CEILING_S):
+            self.lines.extend(iter(self.process.stdout.readline, ""))
+            return self.process.wait()
 
     def end(self) -> None:
-        self.ceiling.cancel()
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()

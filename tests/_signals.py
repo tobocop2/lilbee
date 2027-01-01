@@ -1,4 +1,4 @@
-"""Signal setup for test child processes started under a nohup launch, and Ctrl+C from a run."""
+"""Signal setup and a wait limit for test child processes, and Ctrl+C from a run."""
 
 from __future__ import annotations
 
@@ -6,10 +6,16 @@ import contextlib
 import os
 import signal
 import socket
+import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterator
 
 from lilbee.runtime.cancellation import CancelSignal
+
+# The pytest limit of a module that waits with killed_at_the_ceiling: above the sum of the
+# waits of one test, so a hung child fails its own test before pytest ends the test worker.
+TEST_TIMEOUT_S = 180
 
 # Seconds a press from a run's thread gets to reach the main thread's handler.
 _PRESS_TAKEN_S = 5.0
@@ -53,6 +59,18 @@ def child_preexec(then: Callable[[], None] | None = None) -> Callable[[], None] 
             then()
 
     return setup
+
+
+@contextlib.contextmanager
+def killed_at_the_ceiling(process: subprocess.Popen[str], ceiling_s: float) -> Iterator[None]:
+    """Kill *process* when this one wait on it passes *ceiling_s* seconds."""
+    timer = threading.Timer(ceiling_s, process.kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
 
 
 # A new file takes the lowest free number, so it reaches a high one only when all below are taken.
