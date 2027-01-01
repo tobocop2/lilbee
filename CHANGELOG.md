@@ -14,6 +14,8 @@ On a terminal 80 columns wide, the status line at the bottom is no longer cut in
 
 The terminal app now shows the warning about low free memory once for each model. Before, it could show the same warning twice.
 
+On the Fleet screen, a preview or a load that ends while Apply or Auto still rebuilds the fleet no longer draws over the screen. Before, the rows showed old or previewed values and the `rebuilding fleet…` status went away. A change that fails and cannot read the placement now loads the screen again instead of leaving that status there.
+
 A removal or a wiki build that you stop, for example with Ctrl+C or `kill`, now ends its write before lilbee exits. While another lilbee is writing, a removal that you stop, or a wiki build that you `kill`, gives up its wait at once. Before, the stop could cut a removal, and the next sync brought the removed files back. It could also leave a wiki page half written.
 
 When the disk is full, a command that changes the library now says so, names the folder and tells you what to do. Before, most of them ended with a traceback or a raw storage error.

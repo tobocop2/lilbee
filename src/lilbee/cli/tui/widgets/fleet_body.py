@@ -568,7 +568,13 @@ class FleetBody(MountWhenAttached, Widget):
             log.debug("Failed to load placement", exc_info=True)
             call_from_thread(self, self._render_load_failure, str(exc))
             return
-        call_from_thread(self, self._render_saved, view)
+        call_from_thread(self, self._render_loaded, view)
+
+    def _render_loaded(self, view: PlacementView) -> None:
+        """Render a loaded view, unless a change is in flight."""
+        if self.applying:
+            return  # the change in flight draws the placement when it ends
+        self._render_saved(view)
 
     def _render_load_failure(self, reason: str) -> None:
         """Name the placement-load failure in the panel instead of probing forever."""
@@ -1013,6 +1019,8 @@ class FleetBody(MountWhenAttached, Widget):
 
     def _render_preview(self, view: PlacementView, draft: PlacementDraft) -> None:
         """Render the preview of *draft*, or preview again when the rows changed since."""
+        if self.applying:
+            return  # the change in flight draws the placement when it ends
         current = self._draft_or_notice()
         if current is None:
             return
@@ -1076,3 +1084,12 @@ class FleetBody(MountWhenAttached, Widget):
         if error is not None:
             call_from_thread(self, self.notify, error, severity="error")
         call_from_thread(self, setattr, self, "applying", False)
+        if view is None:
+            call_from_thread(self, self._load_again)
+
+    def _load_again(self) -> None:
+        """Load the placement after a change that left no view to draw."""
+        # A closed drawer has nothing to draw into, and a newer change draws its own result.
+        if self.is_attached and not self.applying:
+            self._refresh_title(dirty=False)
+            self._load_worker()
