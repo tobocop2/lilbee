@@ -8,9 +8,13 @@ import os
 import platform
 import re
 import socket
+import subprocess
+import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
+from collections.abc import Collection
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -131,6 +135,14 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 _NO_REPORT = "none"
 _CPU = "cpu"
 _PROBE_TIMEOUT_S = 10
+_OPEN_FILES_SCRIPT = Path(__file__).with_name("open_files.py")
+_OPEN_FILES_LIMIT_S = 15.0
+_OPEN_FILES_TRIES = 3
+# All lookups for one log together, below the 60 s limit of a test.
+_OPEN_FILES_BUDGET_S = 40.0
+_OPEN_FILES_TOO_SLOW = (
+    "the lookup of open files passed its time limit; record again when the computer is less busy"
+)
 # The word a device label starts with ("CUDA0", "MTL0", "Vulkan1") and the backend it names.
 _LABEL_BACKENDS = {
     "cuda": "cuda",
@@ -190,7 +202,13 @@ def require_engine_output(url: str, path: Path) -> None:
         pids = _own_listeners(parsed.port)
         if not pids:
             raise SystemExit(f"--engine-log {path}: the process table is not readable") from None
-    if not any(_holds_open(pid, path) for pid in pids):
+    try:
+        held = _holds_open(pids, path)
+    except _NoFileListError as exc:
+        raise SystemExit(
+            f"--engine-log {path}: the open files of the engine at {url} could not be listed: {exc}"
+        ) from exc
+    if not held:
         raise SystemExit(
             f"--engine-log {path}: the engine at {url} does not hold this file open, "
             "so it is not the output of that engine"
@@ -218,12 +236,68 @@ def _own_listeners(port: int) -> set[int]:
     return pids
 
 
-def _holds_open(pid: int, path: Path) -> bool:
-    """Whether process *pid* has *path* open; False when the process cannot be read."""
+class _NoFileListError(Exception):
+    """No answer about the open files of a process; the text is the reason."""
+
+
+def _open_files(pid: int, limit_s: float) -> list[str]:
+    """The files that process *pid* holds open, listed by a child process within *limit_s*.
+
+    On Windows psutil kills a thread of its own process for each handle that is slow to name. That
+    can block the process for good, so the lookup runs in a child with a time limit.
+    """
+    if limit_s <= 0:
+        raise _NoFileListError(_OPEN_FILES_TOO_SLOW)
+    command = [sys.executable, "-P", str(_OPEN_FILES_SCRIPT), str(pid)]
     try:
-        return any(os.path.samefile(f.path, path) for f in psutil.Process(pid).open_files())
-    except (psutil.Error, OSError):
+        done = subprocess.run(command, capture_output=True, timeout=limit_s)
+    except subprocess.TimeoutExpired as exc:
+        raise _NoFileListError(_OPEN_FILES_TOO_SLOW) from exc
+    except OSError as exc:
+        raise _NoFileListError(str(exc)) from exc
+    return _file_list(done.stdout, done.stderr)
+
+
+def _file_list(out: bytes, err: bytes) -> list[str]:
+    """The JSON list of names in *out*; else an error with the last line of *err*."""
+    try:
+        listed = json.loads(out)
+    except ValueError:
+        listed = None
+    # A child that fails can print any text, and samefile reads a number as a file descriptor.
+    if isinstance(listed, list) and all(isinstance(name, str) for name in listed):
+        return listed
+    last_line = "".join(err.decode(errors="replace").splitlines()[-1:])
+    raise _NoFileListError(last_line or "the lookup printed no list of files")
+
+
+def _is_file(listed: str, path: Path) -> bool:
+    """Whether *listed* names the file at *path*; False when either is gone."""
+    try:
+        return os.path.samefile(listed, path)
+    except OSError:
         return False
+
+
+def _holds_open(pids: Collection[int], path: Path) -> bool:
+    """Whether one of the processes *pids* has *path* open.
+
+    On Windows a lookup can miss an open file, so a file that is not listed is looked up again.
+    A file that no list names is an error when one of the lookups gave no list.
+    """
+    end = time.monotonic() + _OPEN_FILES_BUDGET_S
+    failure: _NoFileListError | None = None
+    for pid in [*pids] * _OPEN_FILES_TRIES:
+        try:
+            names = _open_files(pid, min(_OPEN_FILES_LIMIT_S, end - time.monotonic()))
+        except _NoFileListError as exc:
+            failure = failure or exc
+            continue
+        if any(_is_file(name, path) for name in names):
+            return True
+    if failure is not None:
+        raise failure
+    return False
 
 
 def engine_log_text(path: Path) -> str:

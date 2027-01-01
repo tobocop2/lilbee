@@ -28,10 +28,12 @@ test's window, for example while a session fixture tears down after the
 last test, hangs until ``timeout-minutes`` with every
 dump file empty. The controller therefore re-arms a stall timer on every test
 report it receives. When no report arrives for ``_STALL_FACTOR`` times the
-backstop, it signals each worker to dump its stacks to
-``hang-stall-<workerid>.txt``, then dumps its own stacks and ``_exit``\\s, so the
-run fails with every stack. No test clears that file: a stalled test that ends
-after the signal clears only its own dump file.
+backstop, it first signals each worker to dump its stacks to
+``hang-stall-<workerid>.txt``. No test clears that file: a stalled test that
+ends after the signal clears only its own dump file. The controller then writes
+the last failures that it received to its own dump file, because a run that
+exits here prints no summary. Last, it dumps its own stacks and ``_exit``\\s, so
+the run fails with every stack.
 The first test report starts that timer, so a slow collection is not a stall.
 
 ``LILBEE_TEST_HANG_TEARDOWN_S`` sets the window for that teardown backstop.
@@ -75,6 +77,9 @@ _BACKSTOP_MARGIN_S = 30.0
 _STALL_FACTOR = 4
 # The workers dump before the controller exits, so their stacks are on disk.
 _STALL_EXIT_GRACE_S = 5.0
+# A stalled run writes this many failures, the last ones, and this much of the end of each.
+_FAILURES_SHOWN = 50
+_FAILURE_CHARS = 8000
 # A worker dumps its stacks on this signal. Windows has no SIGUSR1.
 _WORKER_DUMP_SIGNAL: signal.Signals | None = getattr(signal, "SIGUSR1", None)
 _XDIST_CONTROLLER_PLUGIN = "dsession"
@@ -95,6 +100,8 @@ _early_timer: threading.Timer | None = None
 _early_fired = threading.Event()
 _stall_s = 0.0
 _stall_timer: threading.Timer | None = None
+# The controller's text of each failed phase, for a run that ends without a summary.
+_failures: list[str] = []
 
 
 def _worker_id(config: pytest.Config) -> str:
@@ -191,13 +198,16 @@ def _early_dump(config: pytest.Config, nodeid: str, delay: float) -> None:
         pass  # The file already holds the dump; a closed stderr must not mask the hang.
 
 
-def _signal_workers(last_report: str) -> None:
-    """Ask every worker to dump its stacks; the controller's children are the workers."""
-    handle = _dump_handle
-    if handle is None:
-        return
-    handle.write(f"no test report for {_stall_s:.0f}s after {last_report}; dumping stacks\n")
-    handle.flush()
+def _failure_text(report: pytest.TestReport) -> str:
+    """The failed phase and the end of its text, which holds the error."""
+    text = report.longreprtext
+    cut = len(text) - _FAILURE_CHARS
+    note = f"({cut} characters left out)\n" if cut > 0 else ""
+    return f"FAILED {report.nodeid} ({report.when})\n{note}{text[-_FAILURE_CHARS:]}\n"
+
+
+def _signal_workers() -> None:
+    """Ask every worker, a child of the controller, for its stacks."""
     if _WORKER_DUMP_SIGNAL is None:
         return
     for child in psutil.Process().children():
@@ -205,6 +215,21 @@ def _signal_workers(last_report: str) -> None:
             os.kill(child.pid, _WORKER_DUMP_SIGNAL)
         except OSError:
             continue  # The worker exited between the listing and the signal.
+
+
+def _report_stall(last_report: str) -> None:
+    """Get the stacks of the workers, then write the last failures to the dump file."""
+    handle = _dump_handle
+    if handle is None:
+        return
+    # First, because a failed write must not cost the stacks.
+    _signal_workers()
+    handle.write(f"no test report for {_stall_s:.0f}s after {last_report}; dumping stacks\n")
+    left_out = len(_failures) - _FAILURES_SHOWN
+    if left_out > 0:
+        handle.write(f"{left_out} earlier failures left out\n")
+    handle.writelines(_failures[-_FAILURES_SHOWN:])
+    handle.flush()
 
 
 def _arm_stall(last_report: str) -> None:
@@ -215,7 +240,7 @@ def _arm_stall(last_report: str) -> None:
         return
     if _stall_timer is not None:
         _stall_timer.cancel()
-    _stall_timer = threading.Timer(_stall_s, _signal_workers, (last_report,))
+    _stall_timer = threading.Timer(_stall_s, _report_stall, (last_report,))
     _stall_timer.daemon = True
     _stall_timer.start()
     faulthandler.dump_traceback_later(_stall_s + _STALL_EXIT_GRACE_S, file=handle, exit=True)
@@ -259,7 +284,9 @@ def pytest_configure(config: pytest.Config) -> None:
     dump_dir.mkdir(parents=True, exist_ok=True)
     config.stash[_DUMP_DIR] = dump_dir
     # One file per worker: xdist workers share a rootdir but not a process.
-    _dump_handle = (dump_dir / f"hang-{_worker_id(config)}.txt").open("w")
+    _dump_handle = (dump_dir / f"hang-{_worker_id(config)}.txt").open(
+        "w", encoding="utf-8", errors="backslashreplace"
+    )
     if hasattr(config, "workerinput") and _WORKER_DUMP_SIGNAL is not None:
         stall_dump = dump_dir / f"hang-stall-{_worker_id(config)}.txt"
         _stall_handle = stall_dump.open("w", encoding="utf-8")
@@ -284,6 +311,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     if _stall_s > 0:
+        if report.failed:
+            _failures.append(_failure_text(report))
         _arm_stall(f"{report.nodeid} ({report.when})")
 
 

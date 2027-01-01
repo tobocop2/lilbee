@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -464,7 +465,7 @@ class TestRecorderWithAnEngineLog:
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         log = _log(tmp_path, _TEI_CUDA_LOG)
-        monkeypatch.setattr(record_presets, "_holds_open", lambda pid, path: False)
+        monkeypatch.setattr(record_presets, "_holds_open", lambda pids, path: False)
         with _engine(None) as url, pytest.raises(SystemExit, match="does not hold this file open"):
             _record(monkeypatch, tmp_path, url, "cuda", "--engine-log", log)
 
@@ -529,7 +530,190 @@ class TestRecorderWithAnEngineLog:
         assert record_presets._own_listeners(5801) == {13}
 
     def test_a_process_that_vanished_holds_nothing_open(self, tmp_path: Path) -> None:
-        assert not record_presets._holds_open(2**22 + 7, tmp_path / "e.log")
+        assert not record_presets._holds_open([2**22 + 7], tmp_path / "e.log")
+
+    def test_the_open_files_are_read_outside_the_recorder_process(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """On Windows the lookup can block the process that makes it."""
+
+        def in_process(self: object) -> list[object]:
+            raise record_presets.psutil.AccessDenied()
+
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        monkeypatch.setattr(record_presets.psutil.Process, "open_files", in_process)
+        with _engine(None) as url:
+            record_presets.require_engine_output(url, Path(log))
+
+    def test_a_lookup_that_misses_the_log_is_made_again(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        answers = [[], [str(tmp_path / "gone.log")], [log]]
+        monkeypatch.setattr(record_presets, "_open_files", lambda pid, limit_s: answers.pop(0))
+        assert record_presets._holds_open([1], Path(log))
+        assert answers == []
+
+    def test_a_log_that_no_lookup_lists_is_not_held(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        asked: list[int] = []
+        monkeypatch.setattr(
+            record_presets, "_open_files", lambda pid, limit_s: asked.append(pid) or []
+        )
+        assert not record_presets._holds_open([7], Path(log))
+        assert asked == [7] * record_presets._OPEN_FILES_TRIES
+
+    def test_a_lookup_that_blocks_ends_at_its_limit(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        blocked = tmp_path / "blocked.py"
+        blocked.write_text("import time\ntime.sleep(600)\n", encoding="utf-8")
+        monkeypatch.setattr(record_presets, "_OPEN_FILES_SCRIPT", blocked)
+        monkeypatch.setattr(record_presets, "_OPEN_FILES_LIMIT_S", 0.5)
+        with _engine(None) as url, pytest.raises(SystemExit) as refusal:
+            record_presets.require_engine_output(url, Path(log))
+        assert str(refusal.value) == (
+            f"--engine-log {log}: the open files of the engine at {url} could not be listed: "
+            "the lookup of open files passed its time limit; "
+            "record again when the computer is less busy"
+        )
+
+    @pytest.mark.parametrize(
+        ("source", "reason"),
+        [
+            ("print('text'); print('[]')", "no list of files"),
+            ("print('[')", "no list of files"),
+            ("print(1)", "no list of files"),
+            ("print('null')", "no list of files"),
+            ("print('[1]')", "no list of files"),
+            ("import sys; sys.stdout.buffer.write(b'\\xe6\\x97')", "no list of files"),
+            ("pass", "no list of files"),
+            ("import no_such_module", "No module named 'no_such_module'"),
+        ],
+        ids=[
+            "text-first",
+            "cut-list",
+            "number",
+            "null",
+            "list-of-numbers",
+            "cut-character",
+            "silent",
+            "cannot-import",
+        ],
+    )
+    def test_a_lookup_that_prints_no_list_refuses_the_log_with_its_reason(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str, reason: str
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        script = tmp_path / "lookup.py"
+        script.write_text(source, encoding="utf-8")
+        monkeypatch.setattr(record_presets, "_OPEN_FILES_SCRIPT", script)
+        with _engine(None) as url, pytest.raises(SystemExit, match="not be listed") as refusal:
+            record_presets.require_engine_output(url, Path(log))
+        assert reason in str(refusal.value)
+
+    def test_a_lookup_that_cannot_start_refuses_the_log(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        monkeypatch.setattr(sys, "executable", str(tmp_path / "no-python"))
+        with _engine(None) as url, pytest.raises(SystemExit, match="could not be listed"):
+            record_presets.require_engine_output(url, Path(log))
+
+    def test_a_process_that_gives_no_list_does_not_hide_the_one_that_holds_the_log(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+
+        def lookup(pid: int, limit_s: float) -> list[str]:
+            if pid == 1:
+                raise record_presets._NoFileListError("blocked")
+            return [log]
+
+        monkeypatch.setattr(record_presets, "_open_files", lookup)
+        assert record_presets._holds_open([1, 2], Path(log))
+
+    @pytest.mark.parametrize("answer", [0, 1, 2], ids=["first", "second", "third"])
+    def test_a_miss_beside_lookups_without_a_list_does_not_accuse_the_log(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: int
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        calls: list[int] = []
+
+        def lookup(pid: int, limit_s: float) -> list[str]:
+            calls.append(pid)
+            if len(calls) == answer + 1:
+                return []
+            raise record_presets._NoFileListError("blocked")
+
+        monkeypatch.setattr(record_presets, "_open_files", lookup)
+        with (
+            _engine(None) as url,
+            pytest.raises(SystemExit, match="could not be listed: blocked") as refusal,
+        ):
+            record_presets.require_engine_output(url, Path(log))
+        assert "does not hold" not in str(refusal.value)
+        assert len(calls) == record_presets._OPEN_FILES_TRIES
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            ("psutil.AccessDenied(7)", "AccessDenied"),
+            ("OSError('no more handles')", "no more handles"),
+        ],
+        ids=["refused", "failed-read"],
+    )
+    def test_a_process_that_cannot_be_read_refuses_the_log_with_the_reason(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: str, reason: str
+    ) -> None:
+        log = _log(tmp_path, _TEI_CUDA_LOG)
+        script = tmp_path / "lookup.py"
+        script.write_text(
+            "import runpy\n"
+            "import psutil\n"
+            "def unreadable(self):\n"
+            f"    raise {error}\n"
+            "psutil.Process.open_files = unreadable\n"
+            f"runpy.run_path({str(record_presets._OPEN_FILES_SCRIPT)!r}, run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(record_presets, "_OPEN_FILES_SCRIPT", script)
+        with _engine(None) as url, pytest.raises(SystemExit, match="not be listed") as refusal:
+            record_presets.require_engine_output(url, Path(log))
+        assert reason in str(refusal.value)
+
+    @pytest.mark.parametrize("listeners", [1, 2, 5])
+    def test_blocked_lookups_of_one_log_end_before_the_limit_of_a_test(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        pytestconfig: pytest.Config,
+        listeners: int,
+    ) -> None:
+        clock = [0.0]
+
+        def blocked(command: list[str], *, timeout: float, **kwargs: object) -> None:
+            assert timeout > 0
+            clock.append(clock[-1] + timeout)
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        def denied(**kwargs: object) -> list[object]:
+            raise record_presets.psutil.AccessDenied()
+
+        monkeypatch.setattr(record_presets.psutil, "net_connections", denied)
+        monkeypatch.setattr(record_presets, "_own_listeners", lambda port: set(range(listeners)))
+        monkeypatch.setattr(record_presets, "time", SimpleNamespace(monotonic=lambda: clock[-1]))
+        monkeypatch.setattr(
+            record_presets,
+            "subprocess",
+            SimpleNamespace(run=blocked, TimeoutExpired=subprocess.TimeoutExpired),
+        )
+        with pytest.raises(SystemExit, match="passed its time limit"):
+            record_presets.require_engine_output("http://127.0.0.1:5801", tmp_path / "e.log")
+        assert 0 < clock[-1] < float(pytestconfig.getini("timeout"))
 
     def test_a_run_with_no_evidence_is_recorded_as_none(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
