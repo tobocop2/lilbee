@@ -343,6 +343,8 @@ class StatusResponse(BaseModel):
     skipped_total: int = 0
     partly_read: list[PartialFileInfo] = []
     """Indexed sources with pages whose OCR failed, capped; ``partial_total`` is the real count."""
+    warnings: list[HealthWarning] = []
+    """Degradations that the caller can act on."""
     partial_total: int = 0
     ocr_note: str = ""
     """What happens to scanned pages: skipped, or read by which engine."""

@@ -1492,6 +1492,8 @@ debug log only. The API reports partly read files in these places:
 
 `POST /api/sync` with `{"retry_skipped": true}` reads the partly read files again.
 
+If the embedding model of another server is not available, `GET /api/health` and `GET /api/status` carry an `embedder_unavailable` entry in `warnings`, and health reports `embed_ready` as `false`.
+
 ### Running as a service
 
 For tools that talk to lilbee's HTTP REST API all day (the Obsidian plugin, custom GUIs, anything hitting `/api/*`), your OS launcher can keep the HTTP server warm so requests skip the cold-start. This is the only lilbee surface designed for that pattern; the TUI, `lilbee chat`, the MCP server, and the rest of the CLI cold-start and exit on every invocation by design.

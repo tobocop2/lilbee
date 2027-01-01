@@ -9,12 +9,14 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from lilbee.app.embedder_health import embedder_warning
 from lilbee.app.engine_choice import EngineBook
 from lilbee.app.services import get_services
 from lilbee.app.settings import chunk_drift, scanned_pages_state
 from lilbee.core.client_text import TwoSided
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType, OcrMode
+from lilbee.core.health_warnings import HealthWarning
 from lilbee.core.system import LOCAL_ROOT_DIRNAME, default_data_dir
 from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.data.store import HeldOut
@@ -188,6 +190,8 @@ class StatusResult(BaseModel):
     """Indexed sources with pages whose OCR failed, the first ``STATUS_SKIPPED_LIMIT`` by name."""
     partial_total: int = 0
     """How many indexed sources have pages whose OCR failed."""
+    warnings: list[HealthWarning] = []
+    """Degradations that the caller can act on."""
     ocr_note: str = ""
     """What happens to scanned pages: skipped, or read by which engine."""
     serving: list[ServingStatus] = []
@@ -299,7 +303,9 @@ def gather_status() -> StatusResult:
         else ({}, 0)
     )
     served = served_chat_context()
+    embedder = embedder_warning()
     return StatusResult(
+        warnings=[embedder] if embedder else [],
         index=_index_status(),
         config=StatusConfig(
             documents_dir=str(cfg.documents_dir),

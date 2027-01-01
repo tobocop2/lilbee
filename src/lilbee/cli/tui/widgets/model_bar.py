@@ -597,7 +597,9 @@ class ChatModeToggle(Widget, can_focus=False):
         if target == ChatMode.SEARCH.value and not self._search_ready:
             from lilbee.cli.tui.widgets.model_pick import _open_catalog_for_key
 
-            self.app.notify(msg.SEARCH_NEEDS_EMBEDDER)
+            model = cfg.embedding_model
+            text = msg.SEARCH_EMBEDDER_UNAVAILABLE.format(model=model)
+            self.app.notify(text if model else msg.SEARCH_NEEDS_EMBEDDER)
             _open_catalog_for_key(self, "embedding_model")
             return False
         saved = apply_setting(self.app, "chat_mode", target)

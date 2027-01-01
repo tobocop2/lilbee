@@ -50,6 +50,13 @@ _ROUTES: tuple[_Route, ...] = (
     ),
     _Route("lilbee setup crawler", "POST", "/setup/crawler"),
     _Route(
+        "lilbee use-embedder",
+        "PUT",
+        "/api/models/embedding",
+        tool="settings_set",
+        tool_note=" with embedding_model",
+    ),
+    _Route(
         "lilbee rebuild",
         "POST",
         "/api/sync",

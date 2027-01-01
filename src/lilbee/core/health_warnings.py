@@ -57,6 +57,8 @@ class WarningCode(StrEnum):
     """The llama-swap router is too old to copy the output of an engine that writes no log."""
     NOTES_NOT_SAVED = "notes_not_saved"
     """A chat turn folded its history into notes, but the session could not save them."""
+    EMBEDDER_UNAVAILABLE = "embedder_unavailable"
+    """The set embedding model of another server is not available; search and sync refuse."""
 
 
 def warnings_payload(

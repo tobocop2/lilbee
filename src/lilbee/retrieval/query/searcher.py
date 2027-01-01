@@ -48,6 +48,7 @@ from lilbee.data.store import (
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.data.store.types import SourceRecord
 from lilbee.data.types import held_reason
+from lilbee.modelhub.model_availability import embedder_step
 from lilbee.providers.base import (
     CHAT_MESSAGE_OVERHEAD_TOKENS,
     LLMProvider,
@@ -241,6 +242,18 @@ SEARCH_NEEDS_EMBEDDER = (
     "Search needs an embedding model to ground answers in your documents. "
     "Add one, or switch to chat mode for an ungrounded reply."
 )
+
+
+def search_needs_embedder(ref: str) -> str:
+    """The refusal of a search with no usable embedder; it names *ref* when one is set."""
+    if not ref:
+        return SEARCH_NEEDS_EMBEDDER
+    return (
+        f"Search needs its embedding model, and '{ref}' is not available. "
+        + embedder_step(ref)
+        + " You can also switch to chat mode for an ungrounded reply."
+    )
+
 
 # Association answers list at most this many groups before summarizing.
 _ASSOCIATION_LINES = 15
@@ -2015,7 +2028,7 @@ class Searcher:
         ground); falls back to direct chat only when chat_mode is 'chat'.
         A set *cancel* ends this request alone, with ``TaskCancelledError``."""
         if self.search_unavailable():
-            return AskResult(answer=SEARCH_NEEDS_EMBEDDER, sources=[])
+            return AskResult(answer=search_needs_embedder(self._config.embedding_model), sources=[])
         if self.skip_retrieval():
             return AskResult(
                 answer=self._direct_chat(question, history, options, cancel), sources=[]
@@ -2113,7 +2126,10 @@ class Searcher:
         *cancel* ends this request alone, with ``TaskCancelledError``.
         """
         if self.search_unavailable():
-            yield StreamToken(content=SEARCH_NEEDS_EMBEDDER, is_reasoning=False)
+            yield StreamToken(
+                content=search_needs_embedder(self._config.embedding_model),
+                is_reasoning=False,
+            )
             return
         if self.skip_retrieval():
             yield from self._stream_direct(question, history, options, cancel)

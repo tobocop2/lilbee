@@ -140,6 +140,7 @@ from lilbee.providers.fleet.placement_spec import PlacementError
 from lilbee.providers.fleet.redact import redact_output
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import ConfigReadError
+from lilbee.retrieval.query.searcher import search_needs_embedder
 from lilbee.runtime.asyncio_loop import hold_exit, run_main, run_waking_on_signals
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.exit_removals import exit_removals
@@ -543,8 +544,10 @@ def _ask_refusal() -> str | None:
 def _ask_reply(result: AskResult) -> dict[str, Any]:
     """The ``ask`` tool reply for *result*; reads the store, so call it off the loop."""
     sources = result.sources
+    # lilbee's own refusal names a command; a model's answer stays as written.
+    refused = result.answer == search_needs_embedder(cfg.embedding_model)
     return {
-        "answer": result.answer,
+        "answer": _name_tools(result.answer) if refused else result.answer,
         "sources": clean_results(sources, sources),
         "cited_sources": clean_results(result.cited_sources, sources),
         "retrieval_query": result.retrieval_query,
@@ -631,7 +634,8 @@ def status() -> dict[str, Any]:
         served.notice = served.notice and _name_tools(served.notice)
     result = gathered.model_dump()
     drift = index_drift_warning()
-    result["warnings"] = warnings_payload(name_warnings([drift] if drift else [], _name_tools))
+    warnings = [*gathered.warnings, *([drift] if drift else [])]
+    result["warnings"] = warnings_payload(name_warnings(warnings, _name_tools))
     return result
 
 

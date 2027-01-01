@@ -136,6 +136,7 @@ from lilbee.data.types import (
     _IngestResult,
     failed_page_messages,
 )
+from lilbee.modelhub.role_validator import is_registry_ref
 from lilbee.providers.base import (
     EngineStalledError,
     ProviderError,
@@ -1618,11 +1619,12 @@ def _require_embedding_model() -> None:
     if not get_services().embedder.validate_model():
         ref = active_config().embedding_model
         found = f"'{ref}' is not available: " if ref else "None is configured: "
-        advice = (
-            "pull it, or set a different embedding_model."
-            if ref
-            else "pull one and set embedding_model."
-        )
+        if not ref:
+            advice = "pull one and set embedding_model."
+        elif is_registry_ref(ref):
+            advice = "pull it, or set a different embedding_model."
+        else:
+            advice = "start its server, or set a different embedding_model."
         detail = found + remedy(Step.PICK_EMBEDDING_MODEL, advice)
         raise for_client(NoEmbeddingModelError("Ingest needs an embedding model. " + detail))
     # A count through the embedder starts its engine, as the first chunk would, so the

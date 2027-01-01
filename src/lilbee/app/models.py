@@ -37,6 +37,7 @@ from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.model_manager.discovery import ask_server_models
 from lilbee.modelhub.registry import ModelRegistry
+from lilbee.modelhub.role_validator import is_registry_ref
 from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.fleet.engines.choice import loadable_refs
 from lilbee.providers.key_check import provider_key_set
@@ -251,6 +252,21 @@ class AdoptResult(BaseModel):
     warning: TwoSided | None = None
 
 
+def _adopt_server_embedder(ref: str) -> AdoptResult:
+    """Switch to an embedder that a server or a provider holds; nothing is downloaded."""
+    from lilbee.app.settings import apply_settings_update
+
+    before = cfg.embedding_model
+    result = apply_settings_update({"embedding_model": ref}, caller=SettingCaller.AGENT)
+    stored = cfg.embedding_model
+    return AdoptResult(
+        model=stored,
+        status=AdoptStatus.ALREADY_ACTIVE if stored == before else AdoptStatus.ADOPTED,
+        reindex_required=result.reindex_required,
+        warning=join_warnings(*result.warnings),
+    )
+
+
 def adopt_embedder(ref: str) -> AdoptResult:
     """Switch lilbee to embedder *ref*, downloading it first if missing.
 
@@ -270,6 +286,8 @@ def adopt_embedder(ref: str) -> AdoptResult:
     refusal = model_field_refusal("embedding_model", ref)
     if refusal is not None:
         raise for_client(ValueError(refusal))
+    if ref.strip() and not is_registry_ref(ref):
+        return _adopt_server_embedder(ref)
     ref = ModelRegistry(cfg.models_dir).installed_ref(ref)
     manager = get_services().model_manager
     installed = manager.is_installed(ref, ModelSource.NATIVE)

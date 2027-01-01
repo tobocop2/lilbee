@@ -60,7 +60,7 @@ from lilbee.data.store import (
 from lilbee.providers.base import ProviderError
 from lilbee.providers.roles import WorkerRole
 from lilbee.retrieval.query.formatting import FILE_LINK_RE, terminal_sources_text
-from lilbee.retrieval.query.searcher import SEARCH_NEEDS_EMBEDDER
+from lilbee.retrieval.query.searcher import search_needs_embedder
 from lilbee.runtime.console import PlainConsole, styled
 
 # How many top concepts to show inline before truncating with a ``+N more`` tail.
@@ -327,7 +327,7 @@ def _prepare_ask(*, no_sync: bool) -> None:
         )
         auto_sync(PlainConsole(quiet=True) if cfg.json_mode else err, run_sync)
     if get_services().searcher.search_unavailable():
-        raise RuntimeError(SEARCH_NEEDS_EMBEDDER)
+        raise RuntimeError(search_needs_embedder(cfg.embedding_model))
 
 
 def _answer(

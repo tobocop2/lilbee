@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from lilbee.catalog.refs import canonical_ref, hf_repo_from_ref, is_gguf_filename
 from lilbee.core.config import META_TABLE
+from lilbee.providers.model_ref import same_server_model
 from lilbee.runtime.lock import write_lock
 
 from .schema import _meta_schema
@@ -395,7 +396,7 @@ def refs_compatible(
         return False
     persisted_ref = canonical_ref(persisted_ref)
     current_ref = canonical_ref(current_ref)
-    if persisted_ref == current_ref:
+    if persisted_ref == current_ref or same_server_model(persisted_ref, current_ref):
         return True
     if is_gguf_filename(persisted_ref):
         return False
