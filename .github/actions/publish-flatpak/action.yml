@@ -1,9 +1,9 @@
 name: Publish Flatpak
-description: "Build the Flatpak from the release binary, smoke-test it, push the signed OSTree repo to the flatpak-lilbee Pages repo, and attach a .flatpakref installer to the release."
+description: "Build the Flatpak from the release binary, smoke-test it, push the signed OSTree repo to the flatpak Pages repo, and attach a .flatpakref installer to the release."
 
 inputs:
   pages-token:
-    description: "Token with push rights to the flatpak-lilbee repo."
+    description: "Token with push rights to the flatpak repo."
     required: true
   gpg-private-key:
     description: "ASCII-armored private key that signs the OSTree repo."
@@ -86,7 +86,7 @@ runs:
         set -euo pipefail
         git config --global user.name "lilbee-bot"
         git config --global user.email "lilbee-bot@users.noreply.github.com"
-        git clone "https://x-access-token:${PAGES_TOKEN}@github.com/tobocop2/flatpak-lilbee.git" /tmp/pages
+        git clone "https://x-access-token:${PAGES_TOKEN}@github.com/tobocop2/flatpak.git" /tmp/pages
         # git can't track empty directories, so OSTree's empty-but-required dirs are
         # dropped on the round-trip through the pages repo. Restore them or build-update-repo
         # aborts with "Listing refs: opendir(refs/remotes): No such file or directory".
@@ -134,8 +134,8 @@ runs:
           python3 packaging/tools/render_flatpakref.py \
             "packaging/flatpak/${APP_ID}.metainfo.xml" --gpg-key-file "$PUBKEY" "$@"
         }
-        render --repo-url https://tobocop2.github.io/flatpak-lilbee/repo/ \
-          --remote-name lilbee > "/tmp/${REF}"
+        render --repo-url https://tobocop2.github.io/flatpak/repo/ \
+          --remote-name tobocop2 > "/tmp/${REF}"
         # The same installer aimed at the repo this run just built, so the smoke
         # test exercises the file being shipped rather than a hand-added remote.
         render --repo-url file:///tmp/pages/repo \

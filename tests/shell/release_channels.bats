@@ -527,13 +527,46 @@ flatpak_publish() {  # tag
   local published repo
   flatpak_publish v0.6.900
   # The pages site serves each folder of the clone, so the installer's URL names one.
-  published=$(sed -n 's|^Url=https://tobocop2.github.io/flatpak-lilbee/\(.*\)/$|\1|p' \
+  published=$(sed -n 's|^Url=https://tobocop2.github.io/flatpak/\(.*\)/$|\1|p' \
     "${BATS_TEST_TMPDIR}/tmp/lilbee.flatpakref")
   [ -n "${published}" ]
   repo="${BATS_TEST_TMPDIR}/tmp/pages/${published}"
   run sed -n 's/^flatpak-builder .* --repo=\([^ ]*\) .*/\1/p' "${BATS_TEST_TMPDIR}/flatpak.log"
   [ "$output" = "${repo}" ] || { echo "built into ${output}, published ${repo}" >&2; return 1; }
   grep -q "^flatpak build-update-repo .* ${repo}\$" "${BATS_TEST_TMPDIR}/flatpak.log"
+}
+
+@test "the Flatpak publisher writes the shared repository under the tobocop2 remote" {
+  local step ref="${BATS_TEST_TMPDIR}/tmp/lilbee.flatpakref"
+  flatpak_publish v0.6.900
+  grep -qx 'Url=https://tobocop2.github.io/flatpak/repo/' "${ref}"
+  grep -qx 'SuggestRemoteName=tobocop2' "${ref}"
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "${BATS_TEST_TMPDIR}/git.log" \
+    > "${BATS_TEST_TMPDIR}/bin/git"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/git"
+  step=$(yq -r '.runs.steps[] | select(.name == "Clone the pages repo") | .run' \
+    "${REPO_ROOT}/.github/actions/publish-flatpak/action.yml")
+  step=${step//\/tmp\//${BATS_TEST_TMPDIR}/tmp/}
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}" PAGES_TOKEN=x bash -eo pipefail -c "${step}"
+  grep -q '^clone https://x-access-token:x@github.com/tobocop2/flatpak.git ' "${BATS_TEST_TMPDIR}/git.log"
+}
+
+@test "the install commands add and use the shared Flatpak remote" {
+  local file add remotes
+  add='flatpak remote-add --if-not-exists tobocop2 https://tobocop2\.github\.io/flatpak/tobocop2\.flatpakrepo'
+  for file in docs/install.md site/index.html; do
+    grep -qE "${add}([^A-Za-z0-9._/-]|\$)" "${REPO_ROOT}/${file}" || { echo "${file} does not add the remote" >&2; return 1; }
+  done
+  # Every install of one of the apps names the remote that the command above adds.
+  remotes=$(cd "${REPO_ROOT}" && grep -rhoE 'flatpak install( +-[A-Za-z0-9=_-]+)* +[A-Za-z0-9_-]+ +io\.github\.tobocop2' docs site README.md \
+    | awk '{ print $(NF - 1) }' | sort -u)
+  [ "${remotes}" = tobocop2 ] || { echo "installs name: ${remotes}" >&2; return 1; }
+  # A remote added from the old address keeps its name; the guide moves it.
+  grep -qF 'flatpak remote-modify --url=https://tobocop2.github.io/flatpak/repo/ lilbee' \
+    "${REPO_ROOT}/docs/install.md"
+  run grep -rn -e 'flatpak-lilbee' -e 'lilbee\.flatpakrepo' \
+    "${REPO_ROOT}/README.md" "${REPO_ROOT}/docs" "${REPO_ROOT}/site" "${REPO_ROOT}/.github"
+  [ "$status" = 1 ] || { echo "$output" >&2; return 1; }
 }
 
 @test "the published repository gets its empty folders back after the clone" {

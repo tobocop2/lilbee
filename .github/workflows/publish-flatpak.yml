@@ -8,7 +8,7 @@ run-name: Publish Flatpak ${{ inputs.tag }}
 # All three live in one workflow because each regenerates the repo's summary and
 # static deltas wholesale, so only one may write at a time. They used to be a job
 # apiece in the three packaging fan-outs, serialized by a shared
-# `flatpak-lilbee-repo` concurrency group. That cannot express three writers: a
+# concurrency group. That cannot express three writers: a
 # concurrency group holds a single pending run, so when the fan-outs queued
 # together the waiting one was evicted rather than queued and its bundle never
 # attached. A max-parallel-1 matrix in one run serializes them by construction.
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: flatpak-lilbee-repo
+  group: flatpak-repo
   cancel-in-progress: false
 
 jobs:

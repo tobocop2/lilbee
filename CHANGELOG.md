@@ -14,6 +14,8 @@ The model catalog no longer says `All 0 models loaded` when it lists no model fr
 
 On a terminal 80 columns wide, the status line at the bottom is no longer cut in the middle of a word. A long model or task name ends in `…`, and the hint for Tasks shows only when the whole of it fits.
 
+The Flatpak repository moved to https://github.com/tobocop2/flatpak, and the install commands call the remote `tobocop2`. If you installed lilbee with Flatpak, run `flatpak remote-modify --url=https://tobocop2.github.io/flatpak/repo/ lilbee` once. Without it, `flatpak update` finds no new release. Your apps and data stay as they are. If Flatpak does not find the remote, `flatpak remotes --columns=name,url` shows its name beside the old address.
+
 The terminal app now shows the warning about low free memory once for each model. Before, it could show the same warning twice.
 
 Chat no longer stays held after you close the Fleet drawer while Apply or Auto rebuilds the fleet. Before, the chat box stayed disabled with `Reloading the engine · one moment…` after the rebuild ended. A drawer that you open again during the rebuild no longer frees chat early, and a change that fails after you close the drawer now shows its error.
