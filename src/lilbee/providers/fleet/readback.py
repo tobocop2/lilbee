@@ -525,10 +525,11 @@ def report_host_spill(
     if est_host_bytes <= 0 or host_bytes <= est_host_bytes * (1.0 + _TOLERANCE):
         return None
     remedy = "Raise usable_vram_fraction" if share_bound else "Free GPU memory"
+    room = "the GPU memory that usable_vram_fraction allows" if share_bound else "GPU memory"
     warning = HealthWarning(
         code=WarningCode.HOST_SPILL,
         message=(
-            f"The {role.value} model {model} does not fit in GPU memory: the engine keeps "
+            f"The {role.value} model {model} does not fit in {room}: the engine keeps "
             f"{memory_size_text(host_bytes)} of it in system memory, where it runs slower."
         ),
         remedy=f"{remedy} or use a smaller model.",

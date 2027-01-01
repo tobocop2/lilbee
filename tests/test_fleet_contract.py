@@ -205,6 +205,15 @@ def test_share_bound_round_trips_through_the_state_file() -> None:
     assert InstanceLaunch.from_state(legacy).share_bound is False
 
 
+def test_the_card_reading_round_trips_through_the_state_file() -> None:
+    launch = _launch(WorkerRole.CHAT, "m-chat", slots=1)
+    launch.card_free_bytes = 3 << 30
+    assert InstanceLaunch.from_state(launch.to_state()).card_free_bytes == 3 << 30
+    legacy = launch.to_state()
+    del legacy["card_free_bytes"]
+    assert InstanceLaunch.from_state(legacy).card_free_bytes == 0
+
+
 def test_est_host_bytes_round_trips_through_the_state_file() -> None:
     launch = _launch(WorkerRole.CHAT, "m-chat", slots=1)
     launch.est_host_bytes = 3 << 30

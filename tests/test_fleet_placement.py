@@ -8,7 +8,8 @@ from typing import ClassVar
 
 import pytest
 
-from lilbee.core.config import cfg
+from lilbee.core.config import active_config, cfg
+from lilbee.providers.fleet import placement as placement_mod
 from lilbee.providers.fleet.placement import (
     InstancePlan,
     ModelPlacementInput,
@@ -1857,3 +1858,40 @@ def test_a_tight_role_is_share_bound_where_the_default_share_would_hold_it(
 
     assert (role in plan.tight_roles) is tight
     assert plan.share_bound == (frozenset({role}) if bound else frozenset())
+
+
+def test_the_default_share_plan_differs_from_the_first_in_the_share_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cfg, "usable_vram_fraction", 0.5)
+    second: list = []
+    plan = placement_mod.plan_placement
+
+    def _spy(models, devices, **kwargs):
+        second.append((models, devices, kwargs, active_config().usable_vram_fraction))
+        return plan(models, devices, **kwargs)
+
+    monkeypatch.setattr(placement_mod, "plan_placement", _spy)
+    models = [ModelPlacementInput(WorkerRole.CHAT, 20 * _GB, engine_fits=True)]
+    devices = [(0, 24 * _GB)]
+    peak = lambda *_a: (20 * _GB,)  # noqa: E731
+    fitter = lambda *_a, **_k: 4096  # noqa: E731
+    basis = {0: 24 * _GB}
+
+    plan(
+        models,
+        devices,
+        estimate_peak=peak,
+        chat_ctx_fit=fitter,
+        chat_ctx_target=2048,
+        budget_basis=basis,
+    )
+
+    ((got_models, got_devices, kwargs, share),) = second
+    assert (got_models, got_devices, share) == (models, devices, 0.9)
+    assert kwargs == {
+        "estimate_peak": peak,
+        "chat_ctx_fit": fitter,
+        "chat_ctx_target": 2048,
+        "budget_basis": basis,
+    }

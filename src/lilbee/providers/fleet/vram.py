@@ -17,6 +17,7 @@ from typing import Any, cast
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.core.client_text import for_client
+from lilbee.core.config import Config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
@@ -122,12 +123,14 @@ _CACHE_SIZE = 256
 _ENGINE_FIT_MARGIN_MIB = 1024
 
 
+def default_usable_share() -> float:
+    """The default of ``usable_vram_fraction``."""
+    return float(Config.model_fields["usable_vram_fraction"].default)
+
+
 def usable_share_bounds_fit() -> bool:
     """Whether the engine's fit keeps to the usable share: only one set below its default."""
-    from lilbee.core.config import Config
-
-    default = float(Config.model_fields["usable_vram_fraction"].default)
-    return usable_vram_fraction() < default
+    return usable_vram_fraction() < default_usable_share()
 
 
 def fit_free_bytes(headroom_bytes: float) -> float:

@@ -295,6 +295,9 @@ class TestHostSpillWarning:
 
         remedy = "Raise usable_vram_fraction" if share_bound else "Free GPU memory"
         assert [s.remedy for s in spills] == [f"{remedy} or use a smaller model."] * 2
+        room = "the GPU memory that usable_vram_fraction allows" if share_bound else "GPU memory"
+        warned = [r.getMessage() for r in caplog.records if "system memory" in r.getMessage()]
+        assert [f"does not fit in {room}:" in message for message in warned] == [True, True]
 
     @pytest.mark.parametrize("argv", [["/bin/llama-server", MEMORY_FLAG], ["/bin/llama-server"]])
     def test_a_started_engine_spill_reads_the_share_from_its_launch(

@@ -898,3 +898,4 @@ def test_the_plan_and_the_view_report_the_tight_roles_of_the_launches(
     warned = [m for m in caplog.messages if m.startswith("Memory is tight")]
     assert len(warned) == 1
     assert "raise usable_vram_fraction" in warned[0]
+    assert "more GPU memory than usable_vram_fraction allows" in warned[0]

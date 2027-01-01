@@ -44,6 +44,7 @@ from lilbee.providers.fleet.adapters import (
     resolve_rerank_mode,
 )
 from lilbee.providers.fleet.binary import engine_binary_identity, engine_build_id
+from lilbee.providers.fleet.contract import decoded_launches
 from lilbee.providers.fleet.devices import (
     MIB,
     VULKAN_BACKEND,
@@ -142,6 +143,7 @@ from lilbee.providers.roles import (
     RunsOn,
     WorkerRole,
 )
+from lilbee.runtime.engine_lock import machine_engine_dir, private_engine_dir
 from lilbee.runtime.progress.types import OcrBackendUsed
 
 log = logging.getLogger(__name__)
@@ -809,6 +811,38 @@ class _CardFit:
     keeps_every_layer: bool = False
     share_bound: bool = False
     """The default share would keep every layer on the card, and this one does not."""
+    free_read_bytes: int = 0
+    """The free memory of the card that this judgement read; 0 with no check."""
+
+
+def _running_chat_card_free(model: str) -> dict[str, int]:
+    """The free memory that the launch of each running chat of *model* read, by card."""
+    # circular: swap_manager -> planning via log_role_launches
+    from lilbee.providers.fleet.swap_manager import live_records
+
+    dirs = (machine_engine_dir(), private_engine_dir(active_config().data_root))
+    found: dict[str, int] = {}
+    for state in live_records(dirs):
+        for launch in decoded_launches(state) or ():
+            chat = launch.role is WorkerRole.CHAT and launch.model == model
+            if chat and launch.card_free_bytes:
+                for card in launch.est_vram_by_device:
+                    found.setdefault(card, launch.card_free_bytes)
+    return found
+
+
+def _with_recorded_free(
+    cards: tuple[FleetDevice, ...], recorded_free: Mapping[str, int]
+) -> tuple[FleetDevice, ...]:
+    """*cards* with the free memory that *recorded_free* holds for them, by card label.
+
+    A running chat is already missing from a later reading of its card, so the reading
+    of its own launch stands in: the launch and the view size and judge the same card.
+    """
+    return tuple(
+        replace(card, free_bytes=recorded_free.get(device_label(card), card.free_bytes))
+        for card in cards
+    )
 
 
 def _chat_card_fit(
@@ -842,7 +876,8 @@ def _chat_card_fit(
     free = device.free_bytes - max(0, reserved.get(device.index, 0) - later)
     keeps = estimate.device_bytes <= free - target * MIB
     at_default = free - fit_target_mib(0, later) * MIB
-    return _CardFit(keeps, not keeps and estimate.device_bytes <= at_default)
+    share_bound = not keeps and estimate.device_bytes <= at_default
+    return _CardFit(keeps, share_bound, device.free_bytes)
 
 
 def _as_launched(placement: Placement, drafts: Sequence[_LaunchDraft]) -> Placement:
@@ -2988,13 +3023,14 @@ def _draft_launch(
     est_vram_bytes: int | None = None,
     model_path: Path | None = None,
     engine: EngineAdapter,
+    recorded_free: Mapping[str, int] = MappingProxyType({}),
 ) -> _LaunchDraft:
     """Build the launch draft (argv + device-pinning env) for one planned instance.
 
     Raises :class:`CardNotListedError` when the engine cannot be shown to list a planned card.
     """
     planned = tuple(by_index[i] for i in plan.devices)
-    chosen = _in_engine_reading(planned, engine, plan.role)
+    chosen = _with_recorded_free(_in_engine_reading(planned, engine, plan.role), recorded_free)
     binary = engine.binary()
     # The self-check holds a downloaded file rather than a configured reference,
     # so it hands the path over instead of asking for one to be resolved.
@@ -3209,6 +3245,7 @@ def _draft_launch(
         est_unreported_bytes=_unreported_bytes(plan.role, mmproj),
         est_host_bytes=_chat_host_estimate(model_path, ctx, slots, engine) if fit_moves_chat else 0,
         share_bound=card_fit.share_bound,
+        card_free_bytes=card_fit.free_read_bytes,
         settings=launch_settings(plan.role, rerank_mode, meta, model_path, engine=engine),
         server_binary=str(binary),
         engine=str(engine.name),
@@ -6110,6 +6147,10 @@ def _launches_and_refusals(
         and inp.kind is MemoryKind.FIXED_RESERVE
         and inp.role in placement.tight_roles
     }
+    chat_ref = model_refs.get(WorkerRole.CHAT)
+    recorded_free = (
+        _running_chat_card_free(chat_ref) if chat_ref and usable_share_bounds_fit() else {}
+    )
     drafts: list[_LaunchDraft] = []
     refused: dict[WorkerRole, str] = {}
     for plan in placement.instances:
@@ -6127,6 +6168,7 @@ def _launches_and_refusals(
                 reserved_after_chat=reserved_after_chat,
                 est_vram_bytes=charged.get(plan.role, 0),
                 engine=engines[plan.role],
+                recorded_free=recorded_free,
             )
         except (RankPoolingMissingError, CardNotListedError) as exc:
             log.warning("The %s role is refused: %s", plan.role, exc)

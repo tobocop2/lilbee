@@ -1487,6 +1487,17 @@ def recorded_states(data_dir: Path, group: SwapGroup) -> list[SwapState]:
     return listed[:_RECORDS_PER_GROUP]
 
 
+def live_records(engine_dirs: Iterable[Path]) -> list[SwapState]:
+    """The records in *engine_dirs* whose llama-swap still runs, newest first per group."""
+    return [
+        state
+        for engine_dir in engine_dirs
+        for group in SwapGroup
+        for state in recorded_states(engine_dir, group)
+        if _is_live_llama_swap(state)
+    ]
+
+
 def ready_model_ids(payload: Any) -> set[str]:
     """The model ids that a decoded ``/running`` body lists as ready.
 

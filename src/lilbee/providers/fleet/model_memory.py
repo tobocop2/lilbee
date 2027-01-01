@@ -151,10 +151,11 @@ def tight_memory_text(subject: str, shortfall_bytes: int, *, share_bound: bool) 
     *share_bound*: the usable share is what limits the model, so the remedy names it.
     """
     remedy = "raise usable_vram_fraction" if share_bound else "free up GPU memory"
+    limit = "usable_vram_fraction allows" if share_bound else "is available"
     return (
         f"Memory is tight for {subject}: it is estimated to need "
         # A sub-0.05 GiB shortfall would render as "0.0 GiB more".
-        f"{max(shortfall_bytes / 1024**3, 0.1):.1f} GiB more GPU memory than is available. "
+        f"{max(shortfall_bytes / 1024**3, 0.1):.1f} GiB more GPU memory than {limit}. "
         "It will still load on demand, keeping the layers that fit on the GPU and the rest "
         f"in system memory; if it runs slowly, {remedy} or use a smaller model."
     )

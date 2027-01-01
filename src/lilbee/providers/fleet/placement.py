@@ -33,6 +33,7 @@ from lilbee.providers.fleet.placement_spec import (
     TargetRefusedError,
 )
 from lilbee.providers.fleet.vram import (
+    default_usable_share,
     fit_free_bytes,
     usable_share_bounds_fit,
     usable_vram_fraction,
@@ -287,8 +288,8 @@ def plan_placement(
 
     share_bound: frozenset[WorkerRole] = frozenset()
     if tight and usable_share_bounds_fit():
-        default = type(active_config()).model_fields["usable_vram_fraction"].default
-        with config_scope(active_config().model_copy(update={"usable_vram_fraction": default})):
+        at_default = {"usable_vram_fraction": default_usable_share()}
+        with config_scope(active_config().model_copy(update=at_default)):
             roomier = plan_placement(
                 models,
                 devices,

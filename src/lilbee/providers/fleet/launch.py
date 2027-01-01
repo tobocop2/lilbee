@@ -135,6 +135,8 @@ class InstanceLaunch:
     """
     share_bound: bool = field(default=False, repr=False)
     """Whether the engine's fit moves chat layers only because of the usable share."""
+    card_free_bytes: int = field(default=0, repr=False)
+    """The free memory of the chat card that the launch check read; 0 with no check."""
     swap_extras: Mapping[str, Any] = field(default_factory=dict)
     """Keys the engine adds to its llama-swap model entry; empty for llama.cpp."""
     server_binary: str = ""
@@ -181,6 +183,7 @@ class InstanceLaunch:
             "est_host_bytes": self.est_host_bytes,
             "est_host_cache_bytes": self.est_host_cache_bytes,
             "share_bound": self.share_bound,
+            "card_free_bytes": self.card_free_bytes,
             "settings": self.settings,
             "swap_extras": dict(self.swap_extras),
             "server_binary": self.server_binary,
@@ -207,6 +210,7 @@ class InstanceLaunch:
             est_host_bytes=int(payload.get("est_host_bytes") or 0),
             est_host_cache_bytes=int(payload.get("est_host_cache_bytes") or 0),
             share_bound=bool(payload.get("share_bound")),
+            card_free_bytes=int(payload.get("card_free_bytes") or 0),
             est_vram_by_device={
                 str(k): int(v) for k, v in (payload.get("est_vram_by_device") or {}).items()
             },

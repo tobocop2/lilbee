@@ -367,15 +367,21 @@ def test_the_tight_sentence_scales_by_a_binary_gib_and_never_shows_zero():
 
 
 @pytest.mark.parametrize(
-    ("share_bound", "remedy"),
-    [(True, "raise usable_vram_fraction"), (False, "free up GPU memory")],
+    ("share_bound", "remedy", "limit"),
+    [
+        (True, "raise usable_vram_fraction", "than usable_vram_fraction allows."),
+        (False, "free up GPU memory", "than is available."),
+    ],
 )
-def test_the_tight_sentence_names_the_setting_only_where_it_limits_the_model(share_bound, remedy):
+def test_the_tight_sentence_names_the_setting_only_where_it_limits_the_model(
+    share_bound, remedy, limit
+):
     from lilbee.providers.fleet.model_memory import tight_memory_text
 
     sentence = tight_memory_text("the chat model", 1024**3, share_bound=share_bound)
 
     assert sentence.endswith(f"if it runs slowly, {remedy} or use a smaller model.")
+    assert f"1.0 GiB more GPU memory {limit}" in sentence
 
 
 @pytest.mark.parametrize(

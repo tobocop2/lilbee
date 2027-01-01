@@ -1913,6 +1913,8 @@ class TestBuildFleetWiring:
             # 3 GiB of vision loads after chat: the target holds it, once.
             (0.5, 10, {"reserved": {0: 3 * _GB}, "after_chat": {0: 3 * _GB}}, True),
             (0.5, 8, {"reserved": {0: 3 * _GB}, "after_chat": {0: 3 * _GB}}, False),
+            # The default share also holds the later role, so 21 GiB fit neither.
+            (0.5, 21, {"reserved": {0: 3 * _GB}, "after_chat": {0: 3 * _GB}}, False),
         ],
     )
     def test_launch_for_chat_marks_a_fit_that_only_the_usable_share_limits(
@@ -1956,6 +1958,152 @@ class TestBuildFleetWiring:
         assert refused == {}
         assert (WorkerRole.CHAT in as_launched.tight_roles) is tight
         assert (WorkerRole.CHAT in as_launched.share_bound) is share_bound
+
+    @staticmethod
+    def _card_fit(
+        monkeypatch,
+        *,
+        usable: float = 0.5,
+        index: int = 0,
+        need_gib: float = 4,
+        reserved: dict[int, int] | None = None,
+        after_chat: dict[int, int] | None = None,
+    ) -> tuple[bool, bool]:
+        """The card fit of a chat on card *index*: keeps every layer, and share bound."""
+        TestBuildFleetWiring._launch_window_needs(monkeypatch, need_gib)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", usable)
+        # The launch's target: the excluded share plus the roles that load after chat.
+        later = (after_chat or {}).get(index, 0)
+        target = planning_mod.fit_target_mib((1 - usable) * 24 * _GB, later)
+        request = SimpleNamespace(
+            fit_target_mib=(target,),
+            model_path=Path("chat.gguf"),
+            slots=1,
+            mmproj=None,
+            ubatch_size=None,
+        )
+        fit = planning_mod._chat_card_fit(
+            request,
+            (FleetDevice("CUDA", index, "gpu", 24 * _GB, 24 * _GB),),
+            reserved or {},
+            after_chat or {},
+            ctx=4096,
+            engine=LLAMA,
+        )
+        return fit.keeps_every_layer, fit.share_bound
+
+    @pytest.mark.parametrize("usable", [0.9, 0.95, 1.0])
+    def test_the_card_fit_is_empty_from_the_default_share_up(self, monkeypatch, usable) -> None:
+        assert self._card_fit(monkeypatch, usable=usable) == (False, False)
+
+    # Card 1 holds 8 GiB of roles that load before chat and 3 GiB that load after.
+    @pytest.mark.parametrize(("need_gib", "expected"), [(0.5, (True, False)), (4, (False, True))])
+    def test_the_card_fit_reads_the_roles_of_the_card_chat_is_on(
+        self, monkeypatch, need_gib, expected
+    ) -> None:
+        fit = self._card_fit(
+            monkeypatch,
+            index=1,
+            need_gib=need_gib,
+            reserved={1: 11 * _GB},
+            after_chat={1: 3 * _GB},
+        )
+        assert fit == expected
+
+    def test_a_chat_its_window_clears_carries_no_share_mark(self, monkeypatch) -> None:
+        self._launch_window_needs(monkeypatch, 10)
+        placement = Placement(
+            instances=(),
+            unplaceable_roles=(),
+            tight_roles={WorkerRole.CHAT: _GB},
+            share_bound=frozenset({WorkerRole.CHAT}),
+        )
+        draft = SimpleNamespace(
+            launch=SimpleNamespace(role=WorkerRole.CHAT),
+            card_fit=planning_mod._CardFit(keeps_every_layer=True),
+        )
+
+        judged = planning_mod._as_launched(placement, [draft])
+
+        assert judged.tight_roles == {}
+        assert judged.share_bound == frozenset()
+
+    def test_the_card_fit_asks_the_engine_for_the_launch_as_it_starts(self, monkeypatch) -> None:
+        asked: list = []
+        values = {
+            "_disk_tensors": object(),
+            "_role_gpu_layers": object(),
+            "_role_flash": object(),
+            "_role_kv_cache_type": object(),
+            "_role_expert_offload": object(),
+            "_role_mtp_layers": object(),
+        }
+        for name, value in values.items():
+            monkeypatch.setattr(planning_mod, name, lambda *_a, _v=value, **_k: _v)
+        monkeypatch.setattr(
+            planning_mod, "MemoryRequest", lambda **kwargs: SimpleNamespace(**kwargs)
+        )
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.5)
+        engine = SimpleNamespace(
+            estimate_memory=lambda request: (
+                asked.append(request)
+                or SimpleNamespace(size_known=True, device_bytes=_GB, host_bytes=0)
+            )
+        )
+        request = SimpleNamespace(
+            fit_target_mib=(12288,),
+            model_path=Path("chat.gguf"),
+            slots=3,
+            mmproj=Path("mmproj.gguf"),
+            ubatch_size=777,
+        )
+
+        planning_mod._chat_card_fit(
+            request,
+            (FleetDevice("CUDA", 0, "gpu", 24 * _GB, 24 * _GB),),
+            {},
+            {},
+            ctx=4096,
+            engine=engine,
+        )
+
+        assert [vars(sent) for sent in asked] == [
+            {
+                "model_path": Path("chat.gguf"),
+                "ctx": 4096,
+                "slots": 3,
+                "mmproj_path": Path("mmproj.gguf"),
+                "ubatch_size": 777,
+                "gpu_layers": values["_role_gpu_layers"],
+                "disk_tensors": values["_disk_tensors"],
+                "flash_attn": values["_role_flash"],
+                "kv_cache_type": values["_role_kv_cache_type"],
+                "expert_offload": values["_role_expert_offload"],
+                "mtp_layers": values["_role_mtp_layers"],
+                "role": WorkerRole.CHAT,
+            }
+        ]
+
+    def test_a_chat_launch_is_judged_at_its_own_window_slots_and_batch(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        asked: list = []
+
+        def _estimate(*args, **kwargs):
+            asked.append((args, kwargs))
+
+        monkeypatch.setattr(cfg, "n_gpu_layers", None)
+        monkeypatch.setattr(planning_mod, "plan_sizing_is_unified", lambda engine: False)
+        monkeypatch.setattr(planning_mod, "_chat_estimate", _estimate)
+        launch, _calls = self._chat_launch(tmp_path, monkeypatch, num_ctx=4096, usable=0.5)
+
+        def _flag(name: str) -> int:
+            return int(launch.argv[launch.argv.index(name) + 1])
+
+        judged = [(args, kwargs) for args, kwargs in asked if "ubatch_size" in kwargs]
+        assert [(args[1], args[2], args[3], kwargs["ubatch_size"]) for args, kwargs in judged] == [
+            (4096, _flag("--parallel"), LLAMA, _flag("--ubatch-size"))
+        ]
 
     def test_launch_for_chat_carries_the_host_estimate_where_the_engine_fits(
         self, tmp_path, monkeypatch
