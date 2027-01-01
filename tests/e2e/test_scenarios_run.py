@@ -11,6 +11,7 @@ import pytest
 from _pytest.mark.structures import ParameterSet
 
 from lilbee.core.system import canonical_models_dir
+from lilbee.providers.fleet.binary import EngineTool, _bundled_tool
 from tests.conftest import restore_real_home
 from tests.e2e.driver import (
     CellSkipped,
@@ -96,11 +97,25 @@ def _engine_env(scenario: Scenario, install: Install) -> dict[str, str]:
     return {SERVER_ENV: MACHINE_SERVER}
 
 
+def _require_engine(scenario: Scenario, install: Install) -> None:
+    """Fail a load-check scenario of a source install that has no llama-server to run."""
+    if not scenario.setup.broken_model or install.target is not Target.SOURCE:
+        return
+    server = Path(MACHINE_SERVER) if MACHINE_SERVER else _bundled_tool(EngineTool.LLAMA_SERVER)
+    if server is None or not server.is_file():
+        pytest.fail(
+            f"{scenario.id} needs an engine for its load check: set {SERVER_ENV} to a "
+            "llama-server file, or install the engine wheel",
+            pytrace=False,
+        )
+
+
 def _run(scenario: Scenario, install: Install, out: Path) -> None:
     """Run one scenario, against the recorded Hub unless it needs the real one."""
     if not uses_recorded_hub(scenario):
         run_scenario(scenario, install, out)
         return
+    _require_engine(scenario, install)
     work = out / "hub" / scenario_folder_name(scenario)
     with RecordedHub(scenario.id, work, broken_model=scenario.setup.broken_model) as hub:
         try:

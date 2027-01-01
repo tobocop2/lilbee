@@ -32,6 +32,7 @@ from tests.e2e.test_scenarios_run import (
     INSTALL_ENV,
     _engine_env,
     _install,
+    _require_engine,
     _selected,
 )
 
@@ -380,6 +381,55 @@ def test_only_a_source_load_check_takes_the_engine_the_machine_names(
     monkeypatch.setattr("tests.e2e.test_scenarios_run.MACHINE_SERVER", named)
     expected = {"LILBEE_LLAMA_SERVER_PATH": named} if handed else {}
     assert _engine_env(scenario, install) == expected
+
+
+@pytest.mark.parametrize(
+    ("named", "bundled"),
+    [("", None), ("no-such-server", "wheel-server"), ("", "no-such-server")],
+)
+def test_a_load_check_with_no_engine_fails_and_names_the_variable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, named: str, bundled: str | None
+) -> None:
+    (tmp_path / "wheel-server").touch()
+    (scenario,) = _selected(load_scenarios(), "cli-broken-model:pull")
+    server = str(tmp_path / named) if named else ""
+    monkeypatch.setattr("tests.e2e.test_scenarios_run.MACHINE_SERVER", server)
+    monkeypatch.setattr(
+        "tests.e2e.test_scenarios_run._bundled_tool",
+        lambda tool: tmp_path / bundled if bundled else None,
+    )
+
+    with pytest.raises(pytest.fail.Exception, match="LILBEE_LLAMA_SERVER_PATH"):
+        _require_engine(scenario, Install.source())
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "install", "named", "bundled"),
+    [
+        ("cli-broken-model:pull", Install.source(), "server", None),
+        ("cli-broken-model:pull", Install.source(), "", "server"),
+        ("cli-broken-model:pull", Install.frozen(Path("lilbee")), "", None),
+        ("new-user:empty-library-to-answer", Install.source(), "", None),
+    ],
+)
+def test_a_scenario_with_its_engine_or_no_load_check_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    scenario_id: str,
+    install: Install,
+    named: str,
+    bundled: str | None,
+) -> None:
+    (tmp_path / "server").touch()
+    (scenario,) = _selected(load_scenarios(), scenario_id)
+    server = str(tmp_path / named) if named else ""
+    monkeypatch.setattr("tests.e2e.test_scenarios_run.MACHINE_SERVER", server)
+    monkeypatch.setattr(
+        "tests.e2e.test_scenarios_run._bundled_tool",
+        lambda tool: tmp_path / bundled if bundled else None,
+    )
+
+    _require_engine(scenario, install)
 
 
 def test_no_selection_takes_every_scenario() -> None:

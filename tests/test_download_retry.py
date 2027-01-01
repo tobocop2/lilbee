@@ -23,6 +23,7 @@ from huggingface_hub import constants as hub_constants
 from lilbee.catalog import download as dl
 from lilbee.catalog.models import CatalogModel
 from lilbee.core.client_text import client_words, full_text
+from lilbee.core.remedy import Remedy, Step
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -387,6 +388,16 @@ class TestAFileTheHubCannotLookUp:
         assert str(error) == expected
         assert client_words(error) == expected
         assert attempts == 1
+
+    def test_a_missing_sign_in_asks_for_the_login_step(
+        self, hub: _MadeUpHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        hub.status = 401
+
+        error, _ = _refusal(monkeypatch, tmp_path)
+
+        message = error.args[0]
+        assert [part.step for part in message.parts if isinstance(part, Remedy)] == [Step.LOGIN]
 
     @pytest.mark.parametrize(
         ("token", "advice"),

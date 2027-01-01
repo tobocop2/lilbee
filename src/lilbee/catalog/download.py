@@ -395,8 +395,9 @@ class OfflineDownloadError(RuntimeError):
 
 
 OFFLINE_SWITCHES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
-_OFFLINE_FOR_CLIENT = "Downloads are switched off, so lilbee did not fetch the file."
 """The environment variables that turn the hub's offline mode on."""
+
+_OFFLINE_FOR_CLIENT = "Downloads are switched off, so lilbee did not fetch the file."
 
 _SWITCH_ON_VALUES = frozenset({"1", "ON", "YES", "TRUE"})
 
