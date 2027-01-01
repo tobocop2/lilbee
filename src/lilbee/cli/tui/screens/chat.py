@@ -41,7 +41,7 @@ from textual.worker import NoActiveWorker
 from textual.worker import get_current_worker as _get_worker
 
 from lilbee._hub_load import hub_load
-from lilbee.app import placement
+from lilbee.app import engine_service, placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
     SYNC_REFUSALS,
@@ -111,6 +111,7 @@ from lilbee.cli.tui.widgets.fork_picker import ForkPicker, fork_points
 from lilbee.cli.tui.widgets.help_hint import HelpHint
 from lilbee.cli.tui.widgets.message import AssistantMessage, UserMessage
 from lilbee.cli.tui.widgets.model_bar import ChatModeToggle, ModelBar
+from lilbee.cli.tui.widgets.model_pick import apply_model_pick, offer_missing_engine
 from lilbee.cli.tui.widgets.slash_command_catalog import SlashCommandCatalog
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
@@ -1777,7 +1778,6 @@ class ChatScreen(Screen[None]):
     def _cmd_model(self, args: str) -> None:
         if args:
             from lilbee.catalog.formatting import display_label_for_ref
-            from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 
             def used() -> None:
                 self.app.title = msg.app_title(cfg.chat_model)
@@ -2163,6 +2163,7 @@ class ChatScreen(Screen[None]):
         self.notify(msg.FORK_DONE.format(title=strip_control_characters(fork.meta.title)))
         self._set_input("")
         self._enter_insert_mode()
+        self.offer_session_engine(fork)
 
     def _send_message(self, text: str) -> None:
         """Send a user message and stream the response, unless a turn is live."""
@@ -2303,11 +2304,40 @@ class ChatScreen(Screen[None]):
                 surface=SessionOrigin.TUI,
             )
 
-    def resume_session(self, session_id: str) -> None:
+    def resume_session(self, session_id: str) -> Session:
         """Load a saved session into the chat view, make it the active one, and focus the prompt."""
         session = self._load_session(session_id)
         self.focus_prompt()
         self.notify(msg.SESSIONS_RESUMED.format(title=strip_control_characters(session.meta.title)))
+        return session
+
+    def offer_session_engine(self, session: Session) -> None:
+        """Offer the engine that the restored model of *session* needs and lacks."""
+        model_ref = session.meta.model_ref
+        if not model_ref or model_ref != cfg.chat_model:
+            return
+        if not get_services().registry.is_installed(model_ref):
+            return
+        offer_missing_engine(
+            self.app,
+            "chat_model",
+            model_ref,
+            partial(self._keep_restored_engine, model_ref),
+            failure_hint=None,
+        )
+
+    @work(thread=True, exit_on_error=False)
+    def _keep_restored_engine(self, model_ref: str) -> None:
+        """Save the engine of the restored model and load it; the chat model is not written."""
+        try:
+            engine_service.save_pick(model_ref, WorkerRole.CHAT)
+        except engine_service.EngineNotSavedError as exc:
+            call_from_thread(self.app, self.app.notify, str(exc), severity="error")
+        except engine_service.EngineNotAppliedError as exc:
+            call_from_thread(self.app, self.app.notify, str(exc), severity="warning")
+        if (services := peek_services()) is not None:
+            services.reload_role(WorkerRole.CHAT)
+        call_from_thread(self.app, self.app.publish_settings, ["chat_model"])
 
     def _load_session(self, session_id: str) -> Session:
         """Replace the conversation with a saved session's transcript and summary."""

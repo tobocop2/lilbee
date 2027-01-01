@@ -1402,8 +1402,10 @@ class LilbeeApp(App[None]):
         chat = self.chat_screen()
         if chat is None:
             return
-        chat.resume_session(session_id)
+        session = chat.resume_session(session_id)
         self.switch_view(msg.DEFAULT_VIEW)
+        # After the switch, which pops a dialog pushed over the view.
+        chat.offer_session_engine(session)
 
     def new_chat(self) -> None:
         """Start a fresh conversation and switch to the chat view."""

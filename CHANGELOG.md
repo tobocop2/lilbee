@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+When you open a saved chat whose model needs an engine that is not installed, lilbee now asks to download it, and a pick of that model asks too. This also covers a model whose saved engine you removed: a download of that model from the catalog now asks for the engine first, and it does not download the model if you refuse. Before, lilbee set the model and offered nothing.
+
 With the Python library, a model that you set on a `Lilbee` instance now takes effect at its next call. A change that you make during a sync takes effect when the sync ends. Before, lilbee kept the earlier embedding model loaded, so a rebuild or a sync on that instance ended with an error until you made a new instance.
 
 A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
