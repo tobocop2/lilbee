@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import io
 import os
 import subprocess
 import sys
 import time
 import types
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
@@ -71,7 +73,9 @@ def slow_to_close():
 def test_last(slow_to_close):
     pass
 """
-_STALLED_TEARDOWN_OF_A_FAILED_TEST = _STALLED_TEARDOWN.replace("    pass", "    assert False")
+_STALLED_TEARDOWN_OF_A_FAILED_TEST = _STALLED_TEARDOWN.replace(
+    "    pass", "    assert '日本' == ''"
+)
 # The run goes on after each signal, so later tests clear their own dump file.
 # pthread_kill keeps the GIL and raise_signal does not. A dump that walks the stack of a
 # thread that runs meanwhile can crash the worker.
@@ -492,6 +496,8 @@ def test_a_stall_outside_any_test_ends_the_run_with_every_stack(
         # The teardown backstop of a failed test must not end the worker first.
         teardown_s=_BACKSTOP_S,
     )
+    # An ASCII locale: the dump file must take the text of any failure.
+    env |= {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
     with (tmp_path / "run.log").open("w", encoding="utf-8") as log:
         child = subprocess.Popen(
             command, stdout=log, stderr=subprocess.STDOUT, env=env, cwd=tmp_path
@@ -513,6 +519,8 @@ def test_a_stall_outside_any_test_ends_the_run_with_every_stack(
     assert returncode != 0
     controller = (dump_dir / "hang-master.txt").read_text(encoding="utf-8")
     assert "no test report for 4s after test_case.py::test_last (call)" in controller
+    # The run prints no summary, so the dump is the one place for the text of a failure.
+    assert ("日本" in controller) == ("日本" in source)
     # The main thread waits in the xdist loop and a second thread reads the worker pipe.
     assert "loop_once" in controller
     assert "_thread_receiver" in controller
@@ -627,8 +635,9 @@ def test_a_pytester_run_leaves_the_dump_files_of_the_parent_run_as_they_were(
 class _RecordedTimer:
     """Stands in for ``threading.Timer``: records its arguments and never fires."""
 
-    def __init__(self, delay: float, fn: object, args: tuple[object, ...]) -> None:
+    def __init__(self, delay: float, fn: Callable[..., None], args: tuple[object, ...]) -> None:
         self.delay = delay
+        self.fn = fn
         self.args = args
         self.cancelled = False
         self.daemon = False
@@ -665,7 +674,9 @@ def stall_recorders(watchdog: types.ModuleType, monkeypatch: pytest.MonkeyPatch)
     """Run the controller's stall arming with recorder timers instead of real ones."""
     recorders = _Recorders()
 
-    def make_timer(delay: float, fn: object, args: tuple[object, ...]) -> _RecordedTimer:
+    def make_timer(
+        delay: float, fn: Callable[..., None], args: tuple[object, ...]
+    ) -> _RecordedTimer:
         timer = _RecordedTimer(delay, fn, args)
         recorders.timers.append(timer)
         return timer
@@ -696,8 +707,10 @@ def _xdist_controller_session() -> pytest.Session:
     return types.SimpleNamespace(config=types.SimpleNamespace(pluginmanager=manager))  # type: ignore[return-value]
 
 
-def _report(nodeid: str, when: str = "call") -> pytest.TestReport:
-    return types.SimpleNamespace(nodeid=nodeid, when=when)  # type: ignore[return-value]
+def _report(nodeid: str, when: str = "call", failure: str = "") -> pytest.TestReport:
+    return types.SimpleNamespace(  # type: ignore[return-value]
+        nodeid=nodeid, when=when, failed=bool(failure), longreprtext=failure
+    )
 
 
 def test_session_start_sets_the_stall_limit_and_arms_nothing(
@@ -734,6 +747,76 @@ def test_a_report_re_arms_the_stall_timer_under_its_own_name(
     assert not second.cancelled
     assert (second.delay, second.args) == (4.0, ("test_case.py::test_a (call)",))
     assert len(stall_recorders.exit_dumps) == 2
+
+
+def _stall(watchdog: types.ModuleType, recorders: _Recorders, *reports: pytest.TestReport) -> None:
+    """Send *reports* to a controller, then let its last stall timer fire."""
+    watchdog.pytest_sessionstart(_xdist_controller_session())
+    for report in reports:
+        watchdog.pytest_runtest_logreport(report)
+    timer = recorders.timers[-1]
+    timer.fn(*timer.args)
+
+
+@pytest.mark.parametrize("when", ["setup", "call", "teardown"])
+def test_a_stalled_controller_writes_the_failures_it_holds(
+    watchdog: types.ModuleType,
+    stall_recorders: _Recorders,
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+) -> None:
+    dump = io.StringIO()
+    monkeypatch.setattr(watchdog, "_dump_handle", dump)
+    monkeypatch.setattr(watchdog, "_WORKER_DUMP_SIGNAL", None)
+    _stall(
+        watchdog,
+        stall_recorders,
+        _report("test_case.py::test_a", when, failure="E  1 is not 2"),
+        _report("test_case.py::test_b"),
+    )
+
+    assert dump.getvalue() == (
+        "no test report for 4s after test_case.py::test_b (call); dumping stacks\n"
+        f"FAILED test_case.py::test_a ({when})\nE  1 is not 2\n"
+    )
+
+
+def test_a_failed_write_does_not_cost_the_stacks_of_the_workers(
+    watchdog: types.ModuleType, stall_recorders: _Recorders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(text: str) -> None:
+        raise OSError("No space left on device")
+
+    signalled: list[tuple[int, int]] = []
+    controller = types.SimpleNamespace(children=lambda: [types.SimpleNamespace(pid=7)])
+    monkeypatch.setattr(watchdog, "_dump_handle", types.SimpleNamespace(write=full))
+    monkeypatch.setattr(watchdog, "_WORKER_DUMP_SIGNAL", 10)
+    monkeypatch.setattr(watchdog, "psutil", types.SimpleNamespace(Process=lambda: controller))
+    monkeypatch.setattr(
+        watchdog, "os", types.SimpleNamespace(kill=lambda pid, sig: signalled.append((pid, sig)))
+    )
+    with pytest.raises(OSError, match="No space left"):
+        _stall(watchdog, stall_recorders, _report("test_case.py::test_a"))
+
+    assert signalled == [(7, 10)]
+
+
+def test_a_stalled_controller_limits_the_failures_it_writes(
+    watchdog: types.ModuleType, stall_recorders: _Recorders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dump = io.StringIO()
+    monkeypatch.setattr(watchdog, "_dump_handle", dump)
+    monkeypatch.setattr(watchdog, "_WORKER_DUMP_SIGNAL", None)
+    failure = "x" * 20_000 + "the end"
+    _stall(watchdog, stall_recorders, *(_report(f"test_{n}", failure=failure) for n in range(5000)))
+
+    lines = dump.getvalue().splitlines()
+    assert "4950 earlier failures left out" in lines
+    failed = [line for line in lines if line.startswith("FAILED ")]
+    assert failed == [f"FAILED test_{n} (call)" for n in range(4950, 5000)]
+    assert lines.count("(12007 characters left out)") == 50
+    assert lines[-1].endswith("the end")
+    assert len(dump.getvalue()) < 500_000
 
 
 _CRASHED_TEST = "tests/test_case.py::test_wedged"
