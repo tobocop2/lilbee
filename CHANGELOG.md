@@ -36,6 +36,8 @@ The name of a model from HuggingFace now shows no HTML tag and no image in eithe
 
 A download by repository name no longer installs a vision projector or a DSpark drafter as a model. A repository that holds only such files is now refused. A file of this kind that an earlier version installed stays on your disk until you remove it. An installed projector is no longer offered or accepted as a chat model. A projector beside its own model works as before.
 
+Setting a model from Ollama, LM Studio or a hosted service now works when you type its name in another letter case, or with a space for a dash, and only one such name is listed. lilbee saves the name as it is listed, and setting the name that is already saved changes nothing. If your library was built under the old spelling and you switch to the listed one, lilbee asks for a rebuild.
+
 When you add a folder that holds your lilbee library, lilbee now leaves its own files out of the index: the data folder, the engine folders, the `logs` and `shards` folders, `config.toml`, `state.toml` and `sync.turn.owner.json`. The letter case in which you typed their paths does not matter. Files of these that an earlier version indexed stay in the index. To take them out, run `lilbee rebuild`, or `lilbee remove` with their names.
 
 When an agent calls `ask` over MCP, the answer uses the memories of that agent and the ones you marked shared, and a memory that lilbee saves from it belongs to the agent.
