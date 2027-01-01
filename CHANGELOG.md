@@ -22,6 +22,8 @@ When a chat model is larger than your graphics cards, lilbee now records for eac
 
 When lilbee does not serve a chat model because its context window is too small, the log no longer also says that the model will still load.
 
+Chat is now held for each change that you make in the Fleet tab or in the Fleet drawer over any view. Before, only a change in the drawer over Chat held it, and a question that you sent during another change met a fleet that was being rebuilt. The Fleet screen also refuses a second change while one runs, keeps the `rebuilding fleet…` status until the end, and then shows the new placement.
+
 Sync is much faster with a fast embedder, for example on a GPU. Before, each request to a model read the installed engines from disk several times, which took about half of a sync. 0.6.900rc1 to rc3 have this fault.
 
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".

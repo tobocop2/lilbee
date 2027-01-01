@@ -2623,18 +2623,14 @@ async def test_apply_model_change_ignores_reentry_while_swapping():
 
 
 async def test_placement_reload_holds_submit_then_releases():
-    """While the Fleet drawer reloads placement, a chat submit is held (not a 429),
-    and it's released once the reload finishes."""
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
+    """While a placement change rebuilds the fleet, a chat submit is held (not a 429),
+    and it's released once the change ends."""
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         screen = app.screen
-        screen.on_fleet_body_placement_reloading(FleetBody.PlacementReloading(True))
-        assert screen.reloading_placement is True
+        app.fleet_changing = True
         assert screen._reject_submit_when_busy() is True  # held, not sent to a warming fleet
-        screen.on_fleet_body_placement_reloading(FleetBody.PlacementReloading(False))
-        assert screen.reloading_placement is False
+        app.fleet_changing = False
         assert screen._reject_submit_when_busy() is False  # released once the reload finished
 
 
@@ -15747,11 +15743,11 @@ async def test_input_reason_says_reloading_during_a_placement_change():
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = app.screen
-        screen.reloading_placement = True
+        app.fleet_changing = True
         await pilot.pause()
         assert screen._chat_input.disabled is True
         assert screen._chat_input.placeholder == msg.CHAT_INPUT_RELOADING
-        screen.reloading_placement = False
+        app.fleet_changing = False
         await pilot.pause()
         assert screen._chat_input.placeholder == msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
 

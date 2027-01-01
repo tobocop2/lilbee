@@ -547,11 +547,18 @@ async def test_a_refused_preview_does_not_reload_over_a_running_change(
             await _toggle_device(pilot, "#dev-embed-1")
             await pilot.press("ctrl+x")
             assert await wait_until(pilot, writing.is_set, timeout=30.0)
+            notes: list[str] = []
+            notify = app.notify
+
+            def _record(message: str, **kwargs: object) -> None:
+                notes.append(message)
+                notify(message, **kwargs)  # type: ignore[arg-type]
+
+            monkeypatch.setattr(app, "notify", _record)
             await pilot.press("ctrl+r")
-            assert await wait_until(
-                pilot, lambda: len(loads) == 2 and not _reading(app), timeout=30.0
-            )
+            assert await wait_until(pilot, lambda: bool(notes), timeout=30.0)
             await pilot.pause()
+            assert len(loads) == 1
             assert _state(app) == msg.FLEET_STATE_REBUILDING
             assert "dev-embed-1" in _lit_embed_pills(app)
         finally:
@@ -659,21 +666,3 @@ async def test_a_removed_body_does_not_load_again(monkeypatch: pytest.MonkeyPatc
         body._load_again()
         await app.workers.wait_for_complete()
         assert len(loads) == before
-
-
-@pytest.mark.asyncio
-async def test_a_load_again_leaves_a_newer_change_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    loads: list[str] = []
-    monkeypatch.setattr(fbm, "get_placement", lambda: loads.append("load") or _make_view())
-    app = FleetTestApp()
-    async with app.run_test(size=(140, 44)) as pilot:
-        await wait_for_widget(pilot, app, "#dev-embed-3")
-        body = app.screen.query_one(fbm.FleetBody)
-        body.applying = True  # the next change started before the last one loaded again
-        await pilot.pause()
-        before = len(loads)
-        body._load_again()
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert len(loads) == before
-        assert _state(app) == msg.FLEET_STATE_REBUILDING

@@ -848,8 +848,7 @@ async def test_apply_error_notifies(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append((msg, k.get("severity"))))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append((msg, k.get("severity"))))
         await pilot.press("ctrl+s")
         await app.workers.wait_for_complete()
         await pilot.pause()
@@ -1286,8 +1285,7 @@ async def test_change_placement_error_notifies_the_bracketed_message(monkeypatch
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **_k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **_k: notes.append(msg))
         await pilot.press("ctrl+s")
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -1308,18 +1306,17 @@ async def test_clear_ignored_while_applying(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        body.applying = True
+        app.fleet_changing = True
         await pilot.press("ctrl+x")
         await pilot.pause()
-        body.applying = False
+        app.fleet_changing = False
 
     assert calls == []
 
 
 @pytest.mark.asyncio
 async def test_clear_worker_error_notifies(monkeypatch):
-    """An exception from set_placement(None) in _clear_worker shows a notification."""
+    """An exception from set_placement(None) during a clear shows a notification."""
     from lilbee.cli.tui.widgets import fleet_body as fbm
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
@@ -1333,8 +1330,7 @@ async def test_clear_worker_error_notifies(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append(msg))
         await pilot.press("ctrl+x")
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -1431,7 +1427,7 @@ async def test_failed_change_restores_live_view(monkeypatch):
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
         body = app.screen.query_one(FleetBody)
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append(msg))
         await _toggle_device(pilot, "#dev-embed-2")  # dirty draft
         await pilot.press("ctrl+s")
         await app.workers.wait_for_complete()
@@ -1471,7 +1467,7 @@ async def test_reload_read_error_after_a_failed_change_keeps_the_change_error(mo
         await pilot.pause()
         await app.workers.wait_for_complete()  # finish the initial load
         body = app.screen.query_one(FleetBody)
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append(msg))
         await pilot.press("ctrl+s")
         await app.workers.wait_for_complete()
         await pilot.pause()

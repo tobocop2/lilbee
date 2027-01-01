@@ -85,6 +85,7 @@ from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, ProgressEvent, UpgradePhase
 
 if TYPE_CHECKING:
+    from lilbee.app.placement import PlacementView
     from lilbee.cli.tui.screens.analyze_report import FinishedAnalysis
     from lilbee.cli.tui.screens.chat import ChatScreen
     from lilbee.cli.tui.screens.settings import SettingsScreen
@@ -339,6 +340,10 @@ class LilbeeApp(App[None]):
     chat_is_ready: reactive[bool] = reactive(True)
     embedding_is_ready: reactive[bool] = reactive(True)
 
+    # True while a placement change rebuilds the fleet. The app runs the change, so a screen
+    # or a drawer that closes does not lose its end.
+    fleet_changing: reactive[bool] = reactive(False)
+
     def __init__(self, *, initial_view: str | None = None) -> None:
         # Both terminal questions are answered once, here: resolve_term_program can
         # shell out to tmux, and get_line_filters runs per widget per repaint. The
@@ -398,6 +403,8 @@ class LilbeeApp(App[None]):
         # Writes of each model setting, so a late server answer cannot undo a newer one.
         self.ref_writes: Counter[str] = Counter()
         self.last_analysis: FinishedAnalysis | None = None
+        # The placement the last change ended with; None when it could not be read.
+        self.fleet_change_view: PlacementView | None = None
 
     def notify(
         self,
@@ -1322,6 +1329,18 @@ class LilbeeApp(App[None]):
     def action_open_chat(self) -> None:
         """Jump to Chat (c key), the counterpart to t / m for the busiest view."""
         self.switch_view(msg.DEFAULT_VIEW)
+
+    def start_fleet_change(self, change: Callable[[], None]) -> None:
+        """Run *change* in a thread; it ends the change through :meth:`end_fleet_change`."""
+        self.fleet_changing = True
+        self.run_worker(change, thread=True, exit_on_error=False, group="fleet_change")
+
+    def end_fleet_change(self, view: PlacementView | None, error: str | None) -> None:
+        """Free what the change held, and say why it failed."""
+        self.fleet_change_view = view
+        self.fleet_changing = False
+        if error is not None:
+            self.notify(error, severity="error")
 
     def _shows_placement_full_screen(self) -> bool:
         """True when the current screen hosts a FleetBody directly, not via the drawer.

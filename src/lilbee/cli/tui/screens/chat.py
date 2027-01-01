@@ -474,9 +474,6 @@ class ChatScreen(Screen[None]):
     # submit handler and disables the input so the user can't fire a prompt into a
     # half-loaded fleet; cleared when the swap worker finishes (or fails).
     swapping_model: reactive[bool] = reactive(False)
-    # True while a placement apply/clear reloads the fleet (from the Fleet drawer);
-    # holds chat submissions so they don't race the reload.
-    reloading_placement: reactive[bool] = reactive(False)
     # The first engine load of the session: loading holds prompts (commands still run),
     # failed shows the failure until the next prompt restarts the engine. Never set again
     # after the first load, so an idle unload or a remote model leaves the box alone.
@@ -594,7 +591,6 @@ class ChatScreen(Screen[None]):
         # Which conversation _history holds; bumped under _history_lock whenever
         # it is replaced, so a turn's late fold can tell it no longer applies.
         self._conversation_generation = 0
-        self._placement_reloads = 0  # placement changes that hold submissions
         # The saved session this conversation persists to. None until the first
         # user turn creates one; reset to None on /clear so the next turn opens a
         # fresh session.
@@ -700,6 +696,7 @@ class ChatScreen(Screen[None]):
         # the app on the catalog and the user navigated here without a model.
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
         self.watch(self.app, "embedding_is_ready", self._on_embedding_ready_changed, init=True)
+        self.watch(self.app, "fleet_changing", self._on_fleet_changing, init=True)
         self._begin_first_engine_load()
 
     def _begin_first_engine_load(self) -> None:
@@ -1010,7 +1007,7 @@ class ChatScreen(Screen[None]):
         if self.swapping_model:
             self.notify(msg.CHAT_MODEL_SWITCHING, severity="warning", timeout=3)
             return True
-        if self.reloading_placement:
+        if self.app.fleet_changing:
             self.notify(msg.FLEET_RELOADING, severity="warning", timeout=3)
             return True
         if self.streaming and not runs_while_streaming(self._slash_name(text)):
@@ -3127,7 +3124,7 @@ class ChatScreen(Screen[None]):
         longer mounted.
         """
         no_model = not self.app.chat_is_ready
-        busy = self.swapping_model or self.reloading_placement
+        busy = self.swapping_model or self.app.fleet_changing
         with contextlib.suppress(NoMatches):
             inp = self._chat_input
             inp.disabled = busy
@@ -3139,7 +3136,7 @@ class ChatScreen(Screen[None]):
                 inp.placeholder = msg.CHAT_INPUT_SWITCHING.format(
                     name=display_label_for_ref(cfg.chat_model)
                 )
-            elif self.reloading_placement:
+            elif self.app.fleet_changing:
                 inp.placeholder = msg.CHAT_INPUT_RELOADING
             elif self.engine_load is _EngineLoad.LOADING:
                 inp.placeholder = msg.CHAT_INPUT_ENGINE_LOADING
@@ -3153,21 +3150,17 @@ class ChatScreen(Screen[None]):
     def watch_swapping_model(self, swapping: bool) -> None:
         self._apply_input_busy_state()
 
-    def watch_reloading_placement(self, reloading: bool) -> None:
-        self._apply_input_busy_state()
-
     def watch_engine_load(self, load: _EngineLoad) -> None:
         self._apply_input_busy_state()
 
-    def on_fleet_body_placement_reloading(self, event: FleetBody.PlacementReloading) -> None:
-        """Hold chat submissions while the Fleet drawer reloads the fleet.
+    def _on_fleet_changing(self, changing: bool) -> None:
+        """Hold chat submissions while a placement change rebuilds the fleet.
 
-        When the drawer gives the focus back to its own control at the end, the
-        input does not take it first.
+        A Fleet drawer that gives the focus back to its own control keeps the
+        input from taking it first.
         """
-        self._placement_reloads += 1 if event.active else -1
-        self.set_reactive(ChatScreen.reloading_placement, self._placement_reloads > 0)
-        self._apply_input_busy_state(refocus=not event.restores_focus)
+        restores = any(body.restores_focus for body in self.query(FleetBody))
+        self._apply_input_busy_state(refocus=not restores)
 
     @work(thread=True, name=_MODEL_SWAP_WORKER, exit_on_error=False)
     def _reload_chat_model_worker(self) -> None:
