@@ -17,6 +17,7 @@ from typing import Any, cast
 
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME
 from lilbee.core.client_text import for_client
+from lilbee.core.config import Config
 from lilbee.core.config.enums import KV_CACHE_TYPE_BYTES, KvCacheType
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import (
@@ -26,6 +27,7 @@ from lilbee.providers.fleet.adapters import (
     override_tensor_value,
 )
 from lilbee.providers.fleet.binary import resolve_gguf_parser
+from lilbee.providers.fleet.devices import MIB
 from lilbee.providers.fleet.proc import run_bounded
 from lilbee.providers.gguf_meta import (
     parser_run_failed,
@@ -118,16 +120,38 @@ _PARSE_KILL_WAIT_S = 5.0
 _CACHE_SIZE = 256
 
 # The free memory llama-server's own fit leaves on a card when ``--fit-target`` is not given.
-_ENGINE_FIT_MARGIN_MIB = 1024
+ENGINE_FIT_MARGIN_MIB = 1024
+_DEFAULT_USABLE_SHARE: float = Config.model_fields["usable_vram_fraction"].default
 
 
-def fit_target_mib(reserved_bytes: int = 0) -> int:
-    """MiB the engine's fit leaves free on a card, given *reserved_bytes* of later roles on it.
+def share_kept_free(card_bytes: int) -> float:
+    """Bytes a usable share below the default keeps free on a card of *card_bytes*, else 0.
+
+    It reads the size of the card, never its free memory, so each reload gives the same figure.
+    """
+    share = usable_vram_fraction()
+    return (1 - share) * card_bytes if share < _DEFAULT_USABLE_SHARE else 0.0
+
+
+def usable_bytes(free_bytes: float, card_bytes: int) -> float:
+    """Bytes placement may charge of the *free_bytes* of a card of *card_bytes*."""
+    kept_free = free_bytes - share_kept_free(card_bytes)
+    return max(0.0, min(free_bytes * usable_vram_fraction(), kept_free))
+
+
+def free_bytes_for(usable: float, card_bytes: int) -> float:
+    """The free bytes of a card of *card_bytes* for which :func:`usable_bytes` is *usable*."""
+    return max(usable / usable_vram_fraction(), usable + share_kept_free(card_bytes))
+
+
+def fit_target_mib(card_bytes: int, reserved_bytes: int = 0) -> int:
+    """MiB the engine's fit leaves free on a card of *card_bytes*, given what later roles reserve.
 
     The launch passes it as ``--fit-target``; placement reads it with no reserve as the margin
     a fit-placed chat leaves, so the two cannot drift.
     """
-    return _ENGINE_FIT_MARGIN_MIB + -(-reserved_bytes // (1024 * 1024))
+    kept = max(ENGINE_FIT_MARGIN_MIB, math.ceil(share_kept_free(card_bytes) / MIB))
+    return kept + math.ceil(reserved_bytes / MIB)
 
 
 def usable_vram_fraction() -> float:

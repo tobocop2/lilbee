@@ -426,6 +426,7 @@ def plan_beside_a_tenant(
     free: int,
     spec: str | None,
     embed: int = GIB,
+    share: float = 0.9,
 ):
     """Plan a 1 GiB chat and an *embed* of this size on a card with *free* bytes left."""
     prepare_host(
@@ -434,6 +435,7 @@ def plan_beside_a_tenant(
     for name, size in (("chat.gguf", GIB), ("embed.gguf", embed)):
         state_size(tmp_path / name, size)
     monkeypatch.setattr(cfg, "placement", spec)
+    monkeypatch.setattr(cfg, "usable_vram_fraction", share)
     binary = tmp_path / "engine-server"
     binary.write_text("", encoding="utf-8")
     engines = dict.fromkeys(WorkerRole, _CardWithATenant(binary, free))
@@ -529,6 +531,30 @@ class TestAnotherProcessHoldsTheCard:
         assert plan.refused_roles[WorkerRole.CHAT].endswith(
             f"The embed model {EMBED_REF} (1.0 GiB) and another process (8.0 GiB) hold the rest."
         )
+
+    @pytest.mark.parametrize(
+        ("spec", "embed", "remedy"),
+        [
+            pytest.param(
+                PIN_BOTH_AND_CPU_RERANK,
+                1536 * MIB,
+                "Use a smaller embed model, or set the target of one of these models to cpu.",
+                id="pins-charge-the-share-of-the-free-memory",
+            ),
+            pytest.param(
+                None,
+                512 * MIB,
+                "Use a smaller model, or set its target to cpu.",
+                id="the-auto-plan-charges-the-share-of-the-card",
+            ),
+        ],
+    )
+    def test_the_remedy_below_the_default_share_is_one_that_helps(
+        self, tmp_path, monkeypatch, spec, embed, remedy
+    ) -> None:
+        # Half of 4.75 GiB free is 2.375 for pins; less 4 GiB kept is 0.75 for the auto plan.
+        plan = plan_beside_a_tenant(monkeypatch, tmp_path, 4864 * MIB, spec, embed, share=0.5)
+        assert remedy in plan.refused_roles[WorkerRole.CHAT]
 
     def test_a_card_with_no_tenant_names_no_process(self, tmp_path, monkeypatch) -> None:
         plan = plan_beside_a_tenant(monkeypatch, tmp_path, 8 * GIB, None, embed=8 * GIB)

@@ -121,7 +121,12 @@ from lilbee.providers.fleet.read_rate import measured_read_rate
 from lilbee.providers.fleet.readback import device_label
 from lilbee.providers.fleet.replicas import resolve_replica_count
 from lilbee.providers.fleet.rerank_pair import RerankPair, rerank_pair_from_meta
-from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
+from lilbee.providers.fleet.vram import (
+    ENGINE_FIT_MARGIN_MIB,
+    fit_target_mib,
+    usable_bytes,
+    usable_vram_fraction,
+)
 from lilbee.providers.gguf_meta import (
     declares_vision_config,
     needs_sidecar_projector,
@@ -2596,7 +2601,7 @@ def _reservation_past_the_card(
         device: charged[WorkerRole.CHAT] * weight // sum(weights)
         for device, weight in zip(chat.devices, weights, strict=True)
     }
-    margin = fit_target_mib() * MIB
+    margin = ENGINE_FIT_MARGIN_MIB * MIB
 
     def short(device: int) -> bool:
         needed = chat_by_device.get(device, 0) + reserved_by_device.get(device, 0) + margin
@@ -2652,13 +2657,15 @@ def _chat_fit_target_mib(
 ) -> tuple[int, ...]:
     """Memory, in MiB, the engine's fit leaves free on each of chat's cards.
 
-    The engine's own margin plus what *reserved* holds on the card for roles
-    that load after chat. Empty for an engine without ``--fit-target`` and on
+    What :func:`fit_target_mib` keeps of the card plus what *reserved* holds on it for
+    roles that load after chat. Empty for an engine without ``--fit-target`` and on
     shared memory, where a layer moved off the device frees nothing.
     """
     if any(device.unified for device in chosen) or not engine.supports_fit_target(binary):
         return ()
-    return tuple(fit_target_mib(reserved.get(device.index, 0)) for device in chosen)
+    return tuple(
+        fit_target_mib(device.total_bytes, reserved.get(device.index, 0)) for device in chosen
+    )
 
 
 def _moe_cache_mib(
@@ -2677,10 +2684,10 @@ def _moe_cache_mib(
     if device is None or device.unified or request.target is not RoleTarget.GPU:
         return None
     spare = (
-        int(device.free_bytes * usable_vram_fraction())
+        int(usable_bytes(device.free_bytes, device.total_bytes))
         - est_vram_bytes
         - held_bytes
-        - fit_target_mib() * MIB
+        - ENGINE_FIT_MARGIN_MIB * MIB
     )
     return spare // MIB if spare >= MIB else None
 
@@ -4540,6 +4547,11 @@ def _device_capacity(devices: list[FleetDevice], charge_against_free: bool) -> d
     return {d.index: min(d.total_bytes, d.free_bytes) for d in devices}
 
 
+def _card_sizes(devices: Iterable[FleetDevice]) -> dict[int, int]:
+    """Each card's total bytes, keyed by device index."""
+    return {d.index: d.total_bytes for d in devices}
+
+
 def _held_outside(devices: Iterable[FleetDevice], capacity: Mapping[int, int]) -> dict[int, int]:
     """What other processes hold of each card: its total less the *capacity* to charge."""
     return {
@@ -4772,6 +4784,7 @@ def _auto_placement(
         chat_ctx_fit=chat_ctx_fit,
         chat_ctx_target=chat_ctx_target,
         budget_basis={d.index: _budget_basis(d) for d in devices if d.index in cards},
+        card_sizes=_card_sizes(devices),
         refuse_oversize=refuse_oversize,
     )
     held_back = tuple(model.role for model in inputs if model.role in unpinnable)
@@ -5569,8 +5582,9 @@ def _unplaceable_reasons(
     charges = {model.role: model.est_vram_bytes for model in inputs}
     only = {model.role: model.cards for model in inputs if model.cards}
     on_cards = [role for role in placement.unplaceable_roles if role in charges]
+    sizes = _card_sizes(devices)
     fits_alone = (
-        _roles_that_fit_alone(on_cards, model_refs, engines, inputs, capacity)
+        _roles_that_fit_alone(on_cards, model_refs, engines, inputs, capacity, sizes)
         if unified_budget is None
         else set()
     )
@@ -5581,9 +5595,13 @@ def _unplaceable_reasons(
     )
     for role in placement.unplaceable_roles:
         mine = only.get(role)
-        largest_usable = (
-            max((size for idx, size in capacity.items() if not mine or idx in mine), default=0)
-            * usable_vram_fraction()
+        largest_usable = max(
+            (
+                usable_bytes(room, sizes[idx])
+                for idx, room in capacity.items()
+                if not mine or idx in mine
+            ),
+            default=0.0,
         )
         room = max(
             (left for idx, left in placement.room_left.items() if not mine or idx in mine),
@@ -5664,6 +5682,7 @@ def _roles_that_fit_alone(
     engines: Mapping[WorkerRole, EngineAdapter],
     inputs: list[ModelPlacementInput],
     capacity: dict[int, int],
+    card_sizes: Mapping[int, int],
 ) -> set[WorkerRole]:
     """The roles of *roles* that empty cards would serve, alone or split."""
     estimate_peak = _peak_estimator(model_refs, engines)
@@ -5675,6 +5694,7 @@ def _roles_that_fit_alone(
             [by_role[role]],
             list(capacity.items()),
             estimate_peak=estimate_peak,
+            card_sizes=card_sizes,
             refuse_oversize=True,
         ).unplaceable_roles
     }
@@ -6060,6 +6080,7 @@ def _launches_and_refusals(
                     holders=holders,
                     outside=_held_outside(by_index.values(), capacity).get(device, 0),
                     cards=len(by_index),
+                    alone=usable_bytes(capacity[device], by_index[device].total_bytes),
                 )
                 or reason
             )

@@ -207,7 +207,12 @@ flowchart LR
   architecture holds. **llama-server's own fit places the layers** (`--n-gpu-layers -1`):
   lilbee keeps the window, the slot count and the cross-card placement, and sends
   `--fit-target` per card: the engine's own 1024 MiB margin plus the memory held for the
-  roles that load after chat on that card (vision, which warms on the first OCR). Embed
+  roles that load after chat on that card (vision, which warms on the first OCR). Below
+  the default `usable_vram_fraction` the margin is at least the excluded share of the
+  card's **total** memory (`vram.share_kept_free`), and the automatic plan charges each
+  card by the same figure (`vram.usable_bytes`). A pin is charged the share of the free
+  memory. The total does not change while the fleet runs, so a reload gives the same
+  argument and does not restart a chat that it does not concern. Embed
   and rerank warm before chat, so the card's free memory already excludes them when the
   fit runs. When full offload leaves KV room for less than a grounded
   prompt (`planning.fit_chat_ctx`), the window is raised to the smallest one that answers
