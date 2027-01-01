@@ -594,6 +594,7 @@ class ChatScreen(Screen[None]):
         # Which conversation _history holds; bumped under _history_lock whenever
         # it is replaced, so a turn's late fold can tell it no longer applies.
         self._conversation_generation = 0
+        self._placement_reloads = 0  # placement changes that hold submissions
         # The saved session this conversation persists to. None until the first
         # user turn creates one; reset to None on /clear so the next turn opens a
         # fresh session.
@@ -3155,7 +3156,8 @@ class ChatScreen(Screen[None]):
         When the drawer gives the focus back to its own control at the end, the
         input does not take it first.
         """
-        self.set_reactive(ChatScreen.reloading_placement, event.active)
+        self._placement_reloads += 1 if event.active else -1
+        self.set_reactive(ChatScreen.reloading_placement, self._placement_reloads > 0)
         self._apply_input_busy_state(refocus=not event.restores_focus)
 
     @work(thread=True, name=_MODEL_SWAP_WORKER, exit_on_error=False)

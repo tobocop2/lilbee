@@ -22,6 +22,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.reactive import reactive
+from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Label, Static
 
@@ -409,6 +410,7 @@ class FleetBody(MountWhenAttached, Widget):
         self._gpu_note: Label | None = None
         self._pager: Horizontal | None = None
         self._refocus_id: str | None = None
+        self._host: Screen[object] | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
             _CMD_PREVIEW: self.action_preview,
             _CMD_APPLY: self.action_apply,
@@ -424,11 +426,16 @@ class FleetBody(MountWhenAttached, Widget):
         the focused control is kept and focus goes back to it when the change ends.
         """
         if applying:
+            self._host = self.screen
             focused = self.app.focused
             if focused is not None and self in focused.ancestors:
                 self._refocus_id = focused.id or _CMD_APPLY
-        restores_focus = not applying and self._refocus_id is not None
-        self.post_message(self.PlacementReloading(applying, restores_focus=restores_focus))
+        restores_focus = not applying and self.is_attached and self._refocus_id is not None
+        # The screen, not this body: a drawer closed during a change still ends its hold.
+        if self._host is not None:
+            self._host.post_message(
+                self.PlacementReloading(applying, restores_focus=restores_focus)
+            )
         with contextlib.suppress(NoMatches):
             self.query_one(_EDITOR_ID, Vertical).disabled = applying
         if applying:
@@ -1081,9 +1088,11 @@ class FleetBody(MountWhenAttached, Widget):
             call_from_thread(self, self._render_saved, view)
         except Exception as exc:
             error = error or str(exc)
+        # A closed drawer's body reaches no app from a thread; the screen that hosted it does.
+        host = self._host or self
         if error is not None:
-            call_from_thread(self, self.notify, error, severity="error")
-        call_from_thread(self, setattr, self, "applying", False)
+            call_from_thread(host, self.notify, error, severity="error")
+        call_from_thread(host, setattr, self, "applying", False)
         if view is None:
             call_from_thread(self, self._load_again)
 

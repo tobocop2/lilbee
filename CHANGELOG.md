@@ -14,6 +14,8 @@ On a terminal 80 columns wide, the status line at the bottom is no longer cut in
 
 The terminal app now shows the warning about low free memory once for each model. Before, it could show the same warning twice.
 
+Chat no longer stays held after you close the Fleet drawer while Apply or Auto rebuilds the fleet. Before, the chat box stayed disabled with `Reloading the engine · one moment…` after the rebuild ended. A drawer that you open again during the rebuild no longer frees chat early, and a change that fails after you close the drawer now shows its error.
+
 On the Fleet screen, a preview or a load that ends while Apply or Auto still rebuilds the fleet no longer draws over the screen. Before, the rows showed old or previewed values and the `rebuilding fleet…` status went away. A change that fails and cannot read the placement now loads the screen again instead of leaving that status there.
 
 A removal or a wiki build that you stop, for example with Ctrl+C or `kill`, now ends its write before lilbee exits. While another lilbee is writing, a removal that you stop, or a wiki build that you `kill`, gives up its wait at once. Before, the stop could cut a removal, and the next sync brought the removed files back. It could also leave a wiki page half written.
