@@ -723,12 +723,14 @@ Each agent's memories are namespaced by an owner like `agent:opencode`.
 lilbee derives the agent id from the MCP client name when it can, but pin it
 explicitly so it stays stable across sessions and clients. A name
 with signs, accents or letters of another alphabet also gets a short code at its
-end, so "Café" and "caf" have different owners.
+end, so "Café" and "caf" have different owners. Upper and lower case count in
+such a name, so "Café" and "CAFÉ" have different owners too.
 
 These agents share memories:
 
-- Agents whose names differ only in upper and lower case, or in a space, a dot, a
-  hyphen or an underscore between two words.
+- Agents whose names are words of English letters and digits, and differ only in
+  upper and lower case, or in the space, dot, hyphen or underscore between two
+  words.
 - Agents that give no name. They have one owner, so each can read and delete the
   memories of the others, and `memory_max_per_owner` counts them together.
 - Agents that shared an owner in an earlier version. They still share the memories
