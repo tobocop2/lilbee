@@ -10,6 +10,7 @@ from lilbee.core.remedy import Step, remedy
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.core.vectors import Vector
 from lilbee.modelhub.install_state import InstallState, install_state
+from lilbee.modelhub.model_availability import require_available_model
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import (
     EmbeddingModelChangedError,
@@ -19,6 +20,7 @@ from lilbee.providers.base import (
 )
 from lilbee.providers.local_servers import local_server_for_key
 from lilbee.providers.model_ref import ProviderModelRef, listing_contains, parse_model_ref
+from lilbee.providers.roles import WorkerRole
 from lilbee.providers.truncation import note_char_cut
 from lilbee.retrieval.embedding_profiles import EmbeddingProfile, resolve_embedding_profile
 from lilbee.runtime.progress import DetailedProgressCallback, EmbedEvent, EventType, noop_callback
@@ -26,8 +28,12 @@ from lilbee.runtime.progress import DetailedProgressCallback, EmbedEvent, EventT
 log = logging.getLogger(__name__)
 
 
-def _remote_sees_model(ref: ProviderModelRef, provider: LLMProvider) -> bool:
+def _remote_sees_model(model: str, ref: ProviderModelRef, provider: LLMProvider) -> bool:
     try:
+        if ref.is_api or ref.is_preset:
+            # Raises for a model that a set would refuse.
+            require_available_model(model, WorkerRole.EMBED, provider)
+            return True
         available = provider.list_models(server=local_server_for_key(ref.provider))
     except Exception:
         log.debug("provider list_models failed during availability check", exc_info=True)
@@ -56,7 +62,7 @@ def is_model_available(model: str, provider: LLMProvider) -> bool:
         ref = parse_model_ref(model)
     except ValueError:  # a name with no server prefix names no model
         return False
-    if _remote_sees_model(ref, provider):
+    if _remote_sees_model(model, ref, provider):
         return True
     if ref.is_remote:
         return False

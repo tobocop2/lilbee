@@ -93,6 +93,13 @@ def _skips_catalog_check(ref: str, *, allow_bypass: bool) -> bool:
     return allow_bypass and _model_task_validation_bypassed()
 
 
+def needs_server_check(ref: str) -> bool:
+    """Whether only a model server or a provider can say that *ref* is a model."""
+    if not ref.strip() or _is_registry_ref(ref):
+        return False
+    return not _model_task_validation_bypassed()
+
+
 def _canonical_pick_ref(ref: str, entry: CatalogModel, want: ModelTask) -> str:
     """Role-check a current pick and choose the canonical ref to persist."""
     if entry.task != want:

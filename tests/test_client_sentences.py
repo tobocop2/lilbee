@@ -61,7 +61,7 @@ from lilbee.crawler.models import CrawlLogin
 from lilbee.crawler.task import make_progress_updater
 from lilbee.data.extract.chunk import ChunkLimitError, EmbedWindowError
 from lilbee.data.store.types import EmbeddingEngineChangedError, EmbeddingModelMismatchError
-from lilbee.modelhub import role_validator
+from lilbee.modelhub import model_availability, role_validator
 from lilbee.modelhub.model_manager import types as manager_types
 from lilbee.modelhub.model_manager.core import ModelManager
 from lilbee.modelhub.registry import ModelRegistry
@@ -847,8 +847,10 @@ class TestReplies:
         assert (reply.model, reply.warnings) == ("m", [_SHOWN])
 
     def test_a_model_that_a_server_refuses(self, monkeypatch) -> None:
-        monkeypatch.setattr(models_handler, "added_server_ref", lambda _model: object())
-        monkeypatch.setattr(models_handler, "server_refusal", lambda *_a: "it is off")
+        monkeypatch.setattr(model_availability, "added_server_ref", lambda _model: object())
+        monkeypatch.setattr(model_availability, "server_refusal", lambda *_a: "it is off")
+        held = SimpleNamespace(provider=None)
+        monkeypatch.setattr(models_handler, "get_services", lambda: held)
 
         error = _refused(lambda: models_handler._require_model_available("org/repo"))
 

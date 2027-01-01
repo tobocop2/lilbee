@@ -24,6 +24,7 @@ from lilbee.app.engine_choice import (
 )
 from lilbee.app.settings_map import CHUNK_LIMIT_KEY, SETTINGS_MAP, SettingDef, SettingGroup
 from lilbee.catalog.hf_client import is_hf_token_sendable
+from lilbee.catalog.refs import canonical_ref
 from lilbee.config_meta import (
     MODEL_ROLE_FIELDS,
     PUBLIC_CONFIG_FIELDS,
@@ -67,6 +68,7 @@ from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.providers.base import is_header_safe
+from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.model_ref import canonical_model_ref, parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
@@ -469,6 +471,29 @@ def _coerce_value(key: str, value: Any) -> Any:
     return checked_write(key, value)
 
 
+def _listed_model_refs(updates: dict[str, Any]) -> dict[str, Any]:
+    """*updates* with each new server model checked and spelled as its server lists it.
+
+    Asks the server, so it runs before the settings lock is taken.
+    """
+    # heavy: role_validator pulls catalog + modelhub transitively (~300 ms)
+    from lilbee.app.services import get_services
+    from lilbee.modelhub.model_availability import require_available_model
+    from lilbee.modelhub.role_validator import needs_server_check
+
+    listed = dict(updates)
+    for key in MODEL_FIELD_TO_ROLE.keys() & updates.keys():
+        ref = updates[key]
+        if not isinstance(ref, str) or not needs_server_check(ref):
+            continue
+        # A set of the stored name asks no server; a refused engine has its own text.
+        if canonical_ref(ref) == getattr(cfg, key) or model_field_refusal(key, ref):
+            continue
+        provider = get_services().provider
+        listed[key] = require_available_model(ref, MODEL_FIELD_TO_ROLE[key], provider)
+    return listed
+
+
 def _set_each(config: Config, values: Mapping[str, Any]) -> None:
     for key in values:
         setattr(config, key, values[key])
@@ -704,6 +729,7 @@ def apply_settings_update(
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
     """
+    updates = _listed_model_refs(updates) if allow_model_roles else updates
     with _settings_transaction() as txn:
         if not allow_model_roles:
             _refuse_model_roles(updates)

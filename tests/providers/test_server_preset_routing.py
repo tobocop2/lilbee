@@ -15,6 +15,7 @@ import pytest
 from lilbee.app import presets
 from lilbee.core import blocked_networks, settings
 from lilbee.core.config import Config, cfg
+from lilbee.modelhub.model_availability import _resolve_via_parse, _resolve_via_provider_key
 from lilbee.modelhub.model_manager.core import _prefixed_source
 from lilbee.modelhub.role_validator import _is_registry_ref
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
@@ -41,11 +42,7 @@ from lilbee.providers.server_registry import (
     route_for,
 )
 from lilbee.providers.serving import routes_native
-from lilbee.server.handlers.models import (
-    _require_model_available,
-    _resolve_via_parse,
-    _resolve_via_provider_key,
-)
+from lilbee.server.handlers.models import _require_model_available
 from tests import _fake_sdk as fakes
 
 _DENIED = PermissionError(errno.EACCES, "Permission denied")
