@@ -112,7 +112,7 @@ async def _aim_at_mark(pilot, grid: ModelGrid) -> Offset:
 async def test_a_card_at_rest_has_no_mark_and_hover_shows_it_without_moving_anything() -> None:
     app = _GridHost([_row(LONG_NAME), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
-        await pilot.pause()
+        await laid_out(pilot, app.grid)
         resting = _grid_text(app.grid)
         assert not any(MARK in line for line in resting)
 
@@ -130,6 +130,7 @@ async def test_a_card_at_rest_has_no_mark_and_hover_shows_it_without_moving_anyt
 async def test_the_mark_leaves_with_the_mouse() -> None:
     app = _GridHost([_row("first"), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         await pilot.hover(app.grid, offset=CARD_AT)
         await pilot.hover(offset=(90, 25))
         assert not any(MARK in line for line in _grid_text(app.grid))
@@ -139,6 +140,7 @@ async def test_the_mark_leaves_with_the_mouse() -> None:
 async def test_a_wheel_turn_drops_the_hover_mark(wheel: str) -> None:
     app = _GridHost([_row("first")])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         await pilot.hover(app.grid, offset=CARD_AT)
         getattr(app.grid, wheel)()
         assert not any(MARK in line for line in _grid_text(app.grid))
@@ -147,8 +149,9 @@ async def test_a_wheel_turn_drops_the_hover_mark(wheel: str) -> None:
 async def test_the_selected_card_shows_the_mark_and_an_installed_one_names_both_keys() -> None:
     app = _GridHost([_row("first", installed=True)])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         app.grid.focus()
-        await pilot.pause()
+        await wait_until(pilot, lambda: MARK in "".join(_grid_text(app.grid)), timeout=10)
         text = "".join(_grid_text(app.grid))
         assert MARK in text
         assert msg.CATALOG_INSTALLED_INFO_HINT in text
@@ -196,6 +199,7 @@ async def test_a_double_click_elsewhere_on_the_card_still_installs() -> None:
 async def test_the_tooltip_shows_only_over_the_mark() -> None:
     app = _GridHost([_row("first")])
     async with app.run_test(size=(100, 30)) as pilot:
+        await laid_out(pilot, app.grid)
         await pilot.hover(app.grid, offset=MARK_AT)
         assert app.grid.tooltip == msg.CATALOG_INFO_TOOLTIP
         await pilot.hover(app.grid, offset=CARD_AT)
@@ -294,6 +298,9 @@ async def test_the_list_mark_leaves_with_the_wheel_or_the_mouse(wheel: str) -> N
 async def test_the_highlighted_row_shows_the_mark() -> None:
     app = _ListHost([_row("first"), _row("second")])
     async with app.run_test(size=(100, 30)) as pilot:
+        assert await wait_until(
+            pilot, lambda: any("second" in line for line in _list_text(app.list)), timeout=10
+        )
         app.list.focus()
         await pilot.press("end")
         assert MARK in _list_text(app.list)[_line_of(app.list, "second")]
@@ -429,12 +436,19 @@ async def test_the_footer_names_the_info_key(
     async with _CatalogHost().run_test(size=(width, 40)) as pilot:
         await _focused_card(pilot)
         await pilot.press(*view)
-        await pilot.pause()
+        screen = pilot.app.screen
+        if view:
+            assert await wait_until(
+                pilot, lambda: isinstance(screen.focused, ModelList), timeout=10
+            )
+        footer = screen.query_one("Footer")
+
+        def drawn() -> list:
+            return [k for k in footer.query("FooterKey") if k.key == "i" and k.region.width > 0]
+
+        assert await wait_until(pilot, lambda: bool(drawn()), timeout=10.0)
         assert "i" in shown_footer_keys(pilot.app)
-        footer = pilot.app.screen.query_one("Footer")
-        keys = [key for key in footer.query("FooterKey") if key.key == "i"]
-        assert keys[0].region.right <= width
-        assert keys[0].region.width > 0
+        assert drawn()[0].region.right <= width
 
 
 async def test_a_click_on_a_card_mark_opens_the_details(_no_listing) -> None:
