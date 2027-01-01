@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
 import sys
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from typing import Any
 
@@ -50,10 +51,11 @@ def _groups_of(path: str) -> set[str]:
         (".github/workflows/release.yml", {"workflows"}),
         (".github/release-cells.yml", {"workflows"}),
         (".github/actions/ollama-up/action.yml", {"workflows"}),
-        (".github/actions/tessdata-cache/action.yml", {"code", "workflows"}),
-        (".github/workflows/ci.yml", {"code", "flake", "workflows"}),
+        (".github/actions/tessdata-cache/action.yml", {"code", "platform", "workflows"}),
+        (".github/workflows/ci.yml", {"code", "flake", "platform", "workflows"}),
         (".github/workflows/build-multigpu.yml", {"engine", "workflows"}),
-        ("src/lilbee/app/release_check.py", {"code"}),
+        ("src/lilbee/runtime/lock.py", {"code", "platform"}),
+        ("src/lilbee/retrieval/embedder.py", {"code"}),
         ("README.md", set()),
     ],
 )
@@ -132,7 +134,7 @@ def test_the_workflow_tests_recipe_is_the_pytest_run_alone() -> None:
     assert recipe == "\tuv run pytest -v $(XDIST) $(WORKFLOW_TESTS)\n"
 
 
-_OUTPUTS = ("code", "flake", "engine", "workflows")
+_OUTPUTS = ("code", "flake", "engine", "workflows", "full")
 _OUTPUT_TEST = re.compile(r"needs\.changes\.outputs\.(\w+) (==|!=) 'true'")
 # A condition with one of these starts its job even when a needed job did not run.
 _IGNORES_NEEDS = ("!cancelled()", "always()")
@@ -204,3 +206,272 @@ def test_a_workflow_change_runs_every_test_that_reads_the_folder() -> None:
     readers = _readers()
     assert "tests/test_ci_draft_gate.py" in readers
     assert readers - selected == set()
+
+
+_FULL_SHARDS = {
+    *(
+        (os, py, n)
+        for os, last in (("ubuntu-latest", 3), ("windows-latest", 4))
+        for py in ("3.11", "3.12", "3.13")
+        for n in range(1, last + 1)
+        if (os, py) != ("windows-latest", "3.11")
+    ),
+    *(("macos-latest", py, n) for py in ("3.12", "3.13") for n in (1, 2)),
+}
+_PR_SHARDS = {
+    *(("ubuntu-latest", "3.12", n) for n in (1, 2, 3)),
+    *(("windows-latest", "3.12", n) for n in (1, 2, 3, 4)),
+}
+_CELLS = {
+    "full": {
+        "test-shard": _FULL_SHARDS,
+        "coverage": {(os, py) for os, py, _ in _FULL_SHARDS},
+        "integration": {
+            (os, py)
+            for os in ("ubuntu-22.04", "macos-latest", "windows-latest")
+            for py in ("3.11", "3.12", "3.13")
+        },
+    },
+    "small": {
+        "test-shard": _PR_SHARDS,
+        "coverage": {("ubuntu-latest", "3.12"), ("windows-latest", "3.12")},
+        "integration": {("ubuntu-22.04", "3.12"), ("windows-latest", "3.12")},
+    },
+}
+_CODE_JOBS = {
+    "lint",
+    "shell",
+    "npm-launcher",
+    "claude-plugin",
+    "fuzz-smoke",
+    "e2e-recorded",
+    "test-shard",
+    "coverage",
+    "integration",
+}
+
+
+def _evaluate(expression: str, context: dict[str, str]) -> Any:
+    """The value of a workflow expression made of names, ==, !=, &&, || and fromJSON."""
+    text = expression.strip().removeprefix("${{").removesuffix("}}")
+    for name, value in context.items():
+        text = text.replace(name, repr(value))
+    text = text.replace("&&", " and ").replace("||", " or ").replace("fromJSON", "loads")
+    return eval(text.strip(), {"__builtins__": {}, "loads": json.loads})  # noqa: S307
+
+
+def _outputs(event: str, files: list[str] | None) -> dict[str, str]:
+    """The outputs of the ``changes`` job. *files* is None when no diff was read."""
+    groups = set().union(*(_groups_of(path) for path in files)) if files is not None else None
+    context = {"github.event_name": event}
+    for name in _groups():
+        found = "" if groups is None else str(name in groups).lower()
+        context[f"steps.filter.outputs.{name}"] = found
+    return {
+        name: str(_evaluate(value, context)).lower()
+        for name, value in _jobs()["changes"]["outputs"].items()
+    }
+
+
+def _cells(job: str, outputs: dict[str, str]) -> set[tuple[Any, ...]]:
+    """The matrix cells of *job*, expanded as GitHub expands the axes and excludes."""
+    matrix = dict(_jobs()[job]["strategy"]["matrix"])
+    excludes = matrix.pop("exclude", [])
+    includes = matrix.pop("include", [])
+    context = {"needs.changes.outputs.full": outputs["full"]}
+    axes = {
+        name: _evaluate(values, context) if isinstance(values, str) else values
+        for name, values in matrix.items()
+    }
+    combos = [dict(zip(axes, values, strict=True)) for values in product(*axes.values())]
+    kept = [c for c in combos if not any(rule.items() <= c.items() for rule in excludes)]
+    for extra in includes:
+        shared = {name: value for name, value in extra.items() if name in axes}
+        # GitHub adds a cell for an include that fits no combination.
+        assert any(shared.items() <= combo.items() for combo in kept), extra
+    return {tuple(combo.values()) for combo in kept}
+
+
+@pytest.mark.parametrize(
+    ("event", "files", "jobs", "size"),
+    [
+        pytest.param("pull_request", ["README.md", "docs/usage.md"], set(), None, id="docs-only"),
+        pytest.param(
+            "pull_request",
+            [".github/workflows/release.yml"],
+            {"lint", "shell", "workflow-tests"},
+            None,
+            id="workflow-only",
+        ),
+        pytest.param(
+            "pull_request",
+            ["src/lilbee/retrieval/embedder.py", "tests/test_embedder.py"],
+            _CODE_JOBS,
+            "small",
+            id="ordinary-code",
+        ),
+        pytest.param(
+            "pull_request",
+            ["src/lilbee/providers/mlx_roles.py"],
+            _CODE_JOBS,
+            "full",
+            id="mac-path",
+        ),
+        pytest.param(
+            "pull_request",
+            ["src/lilbee/runtime/launcher.py"],
+            _CODE_JOBS,
+            "full",
+            id="process-path",
+        ),
+        pytest.param("pull_request", ["uv.lock"], _CODE_JOBS, "full", id="dependency"),
+        pytest.param(
+            "pull_request",
+            [".github/workflows/ci.yml"],
+            _CODE_JOBS | {"flake"},
+            "full",
+            id="this-workflow",
+        ),
+        pytest.param(
+            "pull_request",
+            ["engine-versions.env"],
+            _CODE_JOBS | {"engine"},
+            "full",
+            id="engine-bump-branch",
+        ),
+        pytest.param("pull_request", None, None, "full", id="pull-request-unread-diff"),
+        pytest.param(
+            "push", ["src/lilbee/retrieval/embedder.py"], _CODE_JOBS, "full", id="push-to-main"
+        ),
+        pytest.param("push", ["README.md"], set(), None, id="push-of-docs"),
+        pytest.param("push", None, None, "full", id="workflow-call-from-a-tag"),
+        pytest.param("workflow_dispatch", None, None, "full", id="dispatch"),
+    ],
+)
+def test_the_jobs_and_cells_of_a_run(
+    event: str, files: list[str] | None, jobs: set[str] | None, size: str | None
+) -> None:
+    outputs = _outputs(event, files)
+    changed = {name for name in _OUTPUTS if name != "full" and outputs[name] == "true"}
+    started = {name for name in _jobs() if name not in {"changes", "ci-result"}}
+    started = {name for name in started if _starts(name, changed)}
+    # A run with no diff starts every job; the workflow tests are part of the shards then.
+    every = _CODE_JOBS | {"flake", "engine"}
+    assert started == (every if jobs is None else jobs)
+    assert _required(changed) == started | {"changes"}
+    if size is None:
+        return
+    for job, cells in _CELLS[size].items():
+        assert _cells(job, outputs) == cells, job
+
+
+# Code that branches on the platform, or starts, stops, watches or locks across processes,
+# or replaces and links files.
+_PLATFORM_CODE = re.compile(
+    r"^\s*(?:import|from) (?:[\w.]+, )*"
+    r"(?:subprocess|multiprocessing|signal|psutil|fcntl|msvcrt|winreg|filelock)\b"
+    r"|^\s*from sys import .*\bplatform\b"
+    r"|\bos\.(?:kill|killpg|fork|exec\w*|spawn\w*|setsid|waitpid|getpid|getppid|name)\b"
+    r"|\bos\.(?:replace|rename|symlink|link|readlink|chmod)\b"
+    r"|\.(?:symlink_to|hardlink_to|is_symlink)\("
+    r"|\bsys\.platform\b|\bplatform\.(?:system|machine|release|mac_ver)\("
+    r"|\bcreate_subprocess|\bregister_at_fork\b|\badd_signal_handler\b"
+    r"|\bshutil\.which\b|\bProcessPoolExecutor\b",
+    re.MULTILINE,
+)
+# A test that runs on macOS alone, or that some supported Python versions skip.
+_PARTIAL_TEST = re.compile(
+    r"sys\.platform != \"darwin\"|platform\.system\(\) != \"Darwin\"|only on mac[O]S\""
+    r"|skipif\(\s*sys\.version_info"
+)
+
+
+def _outside_the_full_matrix(paths: list[str]) -> list[str]:
+    patterns = _groups()["platform"]
+    return [p for p in paths if not any(_matches(p, pattern) for pattern in patterns)]
+
+
+def _files_that_match(files: str, pattern: re.Pattern[str]) -> list[str]:
+    return sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in ROOT.glob(files)
+        if pattern.search(path.read_text(encoding="utf-8"))
+    )
+
+
+@pytest.mark.parametrize(
+    ("files", "pattern"),
+    [
+        ("src/**/*.py", _PLATFORM_CODE),
+        ("tests/**/*.py", _PARTIAL_TEST),
+        ("tests/**/_*.py", _PLATFORM_CODE),
+        ("tests/**/conftest.py", _PLATFORM_CODE),
+    ],
+)
+def test_platform_code_runs_the_full_matrix(files: str, pattern: re.Pattern[str]) -> None:
+    found = _files_that_match(files, pattern)
+    assert found
+    assert _outside_the_full_matrix(found) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "import subprocess",
+        "import os, subprocess",
+        "from filelock import FileLock",
+        "from sys import platform",
+        "loop.add_signal_handler(number, stop)",
+        'shutil.which("llama-server")',
+        "with ProcessPoolExecutor() as pool:",
+        "os.replace(source, target)",
+        "link.symlink_to(target)",
+    ],
+)
+def test_the_census_reads_each_form_of_platform_code(line: str) -> None:
+    assert _PLATFORM_CODE.search(line)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sys.platform != " + '"darwin"',
+        "platform.system() != " + '"Darwin"',
+        "@pytest.mark.skipif(\n    sys.version_info < (3, 13),",
+    ],
+)
+def test_the_census_reads_each_form_of_partial_test(line: str) -> None:
+    assert _PARTIAL_TEST.search(line)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "pyproject.toml",
+        "uv.lock",
+        "Makefile",
+        "engines/cells.yml",
+        "engine-pins.json",
+        "tools/wheel-build/build_llama_server.sh",
+        "tests/conformance/harness.py",
+    ],
+)
+def test_a_build_input_runs_the_full_matrix(path: str) -> None:
+    assert (ROOT / path).is_file()
+    assert _outside_the_full_matrix([path]) == []
+
+
+@pytest.mark.parametrize("job", ["test-shard", "coverage", "integration"])
+def test_what_a_matrix_job_runs_from_the_repository_runs_the_full_matrix(job: str) -> None:
+    steps = _jobs()[job]["steps"]
+    used = [f"{folder}/action.yml" for folder in _actions_of(steps)]
+    for step in steps:
+        used += re.findall(r"scripts/[\w/]+\.(?:sh|py)", step.get("run", ""))
+    assert used
+    assert _outside_the_full_matrix(used) == []
+
+
+def test_each_platform_pattern_names_a_file() -> None:
+    patterns = _groups()["platform"]
+    assert patterns
+    assert [p for p in patterns if not any(ROOT.glob(p))] == []

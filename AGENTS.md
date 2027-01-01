@@ -312,6 +312,8 @@ paths fully disappear; there is no migration window to soften.
 - Run `make check` before closing any task — it mirrors CI exactly
 - Tests, lint, and type checks must pass before closing a task
 - CI runs on every push and PR
+- **Repair a red main before the next merge.** A pull request runs fewer OS and Python
+  versions than main, so main can fail after a green pull request.
 - **Never git push without explicit user approval** — ask before pushing
 - No Co-Authored-By lines in commits
 - No "Phase N" numbering in commit messages
@@ -508,6 +510,12 @@ closure. These rules exist because each one shipped a broken artifact once.
   change of `ci.yml` starts the jobs of the code and flake groups, not the engine build. A
   change of an action that a test job uses starts the jobs of the code group, not the flake
   check or the engine build.
+- **A pull request runs a smaller matrix.** All test shards and the integration tests run on
+  Linux and Windows with Python 3.12. A test that only macOS or another Python version runs
+  does not run there. Every OS and Python version runs on each push to main and on a pull
+  request that changes a path of the `platform` filter group in `ci.yml`: platform branches,
+  process handling, dependencies and build inputs. When a path is in doubt, add it to the
+  group. A release does not count a pull request run as its green CI run.
 - **The release waits for CI of its commit.** `scripts/release_ci_passed.sh` waits for a
   queued or running `ci.yml` run of the commit, at most 240 minutes, and skips the release's
   own lint and test when it succeeds, linted and ran the test shards. A run that fails or is cancelled, or the

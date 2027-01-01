@@ -96,6 +96,26 @@ passed() {
   [ "${lines[-1]}" = "ci_passed=true" ]
 }
 
+@test "a tested pull request run does not pass, running or finished" {
+  local status_of
+  for status_of in completed in_progress; do
+    printf '{"workflow_runs":[{"id":7,"event":"pull_request","status":"%s","conclusion":"success"}]}\n' \
+      "${status_of}" > "${FIXTURE}/runs.json"
+    jobs 7 changes:success lint:success "test-shard (ubuntu-latest, 3.12, 1)":success ci-result:success
+    run passed
+    [ "${lines[-1]}" = "ci_passed=false" ] || { echo "${status_of}: ${output}" >&2; return 1; }
+    [ ! -f "${FIXTURE}/slept" ]
+  done
+}
+
+@test "a tested push run beside a pull request run passes" {
+  echo '{"workflow_runs":[{"id":7,"event":"pull_request","conclusion":"success"},{"id":8,"event":"push","conclusion":"success"}]}' \
+    > "${FIXTURE}/runs.json"
+  jobs 8 changes:success lint:success "test-shard (ubuntu-latest, 3.12, 1)":success ci-result:success
+  run passed
+  [ "${lines[-1]}" = "ci_passed=true" ]
+}
+
 @test "a failed run does not pass" {
   runs 7:failure
   jobs 7 lint:success "test-shard (ubuntu-latest, 3.12, 1)":failure

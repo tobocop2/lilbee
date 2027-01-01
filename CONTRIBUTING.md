@@ -139,7 +139,7 @@ rules through a `commit-msg` hook and in CI. It reads `committed.toml`. The
 1. Fork the repo and create a branch off `main` (e.g. `fix/embedder-timeout`).
 2. Make your change with tests, and run `make check` until it's green.
 3. Push your branch and open a PR against `main`.
-4. CI runs lint, format-check, typecheck, and the test suite on macOS, Linux, and Windows. All checks must pass, and coverage must stay at 100%.
+4. CI runs lint, format-check, typecheck, and the test suite on Linux and Windows. A change of platform code, process handling or dependencies also runs it on macOS and on more Python versions, as each push to `main` does. All checks must pass, and coverage must stay at 100%.
 5. A maintainer reviews and merges. Address review feedback by pushing follow-up commits to the same branch.
 
 ## License
