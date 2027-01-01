@@ -23,8 +23,10 @@ _RELEASED_SKILLS = [
     _SKILL_FIXTURES / f"SKILL-v{release}.md"
     for release in ("0.6.90b420.dev710", "0.6.90b691", "0.6.90b692")
 ]
-# The SKILL.md of the last release candidate, which has no PyPI wheel.
+# The SKILL.md of a release candidate, which has no PyPI wheel.
 _CANDIDATE_SKILL = _SKILL_FIXTURES / "SKILL-v0.6.900rc2.md"
+# The SKILL.md of each later release candidate that changed it.
+_LATER_CANDIDATE_SKILLS = [_SKILL_FIXTURES / "SKILL-v0.6.900rc3.md"]
 # The reference-settings.md of each release candidate.
 _CANDIDATE_REFERENCES = [
     _SKILL_FIXTURES / f"reference-settings-v{release}.md"
@@ -126,7 +128,9 @@ def test_refreshes_only_the_files_that_changed(bundle, dest, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "fixture", [*_RELEASED_SKILLS, _CANDIDATE_SKILL], ids=lambda path: path.stem
+    "fixture",
+    [*_RELEASED_SKILLS, _CANDIDATE_SKILL, *_LATER_CANDIDATE_SKILLS],
+    ids=lambda path: path.stem,
 )
 def test_a_copy_from_a_release_is_refreshed_without_a_warning(dest, caplog, fixture):
     released = fixture.read_bytes()

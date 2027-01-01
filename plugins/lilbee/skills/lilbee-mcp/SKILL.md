@@ -54,7 +54,8 @@ for CLI options. These tools also exist, and each description says what it does:
   `lilbee_import_dataset` re-embeds every page (long).
 - **Sessions.** `lilbee_sessions_list`, `lilbee_session_get`, `lilbee_session_create`,
   `lilbee_session_fork`, `lilbee_session_add_message`, `lilbee_session_set_summary`,
-  `lilbee_session_rename` and `lilbee_session_delete`. They cover your own sessions only.
+  `lilbee_session_rename` and `lilbee_session_delete`. All MCP agents share these
+  sessions, so one you did not create can be in the list. The person's sessions are not.
   Ask before you take over a session id the user gives you (`claim=true` on
   `lilbee_session_add_message`). They appear only when `mcp_sessions_enabled` is on.
 - **Memory.** `lilbee_memory_remember`, `lilbee_memory_recall`, `lilbee_memory_list` and
