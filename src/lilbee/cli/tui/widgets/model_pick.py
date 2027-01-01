@@ -145,7 +145,7 @@ def _put_in_role(assignment: _Assignment) -> None:
     if not _has_turn(assignment, partial(_put_in_role, assignment)):
         return
     app, key, ref = assignment.app, assignment.key, assignment.ref
-    if offer_missing_engine(app, key, ref, partial(_put_in_role, assignment)):
+    if offer_missing_engine(app, key, ref, partial(_put_in_role, assignment), reloads=ref):
         return
     if key == "embedding_model" and ref != cfg.embedding_model:
         try:
@@ -165,13 +165,14 @@ def offer_missing_engine(
     ref: str,
     then: Callable[[], object],
     failure_hint: str | None = msg.ENGINE_PICK_NOT_SAVED,
+    reloads: str | None = None,
 ) -> bool:
     """Ask to download the engine that *ref* needs; True when asked, and *then* runs after it."""
     role = MODEL_FIELD_TO_ROLE.get(key)
     missing = None if role is None else engine_service.engine_to_install(ref, role)
     if missing is None:
         return False
-    confirm_and_install(app, missing, then, failure_hint=failure_hint)
+    confirm_and_install(app, missing, then, failure_hint=failure_hint, reloads=reloads)
     return True
 
 

@@ -28,6 +28,8 @@ Sync is much faster with a fast embedder, for example on a GPU. Before, each req
 
 A saved chat with an answer that the Markdown reader cannot parse now opens, and shows that answer as plain text. Before, the terminal app closed.
 
+A question about an engine download now stays on top until you answer it. The keys for the sessions and Fleet drawers, the command palette and sync wait for the answer. A chat that you open again during a download that applies the engine to its model no longer asks a second time.
+
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".
 
 When you open a saved chat whose model needs an engine that is not installed, lilbee now asks to download it, and a pick of that model asks too. This also covers a model whose saved engine you removed: a download of that model from the catalog now asks for the engine first, and it does not download the model if you refuse. Before, lilbee set the model and offered nothing.

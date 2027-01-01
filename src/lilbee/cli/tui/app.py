@@ -95,6 +95,10 @@ log = logging.getLogger(__name__)
 
 _DEFAULT_THEME = "rose-pine"  # muted, low-glare; easier on the eyes than the warmer themes
 _CHAT_SCREEN_NAME = "chat"
+# The app's priority bindings also run over a dialog. Each of these drops or covers its question.
+_DIALOG_BLOCKED_ACTIONS = frozenset(
+    {"command_palette", "nav_next", "nav_prev", "run_sync", "toggle_fleet", "toggle_sessions"}
+)
 # Keys that do nothing useful over the startup gate, so the footer does not offer them.
 _GATE_BLOCKED_ACTIONS = frozenset(
     {
@@ -1271,19 +1275,21 @@ class LilbeeApp(App[None]):
         # under the gate, which then skips its handover. A key typed at the gate
         # is kept for the prompt before any binding sees it, so this guard stops
         # the other ways to run the action there.
-        if (action in _GATE_BLOCKED_ACTIONS and self._gate_is_showing()) or (
-            action in ("open_tasks", "open_catalog", "open_chat")
-            and isinstance(self.focused, (Input, TextArea))
+        if (
+            (action in _GATE_BLOCKED_ACTIONS and self._gate_is_showing())
+            or (
+                action in ("open_tasks", "open_catalog", "open_chat")
+                and isinstance(self.focused, (Input, TextArea))
+            )
+            or (action in _DIALOG_BLOCKED_ACTIONS and self.screen.is_modal)
         ):
             return False
         if action == "jump_view" and len(parameters) > 1:
             return self.size.width >= _JUMP_HINT_MIN_WIDTH
-        # Nothing to jump to when Chat is already the active view. [ and ] are
-        # priority bindings, which run before a modal screen's own handling, so
-        # over a dialog they would switch views and close it with no answer. While
-        # chat loads no view opens.
+        # Nothing to jump to when Chat is already the active view. While chat loads
+        # no view opens.
         if (action == "open_chat" and self.active_view == msg.DEFAULT_VIEW) or (
-            action in ("nav_prev", "nav_next") and (self.screen.is_modal or self._chat_is_loading())
+            action in ("nav_prev", "nav_next") and self._chat_is_loading()
         ):
             return False
         # False, not None: Textual drops a False binding from the row entirely

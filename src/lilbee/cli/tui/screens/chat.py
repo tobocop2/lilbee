@@ -71,6 +71,7 @@ from lilbee.cli.tui.command_registry import (
     ANALYZE_REPORT_ARG,
     runs_while_streaming,
 )
+from lilbee.cli.tui.engine_install_flow import download_reloads
 from lilbee.cli.tui.log_routing import tui_log_path
 from lilbee.cli.tui.screens.analyze_report import open_report, start_analysis
 from lilbee.cli.tui.screens.chat_helpers import (
@@ -2321,12 +2322,16 @@ class ChatScreen(Screen[None]):
             return
         if not get_services().registry.is_installed(model_ref):
             return
+        # Such a download applies its engine to this model when it ends.
+        if download_reloads(self.app, model_ref):
+            return
         offer_missing_engine(
             self.app,
             "chat_model",
             model_ref,
             partial(self._keep_restored_engine, model_ref),
             failure_hint=None,
+            reloads=model_ref,
         )
 
     @work(thread=True, exit_on_error=False)

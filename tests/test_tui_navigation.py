@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 from rich.console import Console
-from textual.widgets import Footer, Input, TabbedContent
+from textual.widgets import Footer, Input, TabbedContent, TextArea
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF
 from lilbee.cli.tui import messages as msg
@@ -1133,6 +1133,41 @@ async def test_c_stops_acting_while_an_input_has_focus():
         app.screen.query_one("#catalog-search", Input).focus()
         await pilot.pause()
         assert app.check_action("open_chat", ()) is False
+
+
+@pytest.mark.parametrize("action", ["open_catalog", "open_tasks"])
+async def test_a_view_letter_key_is_refused_while_an_input_has_focus(action):
+    """The footer must not offer a letter that the focused input eats."""
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await await_chat(app, pilot)
+        await pump_until(pilot, lambda: isinstance(app.screen, ChatScreen))
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.check_action(action, ()) is True
+        await pilot.press("i")
+        await pilot.pause()
+        assert isinstance(app.focused, TextArea)
+        assert app.check_action(action, ()) is False
+
+
+@pytest.mark.parametrize("action", ["nav_prev", "nav_next"])
+async def test_the_view_cycle_keys_wait_while_chat_loads(action, monkeypatch):
+    """A screen over the startup gate does not open another view before chat is there."""
+    from textual.screen import Screen
+
+    from lilbee.cli.tui.screens.startup_gate import StartupGate
+
+    monkeypatch.setattr(StartupGate, "_boot_worker", lambda self: None)
+    # Chat's modules are slow to load on a cold disk; here chat never arrives.
+    monkeypatch.setattr(LilbeeApp, "_load_chat_screen", lambda self, gate: None)
+    app = LilbeeApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pump_until(pilot, lambda: isinstance(app.screen, StartupGate))
+        app.push_screen(Screen())
+        await pilot.pause()
+        assert not isinstance(app.screen, StartupGate)
+        assert app.check_action(action, ()) is False
 
 
 @pytest.mark.parametrize("action", ["nav_prev", "nav_next"])

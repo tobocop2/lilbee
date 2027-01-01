@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
@@ -348,12 +349,12 @@ class ModelPickerButton(Static, can_focus=True):
             model=view.model,
             current=view.engine,
             options=engine_service.engine_options(view.model, role=role),
-            picked=lambda option: self._on_engine_picked(role, option),
+            picked=lambda option: self._on_engine_picked(role, view.model, option),
             notice=msg.ENGINE_PICKER_NO_ENGINE.format(model=view.model),
         )
 
     def _on_engine_picked(
-        self, role: WorkerRole, option: engine_service.EngineOption | None
+        self, role: WorkerRole, model: str, option: engine_service.EngineOption | None
     ) -> None:
         self._focus_chat_prompt()
         if option is None:
@@ -364,7 +365,8 @@ class ModelPickerButton(Static, can_focus=True):
         # The role keeps its model and engine until the install task ends.
         from lilbee.cli.tui.engine_install_flow import confirm_and_install
 
-        confirm_and_install(self.app, option, lambda: self._save_engine(role, option.name))
+        save = partial(self._save_engine, role, option.name)
+        confirm_and_install(self.app, option, save, reloads=model)
 
     @work(thread=True)
     def _save_engine(self, role: WorkerRole, name: str, confirmed: bool = False) -> None:
