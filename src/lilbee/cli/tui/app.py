@@ -12,7 +12,7 @@ from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from rich.console import Console
-from textual import events, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.await_complete import AwaitComplete
 from textual.binding import Binding, BindingType
@@ -25,7 +25,8 @@ from textual.reactive import reactive
 from textual.screen import Screen
 from textual.signal import Signal
 from textual.timer import Timer
-from textual.widgets import Input, TextArea
+from textual.widgets import Input, Markdown, TextArea
+from textual.widgets.markdown import MarkdownBlock
 from textual.worker import Worker, get_current_worker
 
 from lilbee.app import engine_service
@@ -1191,6 +1192,14 @@ class LilbeeApp(App[None]):
             self.action_hide_help_panel()
         else:
             self.action_show_help_panel()
+
+    @on(Markdown.TableOfContentsUpdated, "#widget-help")
+    def _trim_help_margin(self, event: Markdown.TableOfContentsUpdated) -> None:
+        """Keep the help box free of a blank row under its last block."""
+        # A :last-child style rule restyles every Markdown block on screen after each mount.
+        blocks = event.markdown.query_children(MarkdownBlock)
+        if blocks:
+            blocks.last().styles.margin = 0
 
     def action_command_palette(self) -> None:
         """Ctrl+P: cycle the chat dropdown if visible, else open the palette."""
