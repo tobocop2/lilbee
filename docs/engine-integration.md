@@ -336,7 +336,7 @@ The 7 preset recordings in `tests/conformance/fixtures/presets/` are not strict 
 
 These costs come from `.github/workflows/`, except the cost of the OpenVINO pack, which comes from the job records of `tobocop2/lilbee-engine-packs`. No time per fixture is measured: the replay needs the provider extra, and the run that wrote this section did not have it.
 
-A new recording adds no job and no runner. The file is one more parameter of the replay tests, so it runs inside cells that already exist:
+A new recording adds no job and no runner. The file is one more parameter of the replay tests, so it runs inside cells that already exist. The counts are for the full matrix:
 
 | Job | Cells | Runs the recordings | Limit for each cell |
 |---|---|---|---|
@@ -344,6 +344,8 @@ A new recording adds no job and no runner. The file is one more parameter of the
 | `test-shard` in `ci.yml` | 21 shards of 7 pairs of OS and Python (the same 9, less macos and windows on 3.11) | the recording-strict test only; the replay skips without the extra | 90 minutes |
 
 A recording is a file of captured replies. Replay starts no engine, loads no model and needs no GPU. The cost of a new recording is one more replay in each of the 9 `integration` cells.
+
+A pull request that changes no path of the `platform` filter group in `ci.yml` runs 2 `integration` cells and 7 shards: Linux and Windows with Python 3.12. A new recording is such a change, so it has no macOS replay before the merge. The push to `main` runs every cell.
 
 A new engine build is a different cost. The matrix in `build-multigpu.yml` has 11 cells (5 ubuntu, 4 windows, 2 macos), each limited to 360 minutes. A new cell there runs on a pull request that changes `engine-versions.env` or the engine build scripts, on a push to `main`, and on the weekly schedule. The workflow files hold no run time for it.
 

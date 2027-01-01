@@ -2,6 +2,8 @@ name: CI
 
 # Every pull request into main and every push to main starts the run, so the one
 # required check, ci-result, always reports there. The jobs run only when the paths they test changed.
+# A pull request runs all test shards on Linux and Windows with one Python version, unless it
+# changes the platform paths. Every other run takes every OS and Python version.
 # A draft pull request from an integration/* branch runs no test job, and ci-result fails on it.
 # After it is marked ready for review, a reopen or a push starts the full run.
 on:
@@ -36,6 +38,9 @@ jobs:
       flake: ${{ steps.filter.outputs.flake || 'true' }}
       engine: ${{ steps.filter.outputs.engine || 'true' }}
       workflows: ${{ steps.filter.outputs.workflows || 'true' }}
+      # Every OS and Python version: every run but a pull request, and one that
+      # changes platform code. An unread diff counts as changed.
+      full: ${{ github.event_name != 'pull_request' || steps.filter.outputs.platform != 'false' }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'push'
@@ -103,6 +108,95 @@ jobs:
               - 'tools/gen_engine_pins.py'
               - 'tools/wheel-build/tool-notices/**'
               - '.github/workflows/build-multigpu.yml'
+            # A pull request that changes one of these runs every OS and Python version:
+            # code with a platform branch, process handling, dependencies and the test plumbing.
+            platform:
+              - 'src/lilbee/providers/fleet/**'
+              - 'src/lilbee/runtime/**'
+              - 'src/lilbee/cli/launchers/**'
+              - 'src/lilbee/__init__.py'
+              - 'src/lilbee/__main__.py'
+              - 'src/lilbee/_frozen.py'
+              - 'src/lilbee/_generated/engine_pins.py'
+              - 'src/lilbee/acp_server.py'
+              - 'src/lilbee/parent_monitor.py'
+              - 'src/lilbee/app/release_check.py'
+              - 'src/lilbee/app/services.py'
+              - 'src/lilbee/catalog/download.py'
+              - 'src/lilbee/catalog/download_process.py'
+              - 'src/lilbee/catalog/header_standin.py'
+              - 'src/lilbee/catalog/transfers.py'
+              - 'src/lilbee/cli/commands/servers.py'
+              - 'src/lilbee/cli/commands/serve_logging.py'
+              - 'src/lilbee/cli/commands/setup.py'
+              - 'src/lilbee/cli/tui/__init__.py'
+              - 'src/lilbee/cli/tui/color_compat.py'
+              - 'src/lilbee/cli/tui/screens/chat.py'
+              - 'src/lilbee/cli/tui/screens/chat_helpers.py'
+              - 'src/lilbee/core/atomic_write.py'
+              - 'src/lilbee/core/cached_fetch.py'
+              - 'src/lilbee/core/file_replace.py'
+              - 'src/lilbee/core/security.py'
+              - 'src/lilbee/core/system.py'
+              - 'src/lilbee/crawler/bootstrap.py'
+              - 'src/lilbee/crawler/save.py'
+              - 'src/lilbee/data/export.py'
+              - 'src/lilbee/data/ingest/adaptive.py'
+              - 'src/lilbee/data/ingest/discovery.py'
+              - 'src/lilbee/data/ingest/fanout.py'
+              - 'src/lilbee/data/ingest/pipeline.py'
+              - 'src/lilbee/data/store/merge.py'
+              - 'src/lilbee/modelhub/cache_delete.py'
+              - 'src/lilbee/modelhub/kept_answers.py'
+              - 'src/lilbee/modelhub/models.py'
+              - 'src/lilbee/modelhub/registry.py'
+              - 'src/lilbee/providers/gguf_meta.py'
+              - 'src/lilbee/providers/mlx_roles.py'
+              - 'src/lilbee/providers/model_cache.py'
+              - 'src/lilbee/server/routes/general.py'
+              - 'pyproject.toml'
+              - 'uv.lock'
+              - 'engine-versions.env'
+              - 'engines/**'
+              - 'engine-pins.json'
+              - 'packaging/engine-mlx/**'
+              - 'tools/fetch_engine_tools.py'
+              - 'tools/wheel-build/**'
+              - 'Makefile'
+              - 'scripts/check_shards.py'
+              - 'scripts/ci_retry.sh'
+              - 'scripts/show_hang_dumps.sh'
+              - 'scripts/tessdata.py'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/bundle-llama-server/**'
+              - '.github/actions/publish-engine-asset/**'
+              - '.github/actions/restore-ci-models/**'
+              - '.github/actions/tessdata-cache/**'
+              # Test helpers with a platform branch, and tests that not every cell runs.
+              - 'tests/_archives.py'
+              - 'tests/_browser_launches.py'
+              - 'tests/_exit_probe.py'
+              - 'tests/_fake_process.py'
+              - 'tests/_hang_watchdog.py'
+              - 'tests/_pack_tools.py'
+              - 'tests/_print_path_child.py'
+              - 'tests/_prior_run.py'
+              - 'tests/_private_mode.py'
+              - 'tests/_reserved_port.py'
+              - 'tests/_router_release.py'
+              - 'tests/_signals.py'
+              - 'tests/_stall_diagnostics.py'
+              - 'tests/_stub_server.py'
+              - 'tests/_unreadable.py'
+              - 'tests/_windows_loop.py'
+              - 'tests/conftest.py'
+              - 'tests/conformance/harness.py'
+              - 'tests/**/test_*mlx*.py'
+              - 'tests/test_*mlx*.py'
+              - 'tests/test_lock.py'
+              - 'tests/test_tui_open_link.py'
+              - 'tests/providers/fleet/test_engine_archive.py'
+              - 'tests/test_warm_keep_sweep.py'
             # Read by actionlint, the bats suite and the workflow tests.
             workflows:
               - '.github/**'
@@ -410,8 +504,8 @@ jobs:
         # app.run_test() there, because forking a multi-threaded Cocoa-linked process is
         # unsafe on macOS. Windows 3.11 hangs under pytest-xdist (ProactorEventLoop +
         # reactive-timing scheduler thread-accumulation wedge).
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.11", "3.12", "3.13"]
+        os: ${{ fromJSON(needs.changes.outputs.full != 'false' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        python-version: ${{ fromJSON(needs.changes.outputs.full != 'false' && '["3.11","3.12","3.13"]' || '["3.12"]') }}
         shard: [1, 2, 3, 4]
         exclude:
           - os: macos-latest
@@ -503,8 +597,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.11", "3.12", "3.13"]
+        os: ${{ fromJSON(needs.changes.outputs.full != 'false' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        python-version: ${{ fromJSON(needs.changes.outputs.full != 'false' && '["3.11","3.12","3.13"]' || '["3.12"]') }}
         exclude:
           - os: macos-latest
             python-version: "3.11"
@@ -569,8 +663,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
-        python-version: ["3.11", "3.12", "3.13"]
+        os: ${{ fromJSON(needs.changes.outputs.full != 'false' && '["ubuntu-22.04","macos-latest","windows-latest"]' || '["ubuntu-22.04","windows-latest"]') }}
+        python-version: ${{ fromJSON(needs.changes.outputs.full != 'false' && '["3.11","3.12","3.13"]' || '["3.12"]') }}
         # Browser-mode and TUI crawl tests run in one cell per OS.
         include:
           - python-version: "3.12"

@@ -3,7 +3,8 @@
 # The verdict is the only line on stdout; the reason goes to stderr.
 #
 # A CI run whose paths filter skipped the test jobs still concludes success, so a
-# run counts only when its lint job and a test shard succeeded. Fail-soft: any lookup
+# run counts only when its lint job and a test shard succeeded. A pull request run
+# does not count: it can take fewer OS and Python versions. Fail-soft: any lookup
 # that fails prints ci_passed=false, and the release runs lint and test itself.
 # A queued or running CI run of the commit is waited for, at most
 # CI_WAIT_MINUTES. A run that then fails or is cancelled does not pass.
@@ -29,7 +30,7 @@ fi
 deadline=$(( $(date +%s) + ${CI_WAIT_MINUTES:-240} * 60 ))
 while true; do
   if ! runs=$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&per_page=100" \
-      --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"'); then
+      --jq '.workflow_runs[] | select(.event != "pull_request") | "\(.id) \(.status) \(.conclusion)"'); then
     echo "couldn't list the CI runs for ${sha}; will run lint + test" >&2
     verdict false
   fi

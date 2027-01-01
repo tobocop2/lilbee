@@ -157,9 +157,9 @@ path_group() {
 # Sorted in the shell: the jq wrapper sorts keys and the Go yq keeps their order.
 @test "the path filter defines these groups and no other" {
   run bash -c "yq -r '.jobs.changes.steps[] | select(.id == \"filter\") | .with.filters' '${CI}' | yq -r 'keys | .[]' | sort | paste -sd, -"
-  [ "$output" = "code,engine,flake,workflows" ]
+  [ "$output" = "code,engine,flake,platform,workflows" ]
   run bash -c "yq -r '.jobs.changes.outputs | keys | .[]' '${CI}' | sort | paste -sd, -"
-  [ "$output" = "code,engine,flake,workflows" ]
+  [ "$output" = "code,engine,flake,full,workflows" ]
 }
 
 @test "each job runs on the path group it tests" {
@@ -196,6 +196,16 @@ path_group() {
   for job in test-shard coverage e2e-recorded; do
     NEEDS_JSON="$(needs changes:success test-shard:success coverage:success e2e-recorded:success "${job}:skipped")" \
       run bash "${SCRIPT}" changes test-shard coverage e2e-recorded
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"${job}"* ]]
+  done
+}
+
+@test "a shard or integration cell that was cancelled fails the gate" {
+  local job
+  for job in test-shard coverage integration; do
+    NEEDS_JSON="$(needs changes:success test-shard:success coverage:success integration:success "${job}:cancelled")" \
+      run bash "${SCRIPT}" changes test-shard coverage integration
     [ "$status" -eq 1 ]
     [[ "$output" == *"${job}"* ]]
   done
@@ -299,13 +309,17 @@ path_group() {
   [ "$output" = $'ubuntu-latest:4\nmacos-latest:3\nmacos-latest:4' ]
 }
 
-@test "the shard job and the coverage job run the same Python versions on each OS" {
+@test "the shard job and the coverage job build the same cells" {
+  local key
+  for key in os '"python-version"'; do
+    run yq -r ".jobs[\"test-shard\"].strategy.matrix.${key}" "${CI}"
+    local in_shard="$output"
+    [[ "$in_shard" == *"fromJSON(needs.changes.outputs.full != 'false' && "* ]]
+    run yq -r ".jobs.coverage.strategy.matrix.${key}" "${CI}"
+    [ "$output" = "${in_shard}" ]
+  done
   local job
   for job in test-shard coverage; do
-    run yq -r ".jobs[\"${job}\"].strategy.matrix.os | join(\",\")" "${CI}"
-    [ "$output" = "ubuntu-latest,windows-latest,macos-latest" ]
-    run yq -r ".jobs[\"${job}\"].strategy.matrix[\"python-version\"] | join(\",\")" "${CI}"
-    [ "$output" = "3.11,3.12,3.13" ]
     run yq -r ".jobs[\"${job}\"].strategy.matrix.exclude[] | select(.shard == null) | .os + \":\" + .[\"python-version\"]" "${CI}"
     [ "$output" = $'macos-latest:3.11\nwindows-latest:3.11' ]
   done
