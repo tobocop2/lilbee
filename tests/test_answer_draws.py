@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -132,3 +132,128 @@ async def test_removing_the_widget_in_the_middle_of_a_long_draw_is_quiet(remove:
         assert not pilot.app.query(Markdown)
         if remove == "switch":
             assert pilot.app.query(Static)
+
+
+@contextmanager
+def _failing_draws(widget: Markdown, failing: set[int]) -> Iterator[list[str]]:
+    """Fail each draw of *widget* whose number, from 1, is in *failing*; yield the texts asked."""
+    asked: list[str] = []
+    update = widget.update
+
+    def draw(text: str) -> Awaitable[None]:
+        asked.append(text)
+        if len(asked) not in failing:
+            return update(text)
+
+        async def broken() -> None:
+            raise RuntimeError("draw broke")
+
+        return asyncio.ensure_future(broken())
+
+    with patch.object(widget, "update", draw):
+        yield asked
+
+
+def _draw_errors(caplog: pytest.LogCaptureFixture) -> int:
+    return sum("draw of an answer failed" in record.getMessage() for record in caplog.records)
+
+
+def _shown_plain(bubble: AssistantMessage) -> str:
+    return " ".join(
+        str(widget.render()) for widget in bubble.query(".response-md") if type(widget) is Static
+    )
+
+
+async def test_a_failed_draw_in_the_stream_is_followed_by_the_next_draw(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, widget = await _mounted(pilot)
+        with _failing_draws(widget, {1}) as asked:
+            bubble.append_content("one ")
+            assert await wait_until(pilot, lambda: _draw_errors(caplog) == 1, timeout=_WAIT)
+            bubble.append_content("two")
+            assert await wait_until(pilot, lambda: widget.source == "one two", timeout=_WAIT)
+            bubble.finish()
+            assert await wait_until(pilot, lambda: len(asked) == 3, timeout=_WAIT)
+        assert pilot.app.is_running
+        assert _draw_errors(caplog) == 1
+
+
+async def test_a_failed_last_draw_shows_the_whole_answer_as_plain_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, widget = await _mounted(pilot)
+        with _failing_draws(widget, {3}):
+            bubble.append_content("one ")
+            assert await wait_until(pilot, lambda: widget.source == "one ", timeout=_WAIT)
+            bubble.append_content("two")
+            assert await wait_until(pilot, lambda: widget.source == "one two", timeout=_WAIT)
+            bubble.finish()
+            assert await wait_until(pilot, lambda: "one two" in _shown_plain(bubble), timeout=_WAIT)
+        assert pilot.app.is_running
+        assert _draw_errors(caplog) == 1
+
+
+async def test_an_answer_whose_every_draw_fails_ends_whole_with_one_log_entry(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, widget = await _mounted(pilot)
+        with _failing_draws(widget, set(range(1, 20))) as asked:
+            bubble.append_content("one ")
+            assert await wait_until(pilot, lambda: len(asked) == 1, timeout=_WAIT)
+            bubble.append_content("two")
+            assert await wait_until(pilot, lambda: len(asked) == 2, timeout=_WAIT)
+            bubble.finish()
+            bubble.show_sources([])
+            assert await wait_until(pilot, lambda: "one two" in _shown_plain(bubble), timeout=_WAIT)
+            await pilot.app.workers.wait_for_complete()
+        assert pilot.app.is_running
+        assert len(bubble.query(".response-md")) == 1
+        assert _draw_errors(caplog) == 1
+
+
+async def test_a_cancel_during_a_draw_is_quiet_and_a_later_token_draws(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, widget = await _mounted(pilot)
+        with _held_draws(widget) as (asked, release):
+            bubble.append_content("one ")
+            assert await wait_until(pilot, lambda: len(asked) == 1, timeout=_WAIT)
+            pilot.app.workers.cancel_all()
+            await pilot.pause()
+            release.set()
+            bubble.append_content("two")
+            assert await wait_until(pilot, lambda: widget.source == "one two", timeout=_WAIT)
+        assert pilot.app.is_running
+        assert _draw_errors(caplog) == 0
+
+
+async def test_a_draw_that_fails_after_its_widget_left_is_not_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, widget = await _mounted(pilot)
+        release = asyncio.Event()
+        failed = asyncio.Event()
+
+        def draw(text: str) -> asyncio.Task[None]:
+            async def broken() -> None:
+                await release.wait()
+                failed.set()
+                raise RuntimeError("draw broke")
+
+            return asyncio.ensure_future(broken())
+
+        with patch.object(widget, "update", draw):
+            bubble.append_content("one")
+            bubble.finish()
+            await bubble.rebuild_content_widget(use_markdown=False)
+            release.set()
+            assert await wait_until(pilot, failed.is_set, timeout=_WAIT)
+            await pilot.app.workers.wait_for_complete()
+        assert pilot.app.is_running
+        assert _draw_errors(caplog) == 0

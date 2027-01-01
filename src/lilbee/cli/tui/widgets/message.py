@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -21,6 +23,8 @@ from lilbee.core.markdown_links import bound_link_search
 
 if TYPE_CHECKING:
     from lilbee.retrieval.query.formatting import SourceRef
+
+log = logging.getLogger(__name__)
 
 # Minimum interval (seconds) between markdown widget updates during streaming
 _MD_UPDATE_INTERVAL = 0.1
@@ -129,6 +133,7 @@ class AssistantMessage(Vertical):
         # One Markdown draw runs at a time; text that arrives during it marks the next one.
         self._draw_wanted: bool = False
         self._drawing: Markdown | None = None
+        self._draw_failure_logged: bool = False
         self._last_reasoning_update: float = 0.0
         self._use_markdown: bool = cfg.markdown_rendering
 
@@ -203,7 +208,8 @@ class AssistantMessage(Vertical):
         if self._finished:
             # The last text goes to the widget at once; Textual runs it after a live draw.
             self._draw_wanted = False
-            widget.update(self._shown(markdown=True))
+            draw = widget.update(self._shown(markdown=True))
+            self.run_worker(self._check_last_draw(widget, draw))
             return
         self._draw_wanted = True
         if self._drawing is not widget:
@@ -217,11 +223,34 @@ class AssistantMessage(Vertical):
         Each draw rebuilds every block, so draws that queue behind a running one
         stall the screen for far longer than a single draw.
         """
-        while self._draw_wanted and widget is self._content_widget:
-            self._draw_wanted = False
-            await widget.update(self._shown(markdown=True))
-        if self._drawing is widget:
-            self._drawing = None
+        try:
+            while self._draw_wanted and widget is self._content_widget:
+                self._draw_wanted = False
+                await self._drawn(widget, widget.update(self._shown(markdown=True)))
+        finally:
+            # A cancelled draw must not keep the next token from drawing.
+            if self._drawing is widget:
+                self._drawing = None
+
+    async def _check_last_draw(self, widget: Markdown, draw: Awaitable[None]) -> None:
+        """Show the answer as plain text when its last Markdown draw fails."""
+        # Shielded: a cancelled check must not cancel the draw itself.
+        if await self._drawn(widget, asyncio.shield(draw)):
+            return
+        if self._use_markdown and widget is self._content_widget and widget.is_attached:
+            await self.rebuild_content_widget(use_markdown=False)
+
+    async def _drawn(self, widget: Markdown, draw: Awaitable[None]) -> bool:
+        """Wait for *draw*; report a failure, and log only the first one of this answer."""
+        try:
+            await draw
+        except Exception:
+            # A draw that fails because its widget left is not a fault of the answer.
+            if widget.is_attached and not self._draw_failure_logged:
+                self._draw_failure_logged = True
+                log.exception("A draw of an answer failed")
+            return False
+        return True
 
     def show_sources(
         self, sources: Sequence[SourceRef], urls: Mapping[str, str | None] | None = None
