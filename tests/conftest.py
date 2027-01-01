@@ -533,6 +533,7 @@ def _open_writes_and_unwatched_runs():
 
     lock._write_mutex = lock._WriteMutex()
     lock._crawl_pages_mutex = lock._WriteMutex()
+    lock._changes = lock._Changes()
     asyncio_loop.watch_main_runs(nullcontext)
 
 

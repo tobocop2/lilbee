@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from lilbee.app.services import get_services
-from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import cfg
 from lilbee.data.store import SourceType
 
@@ -31,6 +30,7 @@ from .shared import (
     WIKI_BUILD_LOCK,
     WikiSubdir,
     is_pending_marker_text,
+    write_wiki_file,
 )
 
 if TYPE_CHECKING:
@@ -192,7 +192,7 @@ def save_stub_index(stubs: dict[str, WikiStub], config: Config | None = None) ->
         "version": _INDEX_VERSION,
         "stubs": [stubs[slug].to_dict() for slug in sorted(stubs)],
     }
-    atomic_write_text(stub_index_path(config), json.dumps(payload, indent=2, sort_keys=False))
+    write_wiki_file(stub_index_path(config), json.dumps(payload, indent=2, sort_keys=False))
 
 
 def _recut_refs(stub: WikiStub, cap: int) -> WikiStub:

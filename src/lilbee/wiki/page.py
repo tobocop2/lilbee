@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.app.services import get_services
-from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.client_text import recorded
 from lilbee.core.config import DEFAULT_NUM_CTX, Config
 from lilbee.core.config.context import one_config_scope
@@ -57,6 +56,7 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PageTarget,
     WikiSubdir,
+    write_wiki_file,
 )
 from lilbee.wiki.stats import EMPTY_RESPONSE, BuildStats
 
@@ -283,7 +283,7 @@ def write_page(
                 live_ids=live_ids,
             )
 
-    atomic_write_text(page_path, full_content)
+    write_wiki_file(page_path, full_content)
     delete_drift_draft_if_present(
         drafts_dir, slug, source_names, source_ids=source_ids, live_ids=live_ids
     )
@@ -319,7 +319,7 @@ def _write_draft_page(
             source_ids=source_ids,
         )
     recorded = with_source_ids(full_content, source_ids)
-    atomic_write_text(draft_path, f"{origin_marker(page_type)}\n\n{recorded}")
+    write_wiki_file(draft_path, f"{origin_marker(page_type)}\n\n{recorded}")
     return draft_path
 
 
@@ -356,16 +356,31 @@ def index_wiki_page(
 ) -> int:
     """Chunk a wiki page body, embed it, and write rows with ``chunk_type="wiki"``.
 
+    Swaps the page's rows in one locked replace, so an embedder failure leaves
+    the previous rows searchable. Returns the row count, or 0 for a page that
+    :func:`wiki_page_rows` does not index.
+    """
+    records = wiki_page_rows(content, wiki_source, config, chunks)
+    if records is None:
+        return 0
+    return store.replace_chunks(wiki_source, ChunkType.WIKI, records)
+
+
+def wiki_page_rows(
+    content: str,
+    wiki_source: str,
+    config: Config,
+    chunks: list[str] | None = None,
+) -> list[dict] | None:
+    """Chunk and embed a wiki page body into its index rows; None for no index.
+
     ``wiki_source`` must follow the ``<config.wiki_dir>/<subdir>/<slug>.md``
     shape (see :attr:`PageTarget.wiki_source`). Three branches:
 
-    - subdir in :data:`WIKI_CONTENT_SUBDIRS`: chunk, embed, then swap
-      the page's rows in one locked replace, so an embedder failure
-      leaves the previous rows searchable. Returns the row count.
-    - subdir is ``drafts/`` or ``archive/``: skip without touching the
-      store. Returns 0.
+    - subdir in :data:`WIKI_CONTENT_SUBDIRS`: the rows of the body.
+    - subdir is ``drafts/`` or ``archive/``: None.
     - malformed ``wiki_source`` (no subdir component): log.warning and
-      return 0. Does not raise because the caller set is narrow (only
+      return None. Does not raise because the caller set is narrow (only
       internal wiki paths reach here) and surfacing the bad input in
       the log is sufficient triage.
 
@@ -378,18 +393,18 @@ def index_wiki_page(
     """
     subdir = subdir_from_wiki_source(wiki_source, config.wiki_dir)
     if subdir is None:
-        log.warning("index_wiki_page: malformed wiki_source %r (no subdir)", wiki_source)
-        return 0
+        log.warning("wiki index: malformed wiki_source %r (no subdir)", wiki_source)
+        return None
     if subdir not in WIKI_CONTENT_SUBDIRS:
-        return 0
+        return None
 
     if chunks is None:
         chunks = indexable_chunks(content)
     if not chunks:
-        return store.replace_chunks(wiki_source, ChunkType.WIKI, [])
+        return []
 
     vectors = get_services().embedder.embed_batch(chunks)
-    records = [
+    return [
         {
             "source": wiki_source,
             "content_type": "text",
@@ -404,7 +419,6 @@ def index_wiki_page(
         }
         for idx, (text, vector) in enumerate(zip(chunks, vectors, strict=True))
     ]
-    return store.replace_chunks(wiki_source, ChunkType.WIKI, records)
 
 
 def request_wiki_text(

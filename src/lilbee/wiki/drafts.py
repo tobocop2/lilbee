@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from lilbee.core.atomic_write import atomic_write_text, rewrite_keeping_time
+from lilbee.core.atomic_write import rewrite_keeping_time
 from lilbee.core.client_text import ClientFacing, for_client
 from lilbee.core.config import Config, cfg
 from lilbee.core.frontmatter import parse_frontmatter
@@ -26,6 +26,7 @@ from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import validate_path_within
 from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
 from lilbee.data.store.draft_keying import with_source_ids
+from lilbee.runtime.lock import refusing_a_full_disk
 from lilbee.wiki.batch import hash_existing_sources
 from lilbee.wiki.citations import (
     CitationStatus,
@@ -48,6 +49,7 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PendingKind,
     WikiSubdir,
+    write_wiki_file,
 )
 
 __all__ = [
@@ -360,7 +362,8 @@ def _keyed_source_ids(draft: Path, text: str, store: Store) -> dict[str, str]:
         with WIKI_BUILD_LOCK:
             # A writer that replaced the draft since the read keeps its text.
             if draft.read_text(encoding="utf-8") == text:
-                rewrite_keeping_time(draft, recorded)
+                with refusing_a_full_disk(draft.parent):
+                    rewrite_keeping_time(draft, recorded)
     return source_ids
 
 
@@ -487,7 +490,7 @@ def accept_draft(
         _refuse_stale_draft(target, draft, slug, content)
         chunks = _refuse_bodyless_draft(content, slug)
 
-        atomic_write_text(target, content)
+        write_wiki_file(target, content)
         store.replace_citations_for_wiki(wiki_source, records)
         reindexed = index_wiki_page(content, wiki_source, store, config, chunks)
         if not reindexed:

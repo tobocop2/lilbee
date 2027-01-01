@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import TypedDict
 
 from lilbee.app.services import get_services
-from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config, cfg
 from lilbee.data.store import SearchChunk, SourceType, Store
 from lilbee.providers.base import LLMProvider
@@ -48,6 +47,7 @@ from lilbee.wiki.shared import (
     WikiLogAction,
     WikiSubdir,
     remove_dead_temp_files,
+    write_wiki_file,
 )
 from lilbee.wiki.stats import BuildStats, BuildStatsDict
 from lilbee.wiki.synthesis import (
@@ -236,7 +236,7 @@ def rewrite_links_across_wiki(
             original = md_path.read_text(encoding="utf-8")
             rewritten = apply_rewriter(original, rewriter, skip_slug=owning_slug)
             if rewritten != original:
-                atomic_write_text(md_path, rewritten)
+                write_wiki_file(md_path, rewritten)
 
 
 def _build_turns(

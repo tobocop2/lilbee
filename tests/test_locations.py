@@ -956,9 +956,9 @@ class TestAResolverInALongRunningProcess:
             mock.patch.object(ingest, "unmark_sources_under") as unmark,
             mock.patch.object(ingest, "unregister_roots", return_value=["notes"]),
         ):
-            assert ingest.forget_roots(["notes"]) == ["notes"]
+            assert ingest.forget_roots(["notes"], mock.MagicMock()) == ["notes"]
 
-        assert unmark.call_args.args[0] == [tmp_path / "elsewhere"]
+        assert unmark.call_args.args[1] == [tmp_path / "elsewhere"]
 
     def test_held_keys_are_matched_against_one_registry(self, server, tmp_path):
         from lilbee.app.ingest import _held_covering

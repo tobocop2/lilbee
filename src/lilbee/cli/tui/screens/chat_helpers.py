@@ -294,9 +294,10 @@ def unregister_added_roots(labels: list[str]) -> None:
     user owns are never touched.
     """
     from lilbee.app.ingest import forget_roots
+    from lilbee.app.services import get_services
 
     if labels:
-        forget_roots(labels)
+        forget_roots(labels, get_services().store)
 
 
 def ingest_report(result: SyncResult) -> TaskReport:

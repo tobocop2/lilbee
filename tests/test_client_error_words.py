@@ -647,7 +647,10 @@ class TestRecordedReasons:
         _no_path(rollback.error)
 
     def test_an_engine_of_the_package_whose_server_path_is_refused(self, monkeypatch) -> None:
-        refusal = split_text(f"No llama-server at {_MODEL}.", "No llama-server there.")
+        refusal = split_text(
+            f"No llama-server at {_MODEL}. Correct or clear it.",
+            "No llama-server there. Correct or clear it.",
+        )
         monkeypatch.setattr(engine_service, "packs_supply_server", lambda: False)
         monkeypatch.setattr(engine_service, "configured_server_refusal", lambda: refusal)
 
@@ -682,8 +685,9 @@ class TestRecordedReasons:
 
         refusal = binary.configured_server_refusal()
 
-        assert full_text(refusal) == f"LILBEE_LLAMA_SERVER_PATH is not a file: {_MODEL}"
-        assert refusal == "LILBEE_LLAMA_SERVER_PATH is not a file."
+        fix = "Correct or clear it."
+        assert full_text(refusal) == f"LILBEE_LLAMA_SERVER_PATH is not a file: {_MODEL}. {fix}"
+        assert refusal == f"LILBEE_LLAMA_SERVER_PATH is not a file. {fix}"
 
     def test_a_pull_that_no_engine_loads(self, tmp_path) -> None:
         refused = for_client(NoEngineError(_ENGINE_OUTPUT), "No engine runs it.")

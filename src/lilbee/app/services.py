@@ -43,7 +43,11 @@ from lilbee.runtime.add_registry import AddRegistry
 from lilbee.runtime.asyncio_loop import hold_exit, watch_main_runs
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 from lilbee.runtime.exit_removals import exit_removals
-from lilbee.runtime.lock import finish_writes_for_exit
+from lilbee.runtime.lock import (
+    finish_writes_for_exit,
+    give_up_unstarted_changes,
+    wait_for_changes_again,
+)
 from lilbee.runtime.stop_watch import StopActions, StopWatch
 
 if TYPE_CHECKING:
@@ -835,6 +839,7 @@ class _EngineLifecycle:
         """Clear every stop request, so the next request runs a new stop."""
         self._stopped.clear()
         self.stop_requested = False
+        wait_for_changes_again()
         self.boot_started = False
         self._signalled = False
         self._hung_up = False
@@ -884,6 +889,7 @@ class _EngineLifecycle:
         """
         if self._thread is None:
             self.stop_requested = True
+            give_up_unstarted_changes()
             self._run_stop(0)
             return False
         self.request_stop(0)
@@ -893,6 +899,7 @@ class _EngineLifecycle:
         """Queue the stop once; a later request joins the stop already asked for."""
         if not self.stop_requested:
             self.stop_requested = True
+            give_up_unstarted_changes()
             self._requests.put(signum)
 
     def wait_stopped(self, timeout: float) -> bool:
@@ -1347,6 +1354,10 @@ def end_command(stop: SystemExit) -> NoReturn:
         owed = exit_status_after_stop(status)
         if owed != code:
             raise SystemExit(owed) from None
+    if _lifecycle.stop_requested:
+        # The interpreter's exit cuts a daemon thread in the middle of its write.
+        with _interrupt_force_quits():
+            finish_writes_for_exit()
     raise stop
 
 

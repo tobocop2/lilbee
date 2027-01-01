@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from lilbee.core.atomic_write import left_by_a_dead_writer
+from lilbee.core.atomic_write import atomic_write_text, left_by_a_dead_writer
+from lilbee.runtime.lock import refusing_a_full_disk
 
 log = logging.getLogger(__name__)
 
@@ -202,3 +203,9 @@ def remove_dead_temp_files(wiki_root: Path) -> None:
                     left.unlink(missing_ok=True)
                 except OSError as exc:
                     log.warning("Could not delete the leftover temp file %s: %s", left, exc)
+
+
+def write_wiki_file(path: Path, text: str) -> None:
+    """Write a file of the wiki; a full disk refuses as it does for the library."""
+    with refusing_a_full_disk(path.parent):
+        atomic_write_text(path, text)

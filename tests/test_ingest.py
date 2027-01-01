@@ -1506,6 +1506,28 @@ class TestSync:
         assert retry_next == {"a.txt": "the write to the index failed"}
         assert buffer == []
 
+    def test_a_refused_write_ends_the_run(self, _mock_extract_file):
+        """No later write can succeed, so the refusal is not one more failed file."""
+        from lilbee.app.services import get_services
+        from lilbee.data.ingest import pipeline
+        from lilbee.data.types import _IngestResult
+        from lilbee.runtime.lock import LibraryUnlockableError
+
+        get_services().store.write_chunks_batch.side_effect = LibraryUnlockableError("full")
+        result = _IngestResult(
+            name="a.txt",
+            path=Path("a.txt"),
+            chunk_count=1,
+            error=None,
+            file_hash="h",
+            records=[{"text": "x"}],
+            needs_cleanup=True,
+        )
+        buffer = [result]
+        with pytest.raises(LibraryUnlockableError):
+            pipeline._flush_writes(buffer, {"a.txt": None}, {}, {}, {}, {})
+        assert buffer == []
+
     def test_flush_failure_drops_page_text_only_file_from_skipped(self, _mock_extract_file):
         # A page-text-only file is pre-marked skipped at classification but still
         # buffered; if the flush fails it must end up in failed only, never both.
@@ -7770,7 +7792,7 @@ class TestRemoveDropsFromWikiIndex:
         monkeypatch.setattr(cfg, "wiki", False)
         called = mock.MagicMock()
         monkeypatch.setattr("lilbee.wiki.stubs.drop_removed_sources", called)
-        ingest_mod.forget_removed_from_wiki_index(["gone.txt"])
+        ingest_mod.forget_removed_from_wiki_index(["gone.txt"], mock.MagicMock())
         called.assert_not_called()
 
     def test_an_index_failure_does_not_fail_the_removal(self, isolated_env, monkeypatch):
@@ -7781,7 +7803,7 @@ class TestRemoveDropsFromWikiIndex:
         monkeypatch.setattr(cfg, "wiki", True)
         failing = mock.MagicMock(side_effect=RuntimeError("index unwritable"))
         monkeypatch.setattr("lilbee.wiki.stubs.drop_removed_sources", failing)
-        ingest_mod.forget_removed_from_wiki_index(["gone.txt"])
+        ingest_mod.forget_removed_from_wiki_index(["gone.txt"], mock.MagicMock())
         failing.assert_called_once()
 
     def test_removing_nothing_touches_no_index(self, isolated_env, monkeypatch):
@@ -7791,7 +7813,7 @@ class TestRemoveDropsFromWikiIndex:
         monkeypatch.setattr(cfg, "wiki", True)
         called = mock.MagicMock()
         monkeypatch.setattr("lilbee.wiki.stubs.drop_removed_sources", called)
-        ingest_mod.forget_removed_from_wiki_index([])
+        ingest_mod.forget_removed_from_wiki_index([], mock.MagicMock())
         called.assert_not_called()
 
 
@@ -7874,7 +7896,7 @@ class TestForgetMissingFromWikiIndex:
             mock.MagicMock(side_effect=RuntimeError("index unreadable")),
         )
         with caplog.at_level("WARNING", logger=ingest_mod.log.name):
-            ingest_mod.forget_missing_from_wiki_index()
+            ingest_mod.forget_missing_from_wiki_index(mock.MagicMock())
         assert "Failed to drop missing documents from the wiki index" in caplog.text
 
     def test_with_no_source_missing_the_index_is_read_once_and_not_written(
@@ -7891,7 +7913,7 @@ class TestForgetMissingFromWikiIndex:
         monkeypatch.setattr("lilbee.wiki.stubs.load_stub_index", read)
         monkeypatch.setattr("lilbee.wiki.stubs.save_stub_index", written)
 
-        ingest_mod.forget_missing_from_wiki_index()
+        ingest_mod.forget_missing_from_wiki_index(mock_svc.store)
 
         assert read.call_count == 1
         written.assert_not_called()
@@ -7913,7 +7935,7 @@ class TestForgetMissingFromWikiIndex:
         monkeypatch.setattr("lilbee.wiki.stubs.load_stub_index", mock.MagicMock(return_value=index))
         monkeypatch.setattr("lilbee.wiki.stubs.save_stub_index", written)
 
-        ingest_mod.forget_missing_from_wiki_index()
+        ingest_mod.forget_missing_from_wiki_index(mock_svc.store)
 
         assert written.call_args.args[0] == {"gm": index["gm"]}
         mock_svc.store.wiki_mention_rows.assert_called_once_with(slugs={"ford"})
@@ -7926,7 +7948,7 @@ class TestForgetMissingFromWikiIndex:
         monkeypatch.setattr(cfg, "wiki", False)
         read = mock.MagicMock()
         monkeypatch.setattr("lilbee.wiki.stubs.load_stub_index", read)
-        ingest_mod.forget_missing_from_wiki_index()
+        ingest_mod.forget_missing_from_wiki_index(mock.MagicMock())
         read.assert_not_called()
 
 

@@ -14,7 +14,7 @@ import time
 import weakref
 from enum import StrEnum
 
-from pydantic import BaseModel, SkipValidation
+from pydantic import BaseModel, Field, SkipValidation
 
 from lilbee.core.client_text import TwoSided
 
@@ -35,6 +35,15 @@ class WarmPhase(StrEnum):
     """The load failed; ``error`` carries the user-facing reason."""
 
 
+class ModelAdvice(StrEnum):
+    """What a change of model can do about a failed load."""
+
+    PICK = "pick"
+    """Install a model or choose another one."""
+    SMALLER = "smaller"
+    """Choose a model that needs less memory."""
+
+
 class WarmProgress(BaseModel):
     """A snapshot of the chat role's warm state, streamed to a launcher."""
 
@@ -44,6 +53,8 @@ class WarmProgress(BaseModel):
     bytes_total: int = 0
     detail: SkipValidation[str] | None = None
     error: TwoSided | None = None
+    # None when no model change helps. Not part of the wire report.
+    advice: ModelAdvice | None = Field(default=None, exclude=True)
     elapsed_s: float = 0.0
 
 
@@ -140,9 +151,9 @@ class WarmProgressTracker:
         """Mark the chat engine ready to serve."""
         self._advance(WarmPhase.READY)
 
-    def fail(self, message: str) -> None:
+    def fail(self, message: str, advice: ModelAdvice | None = None) -> None:
         """Mark the load as failed for the reason *message*."""
-        self._advance(WarmPhase.ERROR, error=message)
+        self._advance(WarmPhase.ERROR, error=message, advice=advice)
 
     def failure(self) -> WarmProgress | None:
         """The load that failed last, until ``ready``, ``begin`` or a clear drops it."""
@@ -184,6 +195,7 @@ class WarmProgressTracker:
         bytes_total: int = 0,
         detail: str | None = None,
         error: str | None = None,
+        advice: ModelAdvice | None = None,
     ) -> None:
         with self._lock:
             model_ref = self._snapshot.model_ref if self._snapshot is not None else None
@@ -194,6 +206,7 @@ class WarmProgressTracker:
                 bytes_total=bytes_total,
                 detail=detail,
                 error=error,
+                advice=advice,
             )
             if phase is WarmPhase.ERROR:
                 self._failure = self._snapshot

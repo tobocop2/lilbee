@@ -140,10 +140,9 @@ from lilbee.data.store import (
 )
 from lilbee.providers.added_servers import added_server_ref
 from lilbee.providers.base import is_header_safe
-from lilbee.providers.fleet.devices import DLL_MISSING_LEAD
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import route_for
-from lilbee.providers.warm_progress import WarmPhase, WarmProgress
+from lilbee.providers.warm_progress import ModelAdvice, WarmPhase, WarmProgress
 from lilbee.retrieval.embedder import is_model_available
 from lilbee.retrieval.query import ChatMessage
 from lilbee.retrieval.query.compaction import (
@@ -239,6 +238,11 @@ class _TurnEnded(Message):
 _TURN_WORKER_GROUP = "chat_turn"
 _CONTEXT_USAGE_GROUP = "context_usage"
 _SYNC_FAILED_TOAST_SECONDS = 8.0
+# The hint under a failed load, for each change of model that can help.
+_MODEL_HINTS: dict[ModelAdvice | None, str] = {
+    ModelAdvice.PICK: msg.ENGINE_FAILED_HINT,
+    ModelAdvice.SMALLER: msg.ENGINE_SMALLER_MODEL_HINT,
+}
 # Names ``/delete`` lists when given no argument; the rest are counted.
 _DELETE_LISTED = 50
 
@@ -2460,6 +2464,7 @@ class ChatScreen(Screen[None]):
         """
         from lilbee.app.placement import (
             chat_engine_ready,
+            chat_warm_advice,
             chat_warm_error,
             request_engine_warm,
             size_unknown_notices,
@@ -2502,10 +2507,10 @@ class ChatScreen(Screen[None]):
         error = chat_warm_error()
         if error is None:
             text = msg.ENGINE_NOT_READY
-        elif DLL_MISSING_LEAD in error:
-            text = msg.ENGINE_LOAD_FAILED.format(error=error)
         else:
-            text = f"{msg.ENGINE_LOAD_FAILED.format(error=error)}\n{msg.ENGINE_FAILED_HINT}"
+            hint = _MODEL_HINTS.get(chat_warm_advice())
+            failed = msg.ENGINE_LOAD_FAILED.format(error=error)
+            text = failed if hint is None else f"{failed}\n{hint}"
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.append_content, text)
         return False

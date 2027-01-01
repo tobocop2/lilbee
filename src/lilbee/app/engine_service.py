@@ -1281,7 +1281,7 @@ def _no_pack_reason(name: str) -> str:
     refusal = configured_server_refusal()
     if refusal is None:
         return ships
-    remedy = joined(without_period(refusal), ". Correct or clear it")
+    remedy = without_period(refusal)
     if wheel_supplies_server():
         return joined(remedy, f". {ships}")
     return joined(remedy, f", then install {name} again.")

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+A removal or a wiki build that you stop, for example with Ctrl+C or `kill`, now ends its write before lilbee exits. While another lilbee is writing, a removal that you stop, or a wiki build that you `kill`, gives up its wait at once. Before, the stop could cut a removal, and the next sync brought the removed files back. It could also leave a wiki page half written.
+
+When the disk is full, a command that changes the library now says so, names the folder and tells you what to do. Before, most of them ended with a traceback or a raw storage error.
+
+When the engine fails to load, the terminal app now suggests another model only if another model can help. A wrong `LILBEE_LLAMA_SERVER_PATH` now says how to repair it.
+
 A chat no longer stops answering until you start lilbee again. Before, this could happen when lilbee cleaned up an earlier answer that it had not read to its end while a new question was on its way. After that, each question waited without end. 0.6.900rc2 has this fault.
 
 A choice of an engine that cannot load a model is now refused, with the engines that can. Before, lilbee saved it and each search failed. A choice or a preferred engine that you saved before gives way to an engine that loads the model, or the role says why it has none. `lilbee status` shows that reason, and the name on a download is an engine that loads the model.

@@ -56,6 +56,8 @@ class EngineTool(StrEnum):
     GGUF_PARSER = "gguf-parser"
 
 
+_FIX_SERVER_PATH = "Correct or clear it."
+
 _BUNDLED_ACCESSORS = {
     EngineTool.LLAMA_SERVER: "get_llama_server_path",
     EngineTool.LLAMA_SWAP: "get_llama_swap_path",
@@ -267,14 +269,17 @@ def _configured_server() -> Path | None:
     except OSError as exc:
         raise for_client(
             ProviderError(
-                f"LILBEE_LLAMA_SERVER_PATH cannot be read: {configured} ({exc.strerror})."
+                f"LILBEE_LLAMA_SERVER_PATH cannot be read: {configured} ({exc.strerror}). "
+                + _FIX_SERVER_PATH
             ),
-            "LILBEE_LLAMA_SERVER_PATH cannot be read.",
+            f"LILBEE_LLAMA_SERVER_PATH cannot be read. {_FIX_SERVER_PATH}",
         ) from exc
     if not is_file:
         raise for_client(
-            ProviderError(f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}"),
-            "LILBEE_LLAMA_SERVER_PATH is not a file.",
+            ProviderError(
+                f"LILBEE_LLAMA_SERVER_PATH is not a file: {configured}. {_FIX_SERVER_PATH}"
+            ),
+            f"LILBEE_LLAMA_SERVER_PATH is not a file. {_FIX_SERVER_PATH}",
         )
     return configured
 

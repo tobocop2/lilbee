@@ -2748,6 +2748,22 @@ class TestEndCommand:
 
         assert raised.value.code == 143
 
+    @pytest.mark.parametrize("stopped", [True, False], ids=["stopped", "not-stopped"])
+    def test_a_stopped_command_finishes_the_library_writes_before_it_ends(
+        self, monkeypatch, stopped
+    ) -> None:
+        finish = MagicMock()
+        monkeypatch.setattr(services_mod, "finish_writes_for_exit", finish)
+        lifecycle = services_mod._EngineLifecycle()
+        lifecycle.stop_requested = stopped
+        monkeypatch.setattr(services_mod, "_lifecycle", lifecycle)
+        self._threads(monkeypatch, [])
+
+        with pytest.raises(SystemExit):
+            services_mod.end_command(SystemExit(143))
+
+        assert finish.call_count == int(stopped)
+
 
 class TestEndPoolWorkers:
     def test_the_pools_exit_hook_runs_and_the_status_stays(self, monkeypatch) -> None:
@@ -3034,3 +3050,41 @@ def test_a_stop_before_any_callback_of_the_loop_ends_the_command(tmp_path):
     with ThreadPoolExecutor(8) as pool:
         ends = dict(zip(callbacks, pool.map(stopped_at, callbacks), strict=True))
     assert {end: status for end, status in ends.items() if status != 128 + signal.SIGTERM} == {}
+
+
+def test_a_ctrl_c_in_the_exit_wait_for_a_write_ends_at_once(monkeypatch) -> None:
+    from lilbee.app import services as services_mod
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    quits: list[str] = []
+    stopping = services_mod._EngineLifecycle()
+    stopping.stop_requested = True
+    monkeypatch.setattr(services_mod, "_lifecycle", stopping)
+    monkeypatch.setattr(services_mod, "straggler_threads", lambda: [])
+    monkeypatch.setattr(services_mod, "finish_writes_for_exit", interrupted)
+    monkeypatch.setattr(services_mod, "force_quit", lambda: quits.append("quit"))
+
+    with pytest.raises(SystemExit):
+        services_mod.end_command(SystemExit(143))
+
+    assert quits == ["quit"]
+
+
+@pytest.mark.parametrize("stop", ["asked", "no-stop-thread"])
+def test_a_stop_ends_the_wait_of_an_unstarted_change(monkeypatch, stop) -> None:
+    from lilbee.app import services as services_mod
+    from lilbee.runtime import lock
+
+    lifecycle = services_mod._EngineLifecycle()
+    monkeypatch.setattr(lifecycle, "_run_stop", lambda _signum: None)
+    assert not lock._changes.stop_asked
+    if stop == "asked":
+        lifecycle.request_stop(15)
+    else:
+        lifecycle.stop_for_exit()
+    assert lock._changes.stop_asked
+    lifecycle.reset()
+    assert not lock._changes.stop_asked
+    lock.wait_for_changes_again()

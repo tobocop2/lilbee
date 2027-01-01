@@ -9,6 +9,7 @@ data dir.
 
 import asyncio
 import errno
+import functools
 import json
 import logging
 import os
@@ -111,6 +112,8 @@ _CANNOT_WRITE = (
     "Cannot write to the library{where}{cause}. Make sure that lilbee can write to {folder} "
     "and that its disk has free space, then try again."
 )
+_FULL_DISK_ERRNOS = (errno.ENOSPC, errno.EDQUOT)
+_FULL_DISK_WINDOWS = ("(os error 39)", "(os error 112)")
 _NO_HARD_LINKS = "its filesystem does not support hard links; move it to {disk}"
 _LOCAL_DISK = "a local disk"
 # The disk to move to, by sys.platform; every other platform gets _LOCAL_DISK.
@@ -205,6 +208,52 @@ class _WriteMutex:
 _write_mutex = _WriteMutex()
 # In-process mutex of the crawl page table: serializes page saves within the process.
 _crawl_pages_mutex = _WriteMutex()
+
+
+class _Changes:
+    """The changes of more than one write that have begun to write, by the thread of each."""
+
+    def __init__(self) -> None:
+        self._ended = threading.Condition()
+        self._threads: set[threading.Thread] = set()
+        self._closed = False
+        # A stop was asked: a change that has written nothing no longer waits.
+        self.stop_asked = False
+
+    def begin(self) -> None:
+        """Count the change of this thread, unless the exit has stopped waiting for new ones."""
+        with self._ended:
+            if self._closed:
+                raise _stopping()
+            self._threads.add(threading.current_thread())
+
+    def end(self) -> None:
+        """Count out the change of this thread."""
+        with self._ended:
+            self._threads.discard(threading.current_thread())
+            self._ended.notify_all()
+
+    def close(self) -> None:
+        """Let no other change begin, then wait for those of the other live threads."""
+        with self._ended:
+            self._closed = True
+            current = threading.current_thread()
+            while any(t is not current and t.is_alive() for t in self._threads):
+                self._ended.wait(_WRITER_CHECK_S)
+
+
+class _ThreadChange(threading.local):
+    """The change that the current thread is in."""
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.began = False
+        # The library whose write lock the change holds now, so a write inside takes it once.
+        self.holds: Path | None = None
+
+
+_changes = _Changes()
+_thread_change = _ThreadChange()
 _CRAWL_PAGES_LOCK_NAME = "crawl_pages.lock"
 
 
@@ -431,6 +480,35 @@ def library_not_writable(lancedb_dir: Path, error: Exception) -> LibraryUnlockab
             where="", cause=f": {_cause_text(error)}" if safe else "", folder="its folder"
         ),
     )
+
+
+@contextmanager
+def refusing_a_full_disk(folder: Path) -> Generator[None, None, None]:
+    """Turn a write that a full disk stops in the block into the refusal of the library."""
+    try:
+        yield
+    except LibraryRefusedError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        full = _full_disk_error(exc)
+        if full is None:
+            raise
+        raise library_not_writable(folder, full) from exc
+
+
+def _full_disk_error(error: Exception) -> OSError | None:
+    """The system's error for the full disk that *error* reports, or None for any other."""
+    text = str(error)
+    for code in _FULL_DISK_ERRNOS:
+        words = os.strerror(code)
+        # Windows has no words for a quota, and its filler matches unrelated errors.
+        worded = words in text and not (sys.platform == "win32" and code == errno.EDQUOT)
+        if (isinstance(error, OSError) and error.errno == code) or worded:
+            return OSError(code, words)
+    # Code under Python reports a Windows disk error by its number alone.
+    if sys.platform == "win32" and any(mark in text for mark in _FULL_DISK_WINDOWS):
+        return OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    return None
 
 
 def _remove_probe(probe_path: Path) -> None:
@@ -719,8 +797,25 @@ def write_lock(
     so a 30s request cannot stall for roughly twice that. A *timeout* of None
     waits for both without a deadline.
     """
-    with _held(_lock_path(lancedb_dir), _write_mutex, timeout, "write lock"):
-        yield
+    path = _lock_path(lancedb_dir)
+    change = _thread_change
+    if change.holds == path:
+        with refusing_a_full_disk(path.parent):
+            yield
+        return
+    unstarted = bool(change.depth) and not change.began
+    with _held(path, _write_mutex, timeout, "write lock", ends_at_a_stop=unstarted):
+        if not change.depth:
+            yield
+            return
+        if unstarted:
+            _changes.begin()
+            change.began = True
+        change.holds = path
+        try:
+            yield
+        finally:
+            change.holds = None
 
 
 @contextmanager
@@ -736,19 +831,83 @@ def crawl_pages_lock(
         yield
 
 
+@contextmanager
+def whole_change() -> Generator[None, None, None]:
+    """Make the writes of the block one change of the library.
+
+    It begins at its first ``write_lock``. A stop ends the wait for that lock, and the
+    exit of the process waits for a change that has begun.
+    """
+    change = _thread_change
+    change.depth += 1
+    try:
+        yield
+    finally:
+        change.depth -= 1
+        if not change.depth and change.began:
+            change.began = False
+            _changes.end()
+
+
+def give_up_unstarted_changes() -> None:
+    """End the wait of each change that has written nothing: the process is stopping."""
+    _changes.stop_asked = True
+
+
+def wait_for_changes_again() -> None:
+    """Undo ``give_up_unstarted_changes``."""
+    _changes.stop_asked = False
+
+
+def _stopping() -> LibraryRefusedError:
+    return for_client(LibraryRefusedError("lilbee is stopping, so nothing was changed."))
+
+
+def _taken(take: Callable[[float], bool], deadline: float | None, ends_at_a_stop: bool) -> bool:
+    """Call *take* with the seconds left until *deadline*; False when they run out.
+
+    A wait that *ends_at_a_stop* runs in slices, and a stop ends it with the refusal.
+    A free lock is taken also after a stop.
+    """
+    while True:
+        left = _NO_DEADLINE if deadline is None else max(0.0, deadline - time.monotonic())
+        if not ends_at_a_stop:
+            return take(left)
+        if take(_SYNC_TAKE_SLICE_S if left == _NO_DEADLINE else min(left, _SYNC_TAKE_SLICE_S)):
+            return True
+        if _changes.stop_asked:
+            raise _stopping()
+        if left != _NO_DEADLINE and left <= _SYNC_TAKE_SLICE_S:
+            return False
+
+
+def _take_file(flock: FileLock, seconds: float) -> bool:
+    try:
+        flock.acquire(timeout=seconds)
+    except FileLockTimeout:
+        return False
+    return True
+
+
 def finish_writes_for_exit() -> None:
     """Wait for each library write that a live thread has in work, and let no other begin.
 
-    It is for a process that ends next: the locks stay closed. The crawl lock closes
-    first, because its holder can still take the write lock.
+    It is for a process that ends next: the locks stay closed. The crawl lock and the
+    changes close first, because their holders can still take the write lock.
     """
     _crawl_pages_mutex.close()
+    _changes.close()
     _write_mutex.close()
 
 
 @contextmanager
 def _held(
-    lock_path: Path, mutex: _WriteMutex, timeout: float | None, name: str
+    lock_path: Path,
+    mutex: _WriteMutex,
+    timeout: float | None,
+    name: str,
+    *,
+    ends_at_a_stop: bool = False,
 ) -> Generator[None, None, None]:
     """Hold the file lock at *lock_path*, then *mutex*, within one *timeout* for both.
 
@@ -762,24 +921,22 @@ def _held(
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         with _enolck_as_unsupported(lock_path.parent):
-            # None takes the lock's own timeout, which waits without a deadline.
-            flock.acquire(timeout=timeout)
-    except FileLockTimeout:
-        raise for_client(LockTimeoutError("Timed out waiting for exclusive file lock")) from None
+            locked = _taken(functools.partial(_take_file, flock), deadline, ends_at_a_stop)
     except OSError as exc:
         raise library_not_writable(lock_path.parent, exc) from exc
+    if not locked:
+        raise for_client(LockTimeoutError("Timed out waiting for exclusive file lock"))
     try:
         # Floor the mutex budget so a file lock that wins right at the deadline
         # still gets a brief blocking attempt instead of a zero-timeout poll that
         # spuriously fails when another thread holds the mutex for an instant.
-        remaining = (
-            _NO_DEADLINE if deadline is None else max(_MUTEX_MIN_WAIT, deadline - time.monotonic())
-        )
-        acquired = mutex.acquire(timeout=remaining)
+        floor = None if deadline is None else max(deadline, time.monotonic() + _MUTEX_MIN_WAIT)
+        acquired = _taken(mutex.acquire, floor, ends_at_a_stop)
         if not acquired:
             raise for_client(LockTimeoutError(f"Timed out waiting for {name}"))
         try:
-            yield
+            with refusing_a_full_disk(lock_path.parent):
+                yield
         finally:
             mutex.release()
     finally:

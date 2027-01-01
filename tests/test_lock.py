@@ -27,6 +27,7 @@ from lilbee.core.config import cfg
 from lilbee.runtime import lock as lockmod
 from lilbee.runtime.lock import (
     _SYNC_TAKE_SLICE_S,
+    LibraryRefusedError,
     LibraryUnlockableError,
     LockingUnsupportedError,
     LockTimeoutError,
@@ -208,6 +209,130 @@ class TestWriteLock:
             order.append("late write")
         assert order == ["written", "exit"]
 
+    def test_an_exit_waits_for_a_whole_change_and_lets_no_other_begin(self, tmp_path):
+        """The change writes after the exit asked, which a write lock alone cannot hold."""
+        writing, release = threading.Event(), threading.Event()
+        order: list[str] = []
+
+        def change() -> None:
+            with lockmod.whole_change(), write_lock(tmp_path):
+                writing.set()
+                release.wait(10)
+                with write_lock(tmp_path, timeout=10):
+                    order.append("written")
+
+        def leave() -> None:
+            lockmod.finish_writes_for_exit()
+            order.append("exit")
+
+        writer = threading.Thread(target=change)
+        writer.start()
+        assert writing.wait(10)
+        leaver = threading.Thread(target=leave)
+        leaver.start()
+        assert poll_until(lambda: lockmod._changes._closed)
+        assert order == []
+        release.set()
+        writer.join(timeout=10)
+        leaver.join(timeout=10)
+
+        assert order == ["written", "exit"]
+
+    @pytest.mark.parametrize("held", ["file-lock", "mutex"])
+    def test_a_change_that_waits_too_long_for_the_library_is_refused(self, tmp_path, held):
+        holder = FileLock(tmp_path / ".lock")
+        if held == "file-lock":
+            holder.acquire()
+        else:
+            lockmod._write_mutex.acquire()
+        try:
+            with (
+                pytest.raises(LockTimeoutError),
+                lockmod.whole_change(),
+                write_lock(tmp_path, timeout=0.3),
+            ):
+                pass
+        finally:
+            holder.release(force=True)
+
+    @pytest.mark.parametrize("held", ["file-lock", "mutex"])
+    def test_a_stop_ends_the_wait_of_a_change_that_wrote_nothing(self, tmp_path, held):
+        holder = FileLock(tmp_path / ".lock")
+        if held == "file-lock":
+            holder.acquire()
+        else:
+            lockmod._write_mutex.acquire()
+        lockmod.give_up_unstarted_changes()
+        started = time.monotonic()
+        try:
+            with (
+                pytest.raises(LibraryRefusedError, match="nothing was changed"),
+                lockmod.whole_change(),
+                write_lock(tmp_path, timeout=None),
+            ):
+                pass
+        finally:
+            holder.release(force=True)
+        assert time.monotonic() - started < lockmod.LOCK_TIMEOUT / 2
+
+    def test_a_change_that_has_written_waits_on_after_a_stop(self, tmp_path):
+        with lockmod.whole_change():
+            with write_lock(tmp_path):
+                pass
+            lockmod.give_up_unstarted_changes()
+            with (
+                FileLock(tmp_path / ".lock"),
+                pytest.raises(LockTimeoutError),
+                write_lock(tmp_path, timeout=0.3),
+            ):
+                pass
+
+    def test_no_change_begins_once_the_exit_waits(self, tmp_path):
+        lockmod._changes.close()
+        with (
+            pytest.raises(LibraryRefusedError, match="nothing was changed"),
+            lockmod.whole_change(),
+            write_lock(tmp_path),
+        ):
+            pass
+        with write_lock(tmp_path, timeout=0):
+            pass
+
+    def test_a_stop_refuses_no_change_that_finds_the_library_free(self, tmp_path):
+        lockmod.give_up_unstarted_changes()
+        with lockmod.whole_change(), write_lock(tmp_path, timeout=0):
+            pass
+        with write_lock(tmp_path, timeout=0):
+            pass
+
+    def test_a_stop_ends_no_wait_of_a_single_write(self, tmp_path):
+        lockmod.give_up_unstarted_changes()
+        with (
+            FileLock(tmp_path / ".lock"),
+            pytest.raises(LockTimeoutError),
+            write_lock(tmp_path, timeout=0.3),
+        ):
+            pass
+
+    def test_a_write_inside_a_write_of_one_change_takes_the_lock_once(self, tmp_path):
+        with lockmod.whole_change(), write_lock(tmp_path):
+            with write_lock(tmp_path, timeout=0):
+                pass
+            with pytest.raises(FileLockTimeout):
+                FileLock(tmp_path / ".lock").acquire(timeout=0)
+        with FileLock(tmp_path / ".lock").acquire(timeout=0):
+            pass
+
+    def test_a_full_disk_in_a_write_inside_a_write_is_refused(self, tmp_path):
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        with (
+            lockmod.whole_change(),
+            write_lock(tmp_path),
+            pytest.raises(LibraryUnlockableError, match="free space"),
+            write_lock(tmp_path),
+        ):
+            raise full
+
     def test_a_writer_that_gets_the_lock_from_the_last_write_does_not_begin(self):
         """The exit closes the lock first, so the next writer in the queue gives it back."""
         mutex = lockmod._WriteMutex()
@@ -301,6 +426,48 @@ class TestWriteLock:
         limit.start()
         limit.join(timeout=10)
         assert not limit.is_alive()
+
+    def test_an_exit_does_not_wait_for_a_change_that_ended_on_a_live_thread(self, tmp_path):
+        """A server keeps its worker threads after each change."""
+        ended, leave = threading.Event(), threading.Event()
+
+        def change() -> None:
+            with lockmod.whole_change(), write_lock(tmp_path):
+                pass
+            ended.set()
+            leave.wait(30)
+
+        worker = threading.Thread(target=change)
+        worker.start()
+        try:
+            assert ended.wait(10)
+            exiting = threading.Thread(target=lockmod.finish_writes_for_exit, daemon=True)
+            exiting.start()
+            exiting.join(timeout=10)
+            assert not exiting.is_alive()
+        finally:
+            leave.set()
+            worker.join(timeout=10)
+
+    def test_an_exit_does_not_wait_for_the_change_of_an_ended_thread(self):
+        """A signal that raised in a change can leave it counted."""
+        worker = threading.Thread(target=lockmod._changes.begin)
+        worker.start()
+        worker.join(timeout=10)
+        exiting = threading.Thread(target=lockmod.finish_writes_for_exit, daemon=True)
+        exiting.start()
+        exiting.join(timeout=10)
+        assert not exiting.is_alive()
+
+    def test_an_exit_does_not_wait_for_a_change_of_the_thread_that_exits(self):
+        def change_then_exit() -> None:
+            lockmod._changes.begin()
+            lockmod.finish_writes_for_exit()
+
+        exiting = threading.Thread(target=change_then_exit, daemon=True)
+        exiting.start()
+        exiting.join(timeout=10)
+        assert not exiting.is_alive()
 
     def test_lock_file_created(self):
         """Lock file is created at the expected path."""

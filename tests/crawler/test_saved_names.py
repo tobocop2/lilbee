@@ -65,6 +65,7 @@ from lilbee.crawler import (
 from lilbee.data.ingest import sync
 from lilbee.data.store import CrawlPage, SourceType, Store
 from lilbee.retrieval.query.formatting import source_label
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.wiki.entity_extractor import EntityKind
 from lilbee.wiki.stubs import WikiStub, load_stub_index, save_stub_index
 from tests._crawl_meta import CrawlMeta, crawl_store, write_crawl_metadata
@@ -884,7 +885,7 @@ async def _crawl_pages(
         for result in results:
             try:  # as the crawler's page stream does around each save (crawler/events.py)
                 await kwargs["on_result"](result)  # type: ignore[operator]
-            except OSError:
+            except (OSError, LibraryRefusedError):
                 _logging.getLogger("lilbee.crawler.events").exception(
                     "Flush failed: %s", result.url
                 )

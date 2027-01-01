@@ -340,6 +340,16 @@ _BROKEN_FILE_MARKERS: tuple[str, ...] = (
     "model is corrupted or incomplete",
     "is not within the file bounds",
 )
+# What llama.cpp prints for a model file or a format of it that the engine cannot load.
+_REFUSED_MODEL_MARKERS: tuple[str, ...] = (
+    "unknown pre-tokenizer",
+    "missing tensor",
+    "wrong number of tensors",
+)
+
+
+class ModelRefusedError(ProviderError):
+    """The engine ran and cannot load this model file or its format."""
 
 
 # The dynamic loader's line when a shared library is absent at process start.
@@ -541,6 +551,12 @@ def classify_upstream_death(tail: str) -> ProviderErrorKind | None:
     if kind is None and missing_engine(tail):
         return ProviderErrorKind.ENGINE_MISSING
     return kind
+
+
+def _model_refused(tail: str) -> bool:
+    """True when the engine ran and cannot load this model file or its format."""
+    lines = (line for line in tail.lower().splitlines() if not _is_survivable_line(line))
+    return any(marker in line for line in lines for marker in _REFUSED_MODEL_MARKERS)
 
 
 def _classify_engine_output(tail: str) -> ProviderErrorKind | None:
@@ -1343,11 +1359,12 @@ class LlamaServerClient:
         classified = classify_upstream_death(tail)
         if classified is not None:
             kind = classified
+        error = ModelRefusedError if _model_refused(tail) else ProviderError
         message = _upstream_death_message(
             kind, resp.status_code, self.model_ref, self.engine_log, tail
         )
         public = _upstream_death_message(kind, resp.status_code, self.model_ref, None, tail)
-        return ProviderError(
+        return error(
             self._with_load_hint(message, kind),
             kind=kind,
             public_message=self._with_load_hint(public, kind),

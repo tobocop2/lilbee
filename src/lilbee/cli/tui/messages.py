@@ -365,6 +365,7 @@ ENGINE_WARMING = "Warming up the model"
 ENGINE_ALMOST_READY = "Loading the engine"
 ENGINE_LOAD_FAILED = Template("The engine failed to load: {error}")
 ENGINE_FAILED_HINT = "Open the Catalog to install a model, or pick a different one in Settings."
+ENGINE_SMALLER_MODEL_HINT = "Pick a smaller model in the Catalog or in Settings."
 ENGINE_NOT_READY = "The engine is not ready yet. Send your prompt again in a moment."
 # Shown once when a prompt first waits on a cold engine and keep_engine_warm is off.
 ENGINE_WARM_TIP = "Tip: Settings > Keep engine warm makes the next launch fast"

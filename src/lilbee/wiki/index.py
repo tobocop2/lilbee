@@ -15,13 +15,14 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
-from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config, cfg
 from lilbee.core.frontmatter import parse_frontmatter
+from lilbee.runtime.lock import refusing_a_full_disk
 from lilbee.wiki.shared import (
     SUBDIR_TO_TYPE,
     WIKI_TYPE_HEADINGS,
     WikiSubdir,
+    write_wiki_file,
 )
 
 log = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ def update_wiki_index(config: Config | None = None) -> Path:
 
     lines.append("")  # trailing newline
     index_path = root / "index.md"
-    atomic_write_text(index_path, "\n".join(lines))
+    write_wiki_file(index_path, "\n".join(lines))
     log.info("Updated wiki index: %d entries", total)
     return index_path
 
@@ -153,9 +154,9 @@ def append_wiki_log(
     timestamp = datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
     entry = f"## [{timestamp}] {action} | {details}\n\n"
 
-    if not log_path.exists():
-        log_path.write_text("# Wiki Log\n\n", encoding="utf-8")
-
-    with log_path.open("a", encoding="utf-8") as f:
-        f.write(entry)
+    with refusing_a_full_disk(root):
+        if not log_path.exists():
+            log_path.write_text("# Wiki Log\n\n", encoding="utf-8")
+        with log_path.open("a", encoding="utf-8") as f:
+            f.write(entry)
     return log_path
