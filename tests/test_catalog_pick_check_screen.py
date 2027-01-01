@@ -415,6 +415,8 @@ async def test_a_late_activation_orders_a_section_without_a_held_row(
     async with _catalog() as (pilot, screen):
         await _asked(pilot, judge, "b")
         screen.set_focus(None)
+        # The grid holds its row until it handles its own blur.
+        assert await wait_until(pilot, lambda: not screen._held_rows())
         await _activate_again(pilot, screen, monkeypatch)
 
         assert _names(screen) == "b c d a"
