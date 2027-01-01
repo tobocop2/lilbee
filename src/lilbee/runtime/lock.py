@@ -44,6 +44,8 @@ LOCK_TIMEOUT = 30.0
 # Seconds an exit with a deadline of its own waits for the library writes still in work.
 EXIT_WRITE_LIMIT_S = 60.0
 _WRITE_CUT = "A library write did not end in %.0f s, so lilbee exits now. Run the command again."
+# Seconds an exit waits for the warning of a cut write to be written.
+_CUT_WARNING_WAIT_S = 1.0
 # Grace (seconds) for a dying predecessor to release the server lock during a
 # restart handoff before a new `lilbee serve` gives up. This budgets the PROMPT
 # path only: a predecessor whose llama-swaps honor SIGTERM releases well inside
@@ -926,7 +928,12 @@ def finish_writes_for_exit(timeout: float | None = None) -> bool:
 def finish_writes_at_a_deadline() -> None:
     """``finish_writes_for_exit`` for an exit that must end: a write past the limit is cut."""
     if not finish_writes_for_exit(EXIT_WRITE_LIMIT_S):
-        log.warning(_WRITE_CUT, EXIT_WRITE_LIMIT_S)
+        # A full stderr that nobody reads blocks the log call, and the exit must not wait on it.
+        warn = threading.Thread(
+            target=log.warning, args=(_WRITE_CUT, EXIT_WRITE_LIMIT_S), daemon=True
+        )
+        warn.start()
+        warn.join(_CUT_WARNING_WAIT_S)
 
 
 @contextmanager
