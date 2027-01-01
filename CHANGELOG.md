@@ -24,7 +24,7 @@ When you press Enter on a model in the model picker, lilbee uses the model and d
 
 When a model waits for its engine to download, a newer model that you picked for the same role stays, also after `/model` or the command palette. A second pick that you decline or that fails leaves the first one to apply.
 
-The screen answers keys much sooner while a long chat answer or wiki page is drawn. A very long answer or a very large table can still stall it for a few seconds.
+The screen answers keys much sooner while a long chat answer is drawn. A very long answer or a very large table can still stall it for a few seconds.
 
 A long answer that arrives piece by piece now finishes drawing much sooner after the model ends.
 

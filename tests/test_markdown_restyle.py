@@ -8,7 +8,7 @@ import pytest
 from textual.app import ComposeResult
 from textual.dom import DOMNode
 from textual.geometry import Spacing
-from textual.widgets import Footer, HelpPanel, Input, Markdown, Static
+from textual.widgets import Footer, HelpPanel, Markdown, Static
 from textual.widgets.markdown import MarkdownBlock
 
 from lilbee.cli.tui.widgets.message import AssistantMessage
@@ -22,14 +22,15 @@ _HELP = "## Pumps\n\nPress enter to start the pump.\n\nThe last paragraph."
 
 
 class _Host(LilbeeAppHost):
-    """The app with its real style sheet and one input that has a help text."""
+    """The app with its real style sheet and one widget that has a help text."""
 
     def __init__(self, help_text: str = "") -> None:
         super().__init__()
         self._help_text = help_text
 
     def compose(self) -> ComposeResult:
-        box = Input()
+        box = Static()
+        box.can_focus = True
         box.HELP = self._help_text
         yield box
         yield Footer()
@@ -63,8 +64,8 @@ async def test_a_new_block_leaves_the_earlier_blocks_unstyled(answer: str) -> No
 
 async def test_the_help_box_ends_at_its_last_block() -> None:
     async with _Host(_HELP).run_test(size=(120, 40)) as pilot:
-        pilot.app.query_one(Input).focus()
-        pilot.app.action_show_help_panel()
+        pilot.app.query_one(Static).focus()
+        await pilot.press("question_mark")
         assert await wait_until(
             pilot, lambda: bool(pilot.app.screen.query("#widget-help MarkdownBlock")), timeout=_WAIT
         )
@@ -81,8 +82,8 @@ async def test_the_help_box_ends_at_its_last_block() -> None:
 
 async def test_the_help_panel_opens_on_a_widget_without_help() -> None:
     async with _Host().run_test(size=(120, 40)) as pilot:
-        pilot.app.query_one(Input).focus()
-        pilot.app.action_show_help_panel()
+        pilot.app.query_one(Static).focus()
+        await pilot.press("question_mark")
         assert await wait_until(
             pilot, lambda: bool(pilot.app.screen.query(HelpPanel)), timeout=_WAIT
         )

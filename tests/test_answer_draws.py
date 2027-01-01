@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
 import pytest
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
+from textual.widget import AwaitRemove
 from textual.widgets import Footer, Markdown, Static
 
-from lilbee.cli.tui.widgets.message import AssistantMessage
+from lilbee.cli.tui.widgets.message import AssistantMessage, _AnswerMarkdownIt
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 
@@ -114,6 +115,52 @@ async def test_a_finished_answer_reaches_the_widget_at_once_during_a_draw() -> N
             release.set()
             await pilot.app.workers.wait_for_complete()
         assert widget.source == "one two"
+        # The finished text is drawn once: a second draw of a long answer costs seconds.
+        assert asked == ["one ", "one two"]
+
+
+async def test_the_draw_of_a_replaced_widget_does_not_let_a_second_draw_start() -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, old = await _mounted(pilot)
+        remove = old.remove
+        with ExitStack() as holds, _held_draws(old) as (old_asked, _):
+            bubble.append_content("one ")
+            assert await wait_until(pilot, lambda: len(old_asked) == 1, timeout=_WAIT)
+            new_draws: list[tuple[list[str], asyncio.Event]] = []
+
+            def take_a_token_then_remove() -> AwaitRemove:
+                # The new widget is in place and the old draw still runs.
+                new = bubble.query(Markdown).last()
+                new_draws.append(holds.enter_context(_held_draws(new)))
+                bubble.append_content("two ")
+                return remove()
+
+            with patch.object(old, "remove", take_a_token_then_remove):
+                await bubble.rebuild_content_widget(use_markdown=True)
+            asked, release = new_draws[0]
+            assert await wait_until(pilot, lambda: len(asked) == 1, timeout=_WAIT)
+            await pilot.pause()
+            bubble.append_content("three")
+            await pilot.pause()
+            assert asked == ["one two "]
+            release.set()
+            drawn = bubble.query_one(Markdown)
+            assert await wait_until(pilot, lambda: drawn.source == "one two three", timeout=_WAIT)
+
+
+async def test_a_parser_fault_keeps_the_app_open_and_the_whole_answer(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async with _Host().run_test(size=(80, 24)) as pilot:
+        bubble, _ = await _mounted(pilot)
+        with patch.object(_AnswerMarkdownIt, "parse", side_effect=RuntimeError("parser broke")):
+            bubble.append_content("one ")
+            assert await wait_until(pilot, lambda: _draw_errors(caplog) == 1, timeout=_WAIT)
+            bubble.append_content("two")
+            bubble.finish()
+            assert await wait_until(pilot, lambda: "one two" in _shown_plain(bubble), timeout=_WAIT)
+        assert pilot.app.is_running
+        assert _draw_errors(caplog) == 1
 
 
 @pytest.mark.parametrize("remove", ["switch", "bubble"])
