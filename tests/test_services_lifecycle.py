@@ -42,6 +42,7 @@ from lilbee.app.services import (
 from lilbee.cli.helpers import _run_foreground_sync
 from lilbee.runtime import lock as lock_mod
 from lilbee.runtime.lock import write_lock
+from lilbee.runtime.stop_watch import StopWatch
 from tests._signals import saved_wakeup
 
 # The exact signals production installs: (SIGTERM, SIGHUP) on POSIX, SIGTERM alone
@@ -2216,18 +2217,27 @@ def test_a_second_signal_inside_the_handler_of_the_first_ends_the_process(
     ends = _record_exits(monkeypatch)
     install_engine_lifecycle_hooks()
     ask_server = services_mod.request_server_exit
+    take = StopWatch._stop_for
+    first_raised = threading.Event()
     second = [signal.SIGTERM]
+
+    def take_after_the_raise(watch: StopWatch, signum: int) -> None:
+        # Windows resets the handler until the raise returns: a second raise ends the process.
+        assert first_raised.wait(5)
+        take(watch, signum)
 
     def interrupted(status: int) -> bool:
         if second:
             signal.raise_signal(second.pop())
         return ask_server(status)
 
+    monkeypatch.setattr(StopWatch, "_stop_for", take_after_the_raise)
     monkeypatch.setattr(services_mod, "request_server_exit", interrupted)
 
     async def serve() -> None:
         with loop_takes_signals(asyncio.get_running_loop()):
             signal.raise_signal(signal.SIGTERM)
+            first_raised.set()
             await asyncio.sleep(10)
 
     with pytest.raises(SystemExit), asyncio.Runner(loop_factory=loop_factory) as runner:

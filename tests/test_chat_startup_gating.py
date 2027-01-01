@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import threading
+from typing import Any
 from unittest import mock
 
 import pytest
 from textual.app import ComposeResult
+from textual.pilot import Pilot
 
 from conftest import TEST_EMBED_REF, TEST_LOCAL_REF, make_mock_services
 from lilbee.app.placement import LowMemoryRole
@@ -19,6 +22,7 @@ from lilbee.core.config import cfg
 from lilbee.core.remedy import engine_command
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.warm_progress import WarmPhase, WarmProgress
+from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._toasts import posted_toasts
 
@@ -157,8 +161,6 @@ async def test_a_chat_model_of_unknown_size_toasts_a_warning_when_it_is_ready(
     """The first cold prompt toasts the unknown-size sentence once the engine serves."""
     from textual.widgets._toast import Toast
 
-    from tests._async_wait import wait_until
-
     app = _ChatHost()
     async with app.run_test(size=size, notifications=True) as pilot:
         await pilot.pause()
@@ -210,18 +212,47 @@ def _warning_toasts() -> list[str]:
     return [n.message for n in posted_toasts() if n.severity == "warning"]
 
 
-async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_warming_services):
+async def _end_load_after_the_warning(
+    pilot: Pilot, engine_wait: asyncio.Task[Any], loaded: threading.Event
+) -> Any:
+    """Hold the load open until the warning shows, then end it; return what the wait gave."""
+
+    def _broke() -> bool:
+        return engine_wait.done() and engine_wait.exception() is not None
+
+    try:
+        await wait_until(pilot, lambda: _LOW_NOTICE in _warning_toasts() or _broke(), timeout=30.0)
+        shown = [n.message for n in posted_toasts()]
+    finally:
+        loaded.set()
+    result = await engine_wait
+    await pilot.pause()
+    assert _LOW_NOTICE in shown, (
+        f"no free-memory warning before the load ended; toasts until then: {shown}, "
+        f"toasts now: {[n.message for n in posted_toasts()]}"
+    )
+    return result
+
+
+@pytest.fixture
+def _no_wait_at_mount(monkeypatch):
+    """Keep the screen from starting its own engine wait at mount, which also toasts."""
+    monkeypatch.setattr("lilbee.app.placement.chat_warm_in_flight", lambda: False)
+
+
+async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(
+    _warming_services, _no_wait_at_mount
+):
     """The toast is posted while the model loads, and only once."""
     app = _ChatHost()
     async with app.run_test(size=(80, 24), notifications=True) as pilot:
         await pilot.pause()
         screen = app.screen
-        seen_at_wait: list[int] = []
+        loaded = threading.Event()
 
         def _wait(*, on_progress, **_kwargs):
             on_progress(WarmProgress(phase=WarmPhase.LOADING_ENGINE))
-            seen_at_wait.append(len([n for n in posted_toasts() if n.message == _LOW_NOTICE]))
-            return True
+            return loaded.wait()
 
         with (
             mock.patch("lilbee.app.placement.chat_engine_ready", return_value=False),
@@ -232,12 +263,13 @@ async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_wa
                 side_effect=itertools.cycle([(_short(),), (_short(f"{_LOW_NOTICE} Again.", 17),)]),
             ),
         ):
-            for _ in range(2):
-                assert await asyncio.to_thread(screen._await_chat_engine, _turn(mock.MagicMock()))
+            first = asyncio.create_task(
+                asyncio.to_thread(screen._await_chat_engine, _turn(mock.MagicMock()))
+            )
+            assert await _end_load_after_the_warning(pilot, first, loaded)
+            assert await asyncio.to_thread(screen._await_chat_engine, _turn(mock.MagicMock()))
         await pilot.pause()
-        assert seen_at_wait == [1, 1]
-        warnings = [n for n in posted_toasts() if n.severity == "warning"]
-        assert [n.message for n in warnings] == [_LOW_NOTICE]
+        assert _warning_toasts() == [_LOW_NOTICE]
 
 
 @pytest.mark.parametrize("says_progress", [True, False])
@@ -245,24 +277,19 @@ async def test_a_chat_model_past_the_free_memory_toasts_once_during_the_wait(_wa
     "path", ["_await_chat_engine", "_await_first_engine_load", "_reload_chat_model_worker"]
 )
 async def test_each_engine_wait_toasts_the_free_memory_warning(
-    _warming_services, monkeypatch, path, says_progress
+    _warming_services, _no_wait_at_mount, path, says_progress
 ):
     """A wait toasts while the model loads, and after it when the load reported nothing."""
-    from tests._async_wait import wait_until
-
     app = _ChatHost()
-    # Without this the screen starts its own wait at mount, which also toasts.
-    monkeypatch.setattr("lilbee.app.placement.chat_warm_in_flight", lambda: False)
     async with app.run_test(size=(80, 24), notifications=True) as pilot:
         await pilot.pause()
         screen = app.screen
-        seen_at_wait: list[bool] = []
-        expected = [True] if says_progress else []
+        loaded = threading.Event()
 
         def _wait(*, on_progress, **_kwargs):
             if says_progress:
                 on_progress(WarmProgress(phase=WarmPhase.LOADING_ENGINE))
-                seen_at_wait.append(_LOW_NOTICE in _warning_toasts())
+                loaded.wait()
             return True
 
         with (
@@ -274,17 +301,13 @@ async def test_each_engine_wait_toasts_the_free_memory_warning(
         ):
             if path == "_await_chat_engine":
                 turn = _turn(mock.MagicMock())
-                assert await asyncio.to_thread(screen._await_chat_engine, turn)
+                wait = asyncio.create_task(asyncio.to_thread(screen._await_chat_engine, turn))
+                assert await _end_load_after_the_warning(pilot, wait, loaded)
             else:
-                getattr(screen, path)()
-            # The worker notes what it saw only after the toast is up.
-            await wait_until(
-                pilot,
-                lambda: _LOW_NOTICE in _warning_toasts() and seen_at_wait == expected,
-                timeout=30.0,
-            )
+                wait = asyncio.create_task(getattr(screen, path)().wait())
+                await _end_load_after_the_warning(pilot, wait, loaded)
+        await pilot.pause()
         assert _warning_toasts() == [_LOW_NOTICE]
-        assert seen_at_wait == expected
 
 
 async def test_await_engine_cancelled_wait_stays_silent(_warming_services):

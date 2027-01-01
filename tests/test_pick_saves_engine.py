@@ -402,8 +402,15 @@ async def test_a_catalog_pick_a_running_server_cannot_apply_is_shown(
     app = LilbeeAppHost()
     async with app.run_test(size=(120, 40)) as pilot:
         enqueued = await _pick_in_catalog(app, pilot, monkeypatch)
-        assert await wait_until(pilot, lambda: len(enqueued) == 1)
-        assert _toasted("could not apply it: boom")
+        # One wait for both: two in a row could reach pytest's own limit.
+        await wait_until(
+            pilot,
+            lambda: len(enqueued) == 1 and _toasted("could not apply it: boom"),
+            timeout=30.0,
+        )
+        toasts = [n.message for n in posted_toasts()]
+        assert len(enqueued) == 1, f"the model was not downloaded; toasts: {toasts}"
+        assert _toasted("could not apply it: boom"), f"no warning; toasts: {toasts}"
         assert app.return_code is None
         assert _on_disk() == {EMBEDDER: "tei"}
 
