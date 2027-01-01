@@ -1737,7 +1737,7 @@ brew install tobocop2/tap/lilbee-compat-cuda
 paru -S lilbee-compat-cuda
 nix run github:tobocop2/lilbee#lilbee-compat-cuda
 scoop install lilbee-compat-cuda
-flatpak install lilbee io.github.tobocop2.lilbee.compat-cuda
+flatpak install tobocop2 io.github.tobocop2.lilbee.compat-cuda
 docker run --rm --gpus all ghcr.io/tobocop2/lilbee:compat-cuda --help
 ```
 

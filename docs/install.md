@@ -32,13 +32,15 @@ lilbee               # start the terminal app and pick your models
 | **AUR**               | `paru -S lilbee`                                                                         | Arch Linux. Works with `yay`, `pacaur` or any helper. |
 | **Docker**            | `docker run --rm -v lilbee-data:/home/lilbee/data ghcr.io/tobocop2/lilbee:latest --help` | GHCR image, tagged by version and `latest`. Mount a volume at `/home/lilbee/data`. The `:cuda` and `:rocm` tags carry the vendor builds. |
 | **Nix**               | `nix run github:tobocop2/lilbee`                                                         | NixOS, nix-darwin, or any host with nix. On Linux the flake bundles `glibc`, `libgomp` and `vulkan-loader`, so it runs on bare NixOS. |
-| **Flatpak**           | `flatpak remote-add --if-not-exists lilbee https://tobocop2.github.io/flatpak-lilbee/lilbee.flatpakrepo && flatpak install lilbee io.github.tobocop2.lilbee` | Linux x86_64. Needs the [Flathub remote](https://flathub.org/setup) for the runtime. Run it with `flatpak run io.github.tobocop2.lilbee`, or add `alias lilbee='flatpak run io.github.tobocop2.lilbee'` to your shell rc. Data lives under `~/.var/app/io.github.tobocop2.lilbee/`. A single-file `lilbee.flatpakref` is on the [release page](https://github.com/tobocop2/lilbee/releases/latest). |
+| **Flatpak**           | `flatpak remote-add --if-not-exists tobocop2 https://tobocop2.github.io/flatpak/tobocop2.flatpakrepo && flatpak install tobocop2 io.github.tobocop2.lilbee` | Linux x86_64. Needs the [Flathub remote](https://flathub.org/setup) for the runtime. Run it with `flatpak run io.github.tobocop2.lilbee`, or add `alias lilbee='flatpak run io.github.tobocop2.lilbee'` to your shell rc. Data lives under `~/.var/app/io.github.tobocop2.lilbee/`. A single-file `lilbee.flatpakref` is on the [release page](https://github.com/tobocop2/lilbee/releases/latest). |
 | **Snap**              | `curl -LO https://github.com/tobocop2/lilbee/releases/latest/download/lilbee-linux-x86_64.snap && sudo snap install ./lilbee-linux-x86_64.snap --dangerous --classic` | Linux x86_64. The snap is sideloaded, so snapd calls it `--dangerous` (unsigned) and it does not auto-update. Run the same command again to upgrade. |
 | **Scoop**             | `scoop install git; scoop bucket add lilbee https://github.com/tobocop2/scoop-lilbee; scoop install lilbee` | Windows x86_64. Scoop needs git to add a bucket. The install reads your NVIDIA driver and picks the CUDA build (555.85+ gets cu125, 551.61+ gets cu124), else the Vulkan build. If you added the bucket before 2026-09-08, run `scoop bucket rm lilbee` and add it again. |
 | **Scoop, test version** | `scoop install git; scoop bucket add lilbee https://github.com/tobocop2/scoop-lilbee; scoop install lilbee-rc` | Windows x86_64. A test version: the newest release candidate, as the command `lilbee-rc`, beside a stable `lilbee`. Vulkan build only, also with an NVIDIA card. See [Test a release candidate](#test-a-release-candidate). |
 | **npm**               | `npm install -g lilbee`                                                                  | macOS, Linux x86_64 and Windows, Node 18+. A small launcher: on first run it detects your hardware, downloads the matching binary, verifies it and caches it. `lilbee prepare` does this ahead of time. `npx -y lilbee mcp` runs the MCP server for agent hosts. |
 | **Install script**    | `curl -fsSL https://lilbee.sh/install.sh \| sh`<br>`irm https://lilbee.sh/install.ps1 \| iex` | Detects your hardware (CUDA, ROCm, Metal or the AVX baseline) and refuses a download whose SHA-256 does not match the release's `SHA256SUMS`. Installs one file to `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\lilbee`) and adds it to your PATH. `LILBEE_NO_MODIFY_PATH=1` skips the PATH change. `LILBEE_INSTALL_DIR`, `LILBEE_RELEASE` and `LILBEE_VARIANT` set the folder, the release and the build. Run it again to upgrade. To uninstall, delete the file. |
 | **Standalone binary** | [download for your platform](https://github.com/tobocop2/lilbee/releases/latest)        | One file with its own Python. Linux needs glibc 2.34+. The macOS and Windows builds are unsigned: if Gatekeeper blocks a browser download, run `xattr -d com.apple.quarantine ./lilbee-macos-arm64`. |
+
+The Flatpak repository moved. If you installed from the old address, `flatpak update` finds no new release until you run `flatpak remote-modify --url=https://tobocop2.github.io/flatpak/repo/ lilbee`. If Flatpak says the remote is not found, run `flatpak remotes --columns=name,url` and use the name beside the old address. Use the name of your remote where this page says `tobocop2`.
 
 ## Test a release candidate
 
@@ -73,7 +75,7 @@ The default Vulkan build works on NVIDIA cards. The CUDA build is faster, and it
 | **Homebrew** | `brew install tobocop2/tap/lilbee-cuda` |
 | **AUR**      | `paru -S lilbee-cuda` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-cuda` |
-| **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.cuda` |
+| **Flatpak**  | `flatpak install tobocop2 io.github.tobocop2.lilbee.cuda` |
 | **Scoop**    | `scoop install lilbee-cuda` (cu125 in one download, driver 555.85+. The plain `lilbee` install also picks CUDA, but downloads the Vulkan build first.) |
 | **Binary**   | [`lilbee-linux-x86_64-cu125`](https://github.com/tobocop2/lilbee/releases/latest) or [`lilbee-windows-x86_64-cu125.exe`](https://github.com/tobocop2/lilbee/releases/latest) |
 | **pip**      | `pip install --pre lilbee` |
@@ -90,7 +92,7 @@ The default Vulkan build works on AMD cards and stays the fallback when ROCm is 
 | **Homebrew** | `brew install tobocop2/tap/lilbee-rocm` |
 | **AUR**      | `paru -S lilbee-rocm` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-rocm` |
-| **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.rocm` |
+| **Flatpak**  | `flatpak install tobocop2 io.github.tobocop2.lilbee.rocm` |
 | **Binary**   | [`lilbee-linux-x86_64-rocm`](https://github.com/tobocop2/lilbee/releases/latest) |
 | **pip**      | `pip install --pre lilbee` |
 | **uv**       | `uv tool install --prerelease=allow lilbee` |
@@ -123,7 +125,7 @@ Intel CPUs before 2013 and AMD CPUs before Zen lack [AVX2](https://en.wikipedia.
 | **AUR**      | `paru -S lilbee-compat` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-compat` |
 | **Scoop**    | `scoop install lilbee-compat` |
-| **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.compat` |
+| **Flatpak**  | `flatpak install tobocop2 io.github.tobocop2.lilbee.compat` |
 | **Snap**     | `curl -LO https://github.com/tobocop2/lilbee/releases/latest/download/lilbee-compat-linux-x86_64.snap && sudo snap install ./lilbee-compat-linux-x86_64.snap --dangerous --classic` |
 | **Binary**   | [`lilbee-compat-linux-x86_64`](https://github.com/tobocop2/lilbee/releases/latest), [`lilbee-compat-windows-x86_64.exe`](https://github.com/tobocop2/lilbee/releases/latest), or [`lilbee-compat-macos-x86_64`](https://github.com/tobocop2/lilbee/releases/latest) (pre-AVX2 Intel Macs, for example the 2013 Mac Pro) |
 | **Binary + GPU** | [`lilbee-compat-linux-x86_64-cu124`](https://github.com/tobocop2/lilbee/releases/latest) (NVIDIA, driver 550+) or [`lilbee-compat-linux-x86_64-rocm`](https://github.com/tobocop2/lilbee/releases/latest) (AMD). These need a CPU with AVX (2011+). |
@@ -139,7 +141,7 @@ For an older CPU with an NVIDIA GPU (AVX, 2011+), `lilbee-compat-cuda` is the co
 | **AUR**      | `paru -S lilbee-compat-cuda` |
 | **Nix**      | `nix run github:tobocop2/lilbee#lilbee-compat-cuda` |
 | **Scoop**    | `scoop install lilbee-compat-cuda` |
-| **Flatpak**  | `flatpak install lilbee io.github.tobocop2.lilbee.compat-cuda` |
+| **Flatpak**  | `flatpak install tobocop2 io.github.tobocop2.lilbee.compat-cuda` |
 | **Snap**     | `curl -LO https://github.com/tobocop2/lilbee/releases/latest/download/lilbee-compat-linux-x86_64-cu124.snap && sudo snap install ./lilbee-compat-linux-x86_64-cu124.snap --dangerous --classic` |
 | **Docker**   | `docker run --rm --gpus all ghcr.io/tobocop2/lilbee:compat-cuda --help` |
 | **Binary**   | [`lilbee-compat-linux-x86_64-cu124`](https://github.com/tobocop2/lilbee/releases/latest) or [`lilbee-compat-windows-x86_64-cu124.exe`](https://github.com/tobocop2/lilbee/releases/latest) |

@@ -21,7 +21,7 @@ _RENDER = pathlib.Path(__file__).resolve().parents[1] / "packaging/tools/render_
 _FLATPAK = pathlib.Path(__file__).resolve().parents[1] / "packaging/flatpak"
 
 _GROUP = "Flatpak Ref"
-_REPO_URL = "https://tobocop2.github.io/flatpak-lilbee/repo/"
+_REPO_URL = "https://tobocop2.github.io/flatpak/repo/"
 _KEY = b"\x99\x02\x0dnot a real key\x00\xff"
 
 _APP_IDS = [
@@ -44,7 +44,7 @@ def _run(metainfo: pathlib.Path, key_file: pathlib.Path) -> subprocess.Completed
             "--gpg-key-file",
             str(key_file),
             "--remote-name",
-            "lilbee",
+            "tobocop2",
         ],
         capture_output=True,
         text=True,
@@ -127,7 +127,7 @@ def test_the_display_fields_come_from_the_metainfo(app_id, key_file):
 @pytest.mark.parametrize("app_id", _APP_IDS)
 def test_the_suggested_remote_is_the_one_the_docs_name(app_id, key_file):
     """Installs from a ref and from the documented remote-add must not diverge."""
-    assert _render(app_id, key_file)[_GROUP]["SuggestRemoteName"] == "lilbee"
+    assert _render(app_id, key_file)[_GROUP]["SuggestRemoteName"] == "tobocop2"
 
 
 def test_every_published_channel_is_covered_here():

@@ -619,14 +619,14 @@
         <div class="oschips"><span class="oschip">Linux x86_64</span></div>
         <div class="install">
           <span class="prompt">$</span>
-          <span class="cmd">flatpak remote-add --if-not-exists lilbee https://tobocop2.github.io/flatpak-lilbee/lilbee.flatpakrepo &amp;&amp; flatpak install lilbee io.github.tobocop2.lilbee</span>
+          <span class="cmd">flatpak remote-add --if-not-exists tobocop2 https://tobocop2.github.io/flatpak/tobocop2.flatpakrepo &amp;&amp; flatpak install tobocop2 io.github.tobocop2.lilbee</span>
           <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
         </div>
         <div class="variant cuda">
           <span class="variant-tag">NVIDIA · CUDA</span>
           <div class="install">
             <span class="prompt">$</span>
-            <span class="cmd">flatpak install lilbee io.github.tobocop2.lilbee.cuda</span>
+            <span class="cmd">flatpak install tobocop2 io.github.tobocop2.lilbee.cuda</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
         </div>
@@ -634,7 +634,7 @@
           <span class="variant-tag">AMD · ROCm</span>
           <div class="install">
             <span class="prompt">$</span>
-            <span class="cmd">flatpak install lilbee io.github.tobocop2.lilbee.rocm</span>
+            <span class="cmd">flatpak install tobocop2 io.github.tobocop2.lilbee.rocm</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
         </div>
@@ -642,7 +642,7 @@
           <span class="variant-tag">older CPU · no AVX2</span>
           <div class="install">
             <span class="prompt">$</span>
-            <span class="cmd">flatpak install lilbee io.github.tobocop2.lilbee.compat</span>
+            <span class="cmd">flatpak install tobocop2 io.github.tobocop2.lilbee.compat</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
         </div>
@@ -650,7 +650,7 @@
           <span class="variant-tag">older CPU · NVIDIA CUDA</span>
           <div class="install">
             <span class="prompt">$</span>
-            <span class="cmd">flatpak install lilbee io.github.tobocop2.lilbee.compat-cuda</span>
+            <span class="cmd">flatpak install tobocop2 io.github.tobocop2.lilbee.compat-cuda</span>
             <button type="button" class="copy" aria-label="Copy command">[ COPY ]</button>
           </div>
         </div>
@@ -659,6 +659,7 @@
           <p class="extras">run with <code>flatpak run io.github.tobocop2.lilbee</code> &nbsp;.&nbsp; plain <code>lilbee</code> command: <code>alias lilbee='flatpak run io.github.tobocop2.lilbee'</code> (append <code>.cuda</code> / <code>.rocm</code> / <code>.compat</code> / <code>.compat-cuda</code> for a vendor build)</p>
           <p class="extras">needs the <a href="https://flathub.org/setup">Flathub remote</a> for the runtime &nbsp;.&nbsp; <code>flatpak update</code> picks up new releases &nbsp;.&nbsp; prefer one file? <code>flatpak install ./lilbee.flatpakref</code>, from the <a href="https://github.com/tobocop2/lilbee/releases/latest">latest release</a></p>
           <p class="extras">wraps the release binary, so the <code>[crawler]</code> / <code>[providers]</code> / <code>[graph]</code> extras are already included</p>
+          <p class="extras">already have lilbee from Flatpak? the repository moved: the <a href="https://github.com/tobocop2/lilbee/blob/main/docs/install.md">install guide</a> has the one command that keeps updates coming</p>
         </div>
       </div>
 
