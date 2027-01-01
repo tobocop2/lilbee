@@ -129,7 +129,12 @@ class TestPlanOfASharedCard:
         with pytest.raises(PlacementError, match=r"device 0 has 11\.2 GiB usable"):
             self._pinned(12)
 
-    def test_an_auto_role_beside_a_pin_gets_the_room_that_the_pin_leaves(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(("pinned", "left"), [(4, 12.0), (10, 7.2)])
+    def test_an_auto_role_beside_a_pin_gets_the_room_that_the_pin_leaves(
+        self, monkeypatch, pinned, left
+    ) -> None:
+        # 7.2 GiB of the 24 GiB card stay free. A pin of 4 leaves 4.8 of 16 GiB above them,
+        # and a pin of 10 leaves none, so the auto role gets only the kept part.
         monkeypatch.setattr(cfg, "usable_vram_fraction", 0.7)
         seen: list[dict[int, int]] = []
 
@@ -141,12 +146,11 @@ class TestPlanOfASharedCard:
             PlacementSpec.from_json('{"chat": {"devices": [0]}, "embed": {"target": "auto"}}'),
             (WorkerRole.CHAT, WorkerRole.EMBED),
             {0: 16 * GIB},
-            estimate_peak=lambda _role, _ratio, _cards: (4 * GIB,),
+            estimate_peak=lambda _role, _ratio, _cards: (pinned * GIB,),
             plan_auto=plan_auto,
             outside={0: 8 * GIB},
         )
-        # 16 free less 7.2 kept less 4 of chat is 4.8 usable, which is 12 free on this card.
-        assert seen == [{0: 12 * GIB}]
+        assert seen == [{0: pytest.approx(left * GIB, abs=1)}]
 
     def test_a_model_past_the_share_is_refused_with_what_the_card_can_hold(
         self, monkeypatch

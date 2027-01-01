@@ -34,6 +34,7 @@ from lilbee.providers.fleet.placement_spec import (
 from lilbee.providers.fleet.vram import (
     fit_target_mib,
     free_bytes_for,
+    share_kept_free,
     usable_bytes,
     usable_vram_fraction,
 )
@@ -650,7 +651,8 @@ def card_refusal(
     only when the host lists more than one.
 
     *alone* is the usable room of the card with no holder on it (default: the set
-    share of *capacity*). Need past it makes the model itself too large.
+    share of *capacity*). Need past it makes the model itself too large, and zero of it
+    means that the set share and the other programs leave no room for any model.
     """
     if needed <= room:
         return None
@@ -664,6 +666,13 @@ def card_refusal(
         return f"{figures}. {held}" if held else figures
     if alone is None:
         alone = capacity * usable_vram_fraction()
+    if alone <= 0 < capacity:
+        kept = memory_size_text(share_kept_free(round(capacity + outside)))
+        return (
+            f"{figures}. Other programs hold {memory_size_text(outside)} of this GPU, and "
+            f"usable_vram_fraction ({usable_vram_fraction():g}) keeps {kept} of it free, so no "
+            "model fits. Raise usable_vram_fraction, or free GPU memory in the other programs."
+        )
     if holders and needed <= alone:
         roles = " or ".join(h.role.value for h in holders)
         move = "cpu or another card" if cards > 1 else "cpu"

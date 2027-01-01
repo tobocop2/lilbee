@@ -4653,7 +4653,14 @@ def _resolve_placement(
                 refuse_oversize=bool(on_cards) or _is_mixed(engines),
             )
             if on_cards:
-                past_named = _auto_roles_past_named(placed, inputs, unpinnable, on_cards)
+                past_named = _auto_roles_past_named(
+                    placed,
+                    inputs,
+                    unpinnable,
+                    on_cards,
+                    devices,
+                    auto_cards if budget is None else {},
+                )
                 if past_named:
                     raise TargetRefusedError(past_named)
             return placed
@@ -4737,18 +4744,55 @@ def _auto_roles_past_named(
     inputs: Sequence[ModelPlacementInput],
     unpinnable: tuple[WorkerRole, ...],
     named: frozenset[WorkerRole],
+    devices: Sequence[FleetDevice],
+    capacity: Mapping[int, int],
 ) -> dict[WorkerRole, str]:
-    """The reason for each auto role left out beside the *named* roles and the auto roles placed."""
-    sizes = {model.role: model.est_vram_bytes for model in inputs}
+    """The reason for each auto role left out beside the *named* roles and the auto roles placed.
+
+    *capacity* is what each card has before the named roles; empty on shared memory.
+    """
+    by_role = {model.role: model for model in inputs}
     own_gpu = {model.role for model in inputs if model.own_gpu}
     holders = {*named, *(inst.role for inst in placed.instances)} - own_gpu
     beside = ", ".join(sorted(role.value for role in holders))
-    return {
-        role: f"{role.value}: needs {memory_size_text(sizes[role])}, which does not fit in the "
-        f"memory left beside {beside}. Use a smaller model, or set its target to cpu."
-        for role in placed.unplaceable_roles
-        if role not in unpinnable
-    }
+    reasons: dict[WorkerRole, str] = {}
+    for role in placed.unplaceable_roles:
+        if role in unpinnable:
+            continue
+        model = by_role[role]
+        if no_room := _no_room_for_any_model(f"{role.value}:", model, devices, capacity):
+            reasons[role] = f"{no_room} You can also set its target to cpu."
+            continue
+        reasons[role] = (
+            f"{role.value}: needs {memory_size_text(model.est_vram_bytes)}, which does not fit "
+            f"in the memory left beside {beside}. Use a smaller model, or set its target to cpu."
+        )
+    return reasons
+
+
+def _no_room_for_any_model(
+    subject: str,
+    model: ModelPlacementInput,
+    devices: Iterable[FleetDevice],
+    capacity: Mapping[int, int],
+) -> str | None:
+    """The refusal of *model* when each card it may take has no usable byte, else None."""
+    rooms = {i: room for i, room in capacity.items() if not model.cards or i in model.cards}
+    sizes = _card_sizes(devices)
+    room = max(rooms.values(), default=0)
+    if room <= 0 or any(usable_bytes(free, sizes[i]) > 0 for i, free in rooms.items()):
+        return None
+    roomiest = max(rooms, key=lambda i: rooms[i])
+    return card_refusal(
+        subject,
+        roomiest,
+        model.est_vram_bytes,
+        0.0,
+        room,
+        fix=True,
+        outside=sizes[roomiest] - room,
+        alone=0.0,
+    )
 
 
 def _auto_placement(
@@ -5571,15 +5615,17 @@ def _unplaceable_reasons(
     """The sentence for each role that gets no server, with its cause and the next step.
 
     On one pool the budget is the cause. On discrete cards the causes are checked
-    in order: a pin that cannot reach the engine, a role larger than the largest
-    card with no split that holds it, and a role with no room beside the others.
+    in order: a pin that cannot reach the engine, cards with no usable byte, a role
+    larger than the largest card with no split that holds it, and a role with no room
+    beside the others.
     """
     reasons: dict[WorkerRole, str] = {}
     if not placement.unplaceable_roles:
         return reasons
     mixed = _is_mixed(engines)
     unpinnable = _roles_without_a_pin(inputs, devices, engines, unified_budget, host_cards)
-    charges = {model.role: model.est_vram_bytes for model in inputs}
+    by_role = {model.role: model for model in inputs}
+    charges = {role: model.est_vram_bytes for role, model in by_role.items()}
     only = {model.role: model.cards for model in inputs if model.cards}
     on_cards = [role for role in placement.unplaceable_roles if role in charges]
     sizes = _card_sizes(devices)
@@ -5628,6 +5674,10 @@ def _unplaceable_reasons(
                 f"{host_cards.said} GPUs and {engine} cannot be told which one to use. "
                 "Use another engine for this role."
             )
+        elif no_room := _no_room_for_any_model(
+            f"{role.value} model {model}", by_role[role], devices, capacity
+        ):
+            reasons[role] = no_room
         elif role not in fits_alone and (equal := _equal_split_refusal(role, inputs, placement)):
             reasons[role] = f"{role.value} model {model} {equal}"
         elif role not in fits_alone:

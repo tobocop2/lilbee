@@ -406,6 +406,7 @@ EMBED_THREE_TIMES_ON_THE_CARD = (
 )
 CHAT_PINNED_EMBED_ON_CPU = '{"chat": {"devices": [0]}, "embed": {"target": "cpu"}}'
 CHAT_AUTO_EMBED_ON_CPU = '{"chat": {"target": "auto"}, "embed": {"target": "cpu"}}'
+EMBED_PINNED_CHAT_AUTO = '{"embed": {"devices": [0]}, "chat": {"target": "auto"}}'
 
 
 class _CardWithATenant(_RealSizeEngine):
@@ -574,6 +575,105 @@ class TestAnotherProcessHoldsTheCard:
         reason = card_refusal("m", 0, 2 * GIB, 0.0, 8 * GIB, fix=False, outside=1)
         assert reason is not None
         assert reason.endswith("Another process (under 1 MiB) holds the rest.")
+
+
+class TestTheShareLeavesNoRoomForAnyModel:
+    """Other programs hold 5 GiB of an 8 GiB card, and a share of 0.5 keeps 4 GiB of it free."""
+
+    NO_ROOM = (
+        "needs 1.0 GiB but device 0 has 0 MiB usable (8.0 GiB total, 50% headroom). "
+        "Other programs hold 5.0 GiB of this GPU, and usable_vram_fraction (0.5) keeps 4.0 GiB "
+        "of it free, so no model fits. Raise usable_vram_fraction, or free GPU memory in the "
+        "other programs."
+    )
+
+    def test_an_auto_chat_names_the_share_and_the_programs(self, tmp_path, monkeypatch) -> None:
+        plan = plan_beside_a_tenant(
+            monkeypatch, tmp_path, 3 * GIB, CHAT_AUTO_EMBED_ON_CPU, share=0.5
+        )
+        assert plan.refused_roles[WorkerRole.CHAT] == f"The chat model {CHAT_REF} {self.NO_ROOM}"
+
+    def test_an_auto_chat_beside_a_pin_names_them_and_keeps_the_cpu_remedy(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        plan = plan_beside_a_tenant(
+            monkeypatch, tmp_path, 3 * GIB, EMBED_PINNED_CHAT_AUTO, share=0.5
+        )
+        assert plan.refused_roles[WorkerRole.CHAT] == (
+            f"chat: {self.NO_ROOM} You can also set its target to cpu."
+        )
+
+    def test_an_auto_chat_that_the_pin_leaves_no_room_keeps_the_text_of_the_pin(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        # 4.5 GiB free leave 0.5 GiB above the kept part, which the pinned embed takes.
+        plan = plan_beside_a_tenant(
+            monkeypatch, tmp_path, 4608 * MIB, EMBED_PINNED_CHAT_AUTO, share=0.5
+        )
+        assert plan.refused_roles[WorkerRole.CHAT] == (
+            "chat: needs 1.0 GiB, which does not fit in the memory left beside embed. "
+            "Use a smaller model, or set its target to cpu."
+        )
+
+    def test_shared_memory_keeps_the_text_of_the_pin(self, tmp_path, monkeypatch) -> None:
+        # The memory budget is the cause there: the share is no limit of an integrated GPU.
+        roles = (Role(WorkerRole.CHAT, 1), Role(WorkerRole.EMBED, 1))
+        prepare_host(monkeypatch, tmp_path, roles, 3 * GIB // 2)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.5)
+        monkeypatch.setattr(cfg, "placement", EMBED_PINNED_CHAT_AUTO)
+        shared = FleetDevice("CUDA", 0, "igpu0", 8 * GIB, 3 * GIB, unified=True)
+        engines = dict.fromkeys(
+            WorkerRole, CardEngine("engine-a", tmp_path / "engine-a", roles, [shared])
+        )
+        planning.capture_plan_probe(engines)
+        plan = planning.plan_all_launches(engines=engines)
+        assert "memory left beside embed." in plan.refused_roles[WorkerRole.CHAT]
+
+    @staticmethod
+    def _mixed(monkeypatch, tmp_path, share: float, *cards: tuple[int, int]):
+        """Plan a chat and an embed of 1 GiB on two engines and *cards* of (total, free) bytes."""
+        roles = (Role(WorkerRole.CHAT, 1), Role(WorkerRole.EMBED, 1))
+        prepare_host(monkeypatch, tmp_path, roles, 64 * GIB)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", share)
+        devices = [
+            FleetDevice("CUDA", index, f"gpu{index}", total, free)
+            for index, (total, free) in enumerate(cards)
+        ]
+        first = CardEngine("engine-a", tmp_path / "engine-a", roles, devices)
+        second = CardEngine("engine-b", tmp_path / "engine-b", roles, devices)
+        engines = {WorkerRole.CHAT: first, WorkerRole.EMBED: second}
+        planning.capture_plan_probe(engines)
+        return planning.plan_all_launches(engines=engines)
+
+    def test_two_engines_name_the_share_and_the_programs(self, tmp_path, monkeypatch) -> None:
+        plan = self._mixed(monkeypatch, tmp_path, 0.5, (8 * GIB, 3 * GIB))
+        assert plan.refused_roles == {
+            WorkerRole.CHAT: f"chat model {CHAT_REF} (engine-a) {self.NO_ROOM}",
+            WorkerRole.EMBED: f"embed model {EMBED_REF} (engine-b) {self.NO_ROOM}",
+        }
+
+    def test_two_cards_without_room_name_the_one_with_the_most_free_memory(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        plan = self._mixed(monkeypatch, tmp_path, 0.5, (8 * GIB, 2 * GIB), (8 * GIB, 3 * GIB))
+        assert plan.refused_roles[WorkerRole.CHAT] == (
+            f"chat model {CHAT_REF} (engine-a) {self.NO_ROOM.replace('device 0', 'device 1')}"
+        )
+
+    @pytest.mark.parametrize(
+        ("share", "free", "usable"),
+        [(0.9, 50 * MIB, "45 MiB"), (0.9, 0, "0 MiB"), (0.5, 4608 * MIB, "512 MiB")],
+        ids=["default-share", "default-share-full-card", "a-smaller-model-fits"],
+    )
+    def test_two_engines_with_another_cause_keep_the_text_of_the_model(
+        self, tmp_path, monkeypatch, share, free, usable
+    ) -> None:
+        plan = self._mixed(monkeypatch, tmp_path, share, (8 * GIB, free))
+        assert plan.refused_roles[WorkerRole.CHAT] == (
+            f"chat model {CHAT_REF} (engine-a) needs 1.0 GiB, more than any one GPU can hold "
+            f"({usable} usable), and no split across the GPUs holds it, so it will not be served. "
+            "Use a smaller model."
+        )
 
 
 class _TenantedCards(_RealSizeEngine):
