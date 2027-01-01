@@ -303,6 +303,29 @@ def _close_held_logs() -> Iterator[None]:
         _HELD.pop().close()
 
 
+@pytest.fixture(autouse=True)
+def _sockets_of_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder reads the sockets of the test process, and two decoys of other processes.
+
+    One decoy is connected on each address of the process and one listens on another port, so a
+    recorder that keeps a socket that does not listen on the asked port names a wrong process.
+    """
+    own = record_presets.psutil.Process()
+
+    def listed(kind: str) -> list[object]:
+        status = record_presets.psutil
+        real = own.net_connections(kind=kind)
+        connected = [
+            SimpleNamespace(status=status.CONN_ESTABLISHED, laddr=conn.laddr, pid=1)
+            for conn in real
+        ]
+        elsewhere = SimpleNamespace(status=status.CONN_LISTEN, laddr=SimpleNamespace(port=1), pid=2)
+        mine = [SimpleNamespace(status=conn.status, laddr=conn.laddr, pid=own.pid) for conn in real]
+        return [*connected, elsewhere, *mine]
+
+    monkeypatch.setattr(record_presets.psutil, "net_connections", listed)
+
+
 def _log(tmp_path: Path, text: str, *, held: bool = True) -> str:
     """A log file; with *held* the test process keeps it open, as the engine keeps its output."""
     path = tmp_path / "engine.log"
