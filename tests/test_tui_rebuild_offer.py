@@ -41,6 +41,9 @@ _LIMIT_KEY = "max_chunks_per_file"
 _BOTH_MESSAGE = f"{msg.SETTINGS_REINDEX_MESSAGE} {msg.PROFILE_APPLY_HELD_OUT}"
 # The embedder-swap services fixture, by its name, for the swaps made from Settings.
 services = embed_swap.services
+# A visit mounts the Settings screen, thousands of widgets that every wait visits. It takes 4 s
+# alone and passed 60 s in a full run, where the thread timeout method ends the whole worker.
+pytestmark = pytest.mark.timeout(180)
 
 
 @pytest.fixture
@@ -99,9 +102,7 @@ class _Visit:
             # A pane body that is not mounted yet is skipped, so ask again on every poll.
             for pane_id in panes:
                 self.screen._populate_pane(pane_id)
-            return bool(
-                self.screen.query(f"#ed-{_REBUILD_KEY}") and self.screen.query(f"#ed-{_PLAIN_KEY}")
-            )
+            return all(self.screen.query(f"#ed-{key}") for key in used)
 
         assert await _until(self.pilot, _editors_mounted)
         return self
