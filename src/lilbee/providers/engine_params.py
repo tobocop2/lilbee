@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lilbee.catalog.content import drafter_refusal
+from lilbee.catalog.content import helper_refusal
 from lilbee.core.client_text import for_client
 from lilbee.core.remedy import Step, remedy
 
@@ -193,7 +193,7 @@ def resolve_model_path(model: str, registry: ModelRegistry | None = None) -> Pat
         manifest = registry.get_manifest(model)
         if manifest is not None and manifest.task is None:
             raise for_client(
-                ProviderError(drafter_refusal(manifest.ref), kind=ProviderErrorKind.NOT_FOUND)
+                ProviderError(helper_refusal(manifest.ref), kind=ProviderErrorKind.NOT_FOUND)
             )
         return path
 

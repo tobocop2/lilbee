@@ -265,3 +265,34 @@ def test_a_file_with_fewer_tensors_than_layers_is_a_drafter(tensors, blocks, nam
 
 def test_a_file_that_cannot_be_opened_states_no_architecture(tmp_path: Path) -> None:
     assert local_header(tmp_path / "gone.gguf") == GgufHeader()
+
+
+# The header values of the helper files below come from public repositories, read on 2027-01-01.
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"mmproj-model-f16.gguf": _arch("clip", "")},
+        {
+            "mmproj-SmolVLM2-2.2B-Instruct-f16.gguf": _arch("clip", "clip-vision"),
+            "mmproj-SmolVLM2-500M-Video-Instruct-f16.gguf": _arch("clip", "clip-vision"),
+        },
+    ],
+)
+def test_a_repo_of_projectors_alone_is_refused_whatever_type_they_state(headers) -> None:
+    with pytest.raises(RuntimeError, match="No GGUF model weights found"):
+        _resolved(headers)
+
+
+def test_a_pull_takes_the_model_beside_a_projector_that_states_no_type() -> None:
+    headers = {"mmproj-Q4_K_M.gguf": _arch("clip", ""), "model-Q8_0.gguf": _arch("qwen2vl")}
+
+    assert _resolved(headers) == "model-Q8_0.gguf"
+    assert _resolved(headers, named="mmproj-Q4_K_M.gguf") == "model-Q8_0.gguf"
+
+
+def test_a_repo_of_one_dspark_drafter_is_refused() -> None:
+    name = "DeepSeek-V4-Flash-DSpark-Drafter-MXFP4-Q8_0.gguf"
+    headers = {name: _counted(81, 0, "deepseek_v4_flash_dspark_draft")}
+
+    with pytest.raises(RuntimeError, match="holds only a drafter"):
+        _resolved(headers)

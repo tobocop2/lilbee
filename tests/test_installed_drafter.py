@@ -225,3 +225,52 @@ def test_an_installed_head_of_a_full_architecture_takes_no_job(
     manifests = ModelRegistry(cfg.models_dir).list_installed()
 
     assert [m.task for m in manifests if m.ref.endswith(name)] == [task]
+
+
+_PROJECTOR_REF = f"{_REPO}/mmproj-model-f16.gguf"
+
+
+def _install(filename: str, architecture: str) -> None:
+    """Install one file of the repo, whose header states *architecture* and no type."""
+    snapshot = cfg.models_dir / f"models--{_REPO.replace('/', '--')}" / "snapshots" / "rev"
+    path = write_test_gguf(snapshot / filename, arch=architecture, fields={})
+    ModelRegistry(cfg.models_dir)._reregister_from_cache(_REPO, filename, path)
+
+
+@pytest.fixture
+def projector(installed) -> None:
+    """A projector that an earlier version installed as a model of its own."""
+    ModelRegistry(cfg.models_dir).remove(_REF)
+    installed["architecture"] = "clip"
+    _install("mmproj-model-f16.gguf", "clip")
+
+
+def test_an_installed_projector_has_no_job(projector) -> None:
+    (manifest,) = ModelRegistry(cfg.models_dir).list_installed()
+
+    assert manifest.ref == _PROJECTOR_REF
+    assert manifest.task is None
+    assert installed_chat_model_refs() == []
+    assert list_models_data(source=ModelSource.NATIVE, task=ModelTask.CHAT).models == []
+
+
+def test_an_installed_projector_is_refused_as_a_chat_model(projector) -> None:
+    with pytest.raises(ValueError, match="is a helper file"):
+        validate_model_task_assignment("chat_model", _PROJECTOR_REF, hf_client_for=_no_client)
+
+
+def test_an_installed_projector_can_still_be_removed(projector) -> None:
+    assert ModelRegistry(cfg.models_dir).remove(_PROJECTOR_REF) is not None
+    assert ModelRegistry(cfg.models_dir).list_installed() == []
+
+
+def test_a_projector_beside_its_model_still_makes_it_a_vision_model(installed) -> None:
+    ModelRegistry(cfg.models_dir).remove(_REF)
+    installed["architecture"] = "llama"
+    _install("llava-Q4_K_M.gguf", "llama")
+    snapshot = cfg.models_dir / f"models--{_REPO.replace('/', '--')}" / "snapshots" / "rev"
+    write_test_gguf(snapshot / "mmproj-model-f16.gguf", arch="clip", fields={})
+    ref = f"{_REPO}/llava-Q4_K_M.gguf"
+
+    assert ModelRegistry(cfg.models_dir).has_vision_projector(ref) is True
+    assert validate_model_task_assignment("vision_model", ref, hf_client_for=_no_client) == ref

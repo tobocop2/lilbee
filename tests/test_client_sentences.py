@@ -240,7 +240,7 @@ def _manifests(manifest: object) -> mock.Mock:
             lambda: role_validator._resolve_installed_task(
                 _manifests(SimpleNamespace(task=None)), "org/repo"
             ),
-            role_validator.drafter_refusal("org/repo"),
+            role_validator.helper_refusal("org/repo"),
             id="drafter",
         ),
         pytest.param(
