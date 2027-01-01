@@ -21,6 +21,7 @@ from lilbee.runtime import engine_lock
 from lilbee.runtime.engine_lock import (
     build_lock,
     hold_user_lock,
+    host_engine_dir,
     live_users_exist,
     machine_engine_dir,
     private_engine_dir,
@@ -209,6 +210,13 @@ class TestEngineDirs:
         monkeypatch.setattr(shard_process, "engine_dir", tmp_path / "shard")
         monkeypatch.setattr(socket, "gethostname", lambda: "node-a")
         assert machine_engine_dir() == tmp_path / "shard"
+
+    def test_the_host_folder_is_the_same_inside_a_fan_out_worker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("LILBEE_ENGINE_DIR", str(tmp_path / "slot"))
+        monkeypatch.setattr(shard_process, "engine_dir", tmp_path / "shard")
+        assert host_engine_dir() == tmp_path / "slot"
 
     def test_private_dir_lives_under_the_config_root(self, tmp_path: Path):
         assert private_engine_dir(tmp_path) == tmp_path / "data" / "engine"

@@ -22,9 +22,9 @@ from lilbee.data.store import (
     MemoryKind,
     MemoryRow,
     MemorySource,
-    agent_recall_predicate,
-    human_recall_predicate,
+    answer_owner,
     owned_predicate,
+    recall_predicate,
 )
 from lilbee.providers.base import aux_options
 
@@ -98,11 +98,10 @@ def recall(query: str, owner: str = LOCAL_OWNER, *, top_k: int | None = None) ->
     facts. The management list (:func:`list_memories`) stays narrower.
     """
     services = get_services()
-    predicate = human_recall_predicate() if owner == LOCAL_OWNER else agent_recall_predicate(owner)
     services.store.ensure_servable()
     return services.store.search_memories(
         services.embedder.embed_query(query),
-        owner_predicate=predicate,
+        owner_predicate=recall_predicate(owner),
         top_k=cfg.memory_top_k if top_k is None else top_k,
         max_distance=cfg.memory_max_distance,
     )
@@ -171,6 +170,11 @@ def auto_extract(question: str, answer: str) -> list[SavedMemory]:
     extracted = extract_memories(question, answer, _chat_text)
     stored: list[SavedMemory] = []
     for memory in extracted:
-        memory_id = remember(memory.text, kind=memory.kind, source=MemorySource.EXTRACTED)
+        memory_id = remember(
+            memory.text,
+            owner=answer_owner(),
+            kind=memory.kind,
+            source=MemorySource.EXTRACTED,
+        )
         stored.append(SavedMemory(id=memory_id, kind=memory.kind, text=memory.text))
     return stored

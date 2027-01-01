@@ -38,7 +38,7 @@ from lilbee.runtime.progress import (
     ProgressEvent,
 )
 from lilbee.runtime.progress.columns import literal_text_column
-from lilbee.runtime.shard_process import shard_process
+from lilbee.runtime.shard_process import SHARDS_DIRNAME, shard_process
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -50,10 +50,6 @@ if TYPE_CHECKING:
     from lilbee.runtime.cancellation import CancelSignal
 
 log = logging.getLogger(__name__)
-
-# Per-worker state (engine slots, log) under the parent data root. The index
-# and the ``.lilbeeignore`` are the corpus's, at the parent data root itself.
-SHARDS_DIRNAME = "shards"
 
 # Below this many files on disk a fan-out costs more than it saves: every worker
 # pays a fresh interpreter and its own engine.

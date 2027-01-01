@@ -14,14 +14,18 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from lilbee.core import settings
-from lilbee.core.config import active_config
+from lilbee.core.config import CONFIG_FILE_NAME, active_config
+from lilbee.core.config.defaults import LOG_DIR_NAME
+from lilbee.core.project_state import STATE_FILE_NAME
 from lilbee.core.security import PathTraversalError, validate_path_within
-from lilbee.core.system import is_ignored_dir
+from lilbee.core.system import DiskSpelling, is_ignored_dir
 from lilbee.data.extract.code_chunker import is_code_file
 from lilbee.data.ingest.ignore import IgnoreRules
 from lilbee.data.store.types import CitationRecord, SourceType
 from lilbee.data.types import CODE_CONTENT_TYPE, IMAGE_CONTENT_TYPE, PDF_CONTENT_TYPE, ShardId
-from lilbee.runtime.engine_lock import machine_engine_dir
+from lilbee.runtime.engine_lock import host_engine_dir, private_engine_dir
+from lilbee.runtime.lock import SYNC_TURN_OWNER_NAME
+from lilbee.runtime.shard_process import SHARDS_DIRNAME
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
@@ -383,13 +387,13 @@ def _walk_root(
     ignore_dirs: frozenset[str],
     progress: _ScanProgress,
     rules: IgnoreRules,
-    claimed: frozenset[Path] = frozenset(),
+    claimed: frozenset[Path],
 ) -> Iterator[ScannedFile]:
     """Yield the files under *base* lilbee knows, keyed relative to it (prefixed by *label*).
 
     A refused format is yielded with its reason; an unknown format is left out.
-    A path in *claimed* is another registered root: its own entry walks it, so
-    no file has two keys. The folders where lilbee keeps its own files are left out.
+    A path in *claimed* is left out: it holds lilbee's own files, or it is another
+    registered root, whose own entry walks it, so no file has two keys.
 
     Symlinks are not followed (``followlinks=False``): each root is walked as the
     real tree it names, so there is no traversal loop and no path can escape the
@@ -399,7 +403,6 @@ def _walk_root(
     file, so an excluded tree costs nothing to skip and no pattern beneath it can
     re-include a file -- git's rule, holding here because the walk never descends.
     """
-    claimed = claimed | _own_folders(base)
     walk = os.walk(base, topdown=True, onerror=progress.could_not_open, followlinks=False)
     for root, dirs, filenames in walk:
         here = Path(root)
@@ -428,16 +431,19 @@ def _walk_root(
                 yield entry
 
 
-def walk_reaches(base: Path, target: Path, rules: IgnoreRules) -> bool:
+def walk_reaches(base: Path, target: Path, rules: IgnoreRules, spelling: DiskSpelling) -> bool:
     """Whether the walk of *base* reaches *target*, a file or a directory below it.
 
     Applies the checks ``_walk_root`` makes on the way down: a pruned directory
-    name, a dot-file, a folder of lilbee's own files, and what ``.lilbeeignore``
-    excludes. A path that does not exist is read as a directory.
+    name, a dot-file, lilbee's own files, and what ``.lilbeeignore`` excludes. A
+    path that does not exist is read as a directory. *spelling* reads each folder
+    one time for all the calls that share it.
     """
-    if any(target.is_relative_to(own) for own in _own_folders(base)):
+    config = active_config()
+    own_paths = _roots_below(base, _own_paths(config.data_root), spelling)
+    if any(target.is_relative_to(own) for own in own_paths):
         return False
-    ignore_dirs = active_config().ignore_dirs
+    ignore_dirs = config.ignore_dirs
     is_file = target.is_file()
     parts = target.relative_to(base).parts
     current = base
@@ -450,41 +456,56 @@ def walk_reaches(base: Path, target: Path, rules: IgnoreRules) -> bool:
     return True
 
 
-def _own_folders(base: Path) -> frozenset[Path]:
-    """The folders below *base* that hold lilbee's index, session token and engine keys."""
-    return _roots_below(base, (str(active_config().data_dir), str(machine_engine_dir())))
+def _own_paths(corpus_root: Path) -> list[str]:
+    """The index, engine, settings, state and log paths of the library at *corpus_root*.
+
+    A fan-out worker has a data root and an engine folder of its own, so the paths
+    come from the library's root and the host, the same in every process.
+    """
+    names = (CONFIG_FILE_NAME, STATE_FILE_NAME, SYNC_TURN_OWNER_NAME)
+    folders = (SHARDS_DIRNAME, LOG_DIR_NAME)
+    engines = (host_engine_dir(), private_engine_dir(corpus_root))
+    in_root = (corpus_root / name for name in (*names, *folders))
+    return [str(path) for path in (active_config().data_dir, *engines, *in_root)]
 
 
-def _roots_below(base: Path, roots: Iterable[str]) -> frozenset[Path]:
+def _roots_below(base: Path, roots: Iterable[str], spelling: DiskSpelling) -> frozenset[Path]:
     """Each of *roots* that lies below *base*, as the path the walk of *base* meets it at."""
-    resolved = base.resolve()
+    top = spelling.of(base)
     return frozenset(
-        base / path.relative_to(resolved)
-        for path in (Path(root).resolve() for root in roots)
-        if path != resolved and path.is_relative_to(resolved)
+        base / path.relative_to(top)
+        for path in (spelling.of(Path(root)) for root in roots)
+        if path != top and path.is_relative_to(top)
     )
 
 
 def _walk_corpus(
-    rules: IgnoreRules | None = None, progress: _ScanProgress | None = None
+    corpus_root: Path,
+    rules: IgnoreRules | None = None,
+    progress: _ScanProgress | None = None,
 ) -> Iterator[ScannedFile]:
     """Yield every file lilbee knows in the owned tree and in each registered root.
 
     A single-file root is the file the user named at ``add`` time, so no ignore
     pattern is consulted for it: naming a file is a stronger statement than a
     pattern that would have swept it up. A root below another root is walked by
-    its own entry alone.
+    its own entry alone. *corpus_root* is the data root of the library.
     """
     config = active_config()
     progress = progress if progress is not None else _ScanProgress()
-    rules = rules if rules is not None else IgnoreRules.for_corpus(config.data_root)
-    targets = list(config.linked_roots.values())
+    rules = rules if rules is not None else IgnoreRules.for_corpus(corpus_root)
+    spelling = DiskSpelling()
+    own = _own_paths(corpus_root)
+    left_out = [*config.linked_roots.values(), *own]
     if config.documents_dir.exists():
-        yield from _walk_root(config.documents_dir, None, config.ignore_dirs, progress, rules)
+        claimed = _roots_below(config.documents_dir, own, spelling)
+        yield from _walk_root(
+            config.documents_dir, None, config.ignore_dirs, progress, rules, claimed
+        )
     for label, root in config.linked_roots.items():
         root_path = Path(root)
         if root_path.is_dir():
-            claimed = _roots_below(root_path, targets)
+            claimed = _roots_below(root_path, left_out, spelling)
             yield from _walk_root(root_path, label, config.ignore_dirs, progress, rules, claimed)
         elif root_path.is_file() and (entry := _scan_entry(root_path, label)) is not None:
             yield entry
@@ -507,8 +528,9 @@ def discover_corpus(shard: ShardId | None = None, rules: IgnoreRules | None = No
 
     A refused file (see ``excluded_extension_reasons``) lands in ``excluded``, not ``files``.
     """
+    corpus_root = active_config().data_root if shard is None else shard.corpus_root
     progress = _ScanProgress()
-    entries = _walk_corpus(rules, progress)
+    entries = _walk_corpus(corpus_root, rules, progress)
     return _as_scan((e for e in entries if shard is None or shard.owns(e.key)), progress)
 
 
@@ -518,7 +540,9 @@ def discover_dir(directory: Path) -> CorpusScan:
     rules = IgnoreRules.for_corpus(config.data_root)
     ignore_dirs = config.ignore_dirs
     progress = _ScanProgress()
-    return _as_scan(_walk_root(directory, None, ignore_dirs, progress, rules), progress)
+    claimed = _roots_below(directory, _own_paths(config.data_root), DiskSpelling())
+    entries = _walk_root(directory, None, ignore_dirs, progress, rules, claimed)
+    return _as_scan(entries, progress)
 
 
 def discover_files(
@@ -549,5 +573,6 @@ def corpus_has_at_least(count: int) -> bool:
     walking a million-file tree to learn "yes, more than a few thousand" would
     cost minutes before any work starts.
     """
-    ingestable = (entry for entry in _walk_corpus() if entry.excluded is None)
+    entries = _walk_corpus(active_config().data_root)
+    ingestable = (entry for entry in entries if entry.excluded is None)
     return any(seen >= count for seen, _ in enumerate(ingestable, start=1))

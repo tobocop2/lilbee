@@ -41,8 +41,9 @@ from lilbee.data.store import (
     SearchChunk,
     SourceType,
     Store,
+    answer_owner,
     cosine_sim,
-    human_recall_predicate,
+    recall_predicate,
 )
 from lilbee.data.store.fusion import fuse_ranked_lists
 from lilbee.data.store.types import SourceRecord
@@ -1685,22 +1686,21 @@ class Searcher:
     def _system_with_memory(
         self, base_prompt: str, question: str, cancel: CancelSignal | None = None
     ) -> str:
-        """Append the local-owner memory block to *base_prompt* when memory is enabled."""
+        """Append the memory block of the answer's owner to *base_prompt*."""
         block = self._memory_block(question, cancel)
         return f"{base_prompt}\n\n{block}" if block else base_prompt
 
     def _memory_block(self, question: str, cancel: CancelSignal | None = None) -> str:
-        """Recall the local human's preferences and relevant facts as a system block.
+        """Recall the preferences and relevant facts of the answer's owner as a system block.
 
         Preferences are always included; facts are recalled by similarity. Empty
-        when memory is disabled or nothing matches. MCP agents never reach this path
-        (their tools recall explicitly under their own owner).
+        when memory is disabled or nothing matches. The owner is the person, or the
+        agent that an ``answering_for`` caller names.
         """
         if not self._config.memory_enabled:
             return ""
-        # The human's answers see their own memories plus any an agent shared.
         preferences = self._store.get_memories(
-            owner_predicate=human_recall_predicate(),
+            owner_predicate=recall_predicate(answer_owner()),
             kind=MemoryKind.PREFERENCE,
         )
         facts = self._memory_facts(question, cancel)
@@ -1720,7 +1720,7 @@ class Searcher:
         vector = self._embed_query(question, cancel)
         return self._store.search_memories(
             vector,
-            owner_predicate=human_recall_predicate(),
+            owner_predicate=recall_predicate(answer_owner()),
             top_k=self._config.memory_top_k,
             max_distance=self._config.memory_max_distance,
         )

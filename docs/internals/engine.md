@@ -556,11 +556,12 @@ chooses one.
   then SIGKILL).
 - **Engine key** (`engine_key.py`): lilbee sends a key to the engines that it starts. Each
   start of a llama-swap process makes a new random key and writes it to that group's
-  config and state file, both readable by the owner only from their creation. The router
+  config and state file. On macOS and Linux, only the owner can read them from their
+  creation; on Windows, the access list of the folder applies. The router
   answers 401 to a request without the key, except on `/health`, `/wol-health`, `/ui/`
-  and `/favicon.ico`. Each engine adapter names how its server reads the key: llama.cpp
-  and ik_llama.cpp from an owner-only file (`--api-key-file`), OVMS and TEI from an
-  environment variable, so the key is on no command line. Lemonade reads the key from an
+  and `/favicon.ico`. Each engine adapter names how its server reads the key: llama.cpp,
+  ik_llama.cpp and OpenVINO from a file with the same access (`--api-key-file`), OVMS
+  and TEI from an environment variable, so the key is on no command line. Lemonade reads the key from an
   environment variable for its own API. The servers of the MLX pack have no key option,
   so lilbee starts them through `guard/mlx_guard.py`, which checks the key and answers
   only for the loaded model. mistral.rs has no key option. It listens on a port of a

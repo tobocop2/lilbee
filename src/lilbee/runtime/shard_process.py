@@ -15,6 +15,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Per-worker state (engine slots, log) under the parent data root. The index
+# and the ``.lilbeeignore`` are the corpus's, at the parent data root itself.
+SHARDS_DIRNAME = "shards"
+
 
 @dataclass
 class ShardProcessState:

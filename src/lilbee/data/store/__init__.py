@@ -21,6 +21,7 @@ from .lance_helpers import (  # noqa: E402
     safe_delete,
 )
 from .ranking import cosine_sim, mmr_rerank  # noqa: E402
+from .recall_owner import answer_owner, answering_for, recall_predicate  # noqa: E402
 from .types import (  # noqa: E402
     ANONYMOUS_OWNER,
     DOCUMENTS_PAGE_DEFAULT,
@@ -109,6 +110,8 @@ __all__ = [
     "Store",
     "agent_owner",
     "agent_recall_predicate",
+    "answer_owner",
+    "answering_for",
     "cosine_sim",
     "ensure_table",
     "escape_sql_string",
@@ -122,6 +125,7 @@ __all__ = [
     "mmr_rerank",
     "owned_predicate",
     "prune_old_versions",
+    "recall_predicate",
     "safe_delete",
     "scope_to_chunk_type",
     "source_stat",

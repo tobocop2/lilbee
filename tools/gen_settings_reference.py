@@ -113,7 +113,7 @@ ENV_ONLY: dict[str, tuple[str, bool]] = {
         False,
     ),
     "LILBEE_AGENT_ID": (
-        "Owner namespace for an MCP agent's memories and sessions. An explicit "
+        "Owner namespace for an MCP agent's memories. An explicit "
         "`agent_id` tool argument wins over it",
         False,
     ),

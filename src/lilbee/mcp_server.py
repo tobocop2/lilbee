@@ -130,6 +130,7 @@ from lilbee.data.store import (
     MemorySource,
     SearchScope,
     agent_owner,
+    answering_for,
     failed_pages,
     scope_to_chunk_type,
 )
@@ -575,10 +576,14 @@ async def _answer_then_release(
 
 @_tool
 async def ask(
-    question: str, top_k: int | None = None, scope: str = SearchScope.BOTH.value
+    question: str,
+    top_k: int | None = None,
+    scope: str = SearchScope.BOTH.value,
+    agent_id: str = "",
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
-    """Answer a question from the user's indexed documents, with its cited sources.
-    ``scope``: "both" (default) / "raw" / "wiki"."""
+    """Answer from the user's indexed documents, with cited sources.
+    scope: both (default), raw or wiki."""
     if not question or not question.strip():
         return _error("question must not be empty")
     refusal = _ask_refusal()
@@ -586,6 +591,7 @@ async def ask(
         return _error(refusal)
     chunk_type, top_k = _lenient_retrieval_args("lilbee_ask", scope, top_k)
     ask_top_k = 0 if top_k is None else top_k
+    owner = _derive_owner(agent_id, ctx)
     ended = threading.Event()
     try:
         async with asyncio.timeout(ASK_DEADLINE_S):
@@ -594,9 +600,11 @@ async def ask(
             )
             # The end of this call stops the worker; the shield lets it free the slot itself,
             # and the slot is freed then, so the gate never admits past the engine's slots.
-            answer = asyncio.ensure_future(
-                _answer_then_release(question, ask_top_k, chunk_type, ended)
-            )
+            # The task copies this context, so its answer keeps the owner.
+            with answering_for(owner):
+                answer = asyncio.ensure_future(
+                    _answer_then_release(question, ask_top_k, chunk_type, ended)
+                )
             return await asyncio.shield(answer)
     except concurrency.ChatBusyError as exc:
         return _failure(exc)

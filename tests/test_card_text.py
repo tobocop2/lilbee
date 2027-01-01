@@ -357,7 +357,7 @@ def test_cleaned_text_reads_the_same_for_a_reader_without_bare_links(
     clean: Callable[[str], str],
 ) -> None:
     shown = clean(_LINK_TAKES_A_BACKTICK)
-    assert "http://a.co/" in shown
+    assert shown == "http://a.co/`b ` \\`"
     assert _live(shown) == []
 
 

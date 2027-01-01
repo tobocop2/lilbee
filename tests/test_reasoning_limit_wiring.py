@@ -1,7 +1,9 @@
 """The reasoning limit as the fleet client, the SDK provider and the routes apply it."""
 
+import base64
 import json
 import logging
+import struct
 import threading
 from unittest.mock import MagicMock
 
@@ -200,6 +202,20 @@ class TestEngineBudget:
         _client(engine, lift=False).chat_result(_MESSAGES, options=_OFF)
         assert "thinking_budget_tokens" not in engine.chats[0]
         assert engine.paths == ["/v1/chat/completions"]
+
+    def test_an_embedding_request_carries_no_reasoning_field(self):
+        bodies: list[dict] = []
+
+        def _handler(request):
+            bodies.append(json.loads(request.content or b"{}"))
+            vector = base64.b64encode(struct.pack("<2f", 0.5, 0.25)).decode()
+            return httpx.Response(200, json={"data": [{"index": 0, "embedding": vector}]})
+
+        [vector] = _client(_handler).embed(["a text"])
+        assert vector.tolist() == [0.5, 0.25]
+        sent = [body for body in bodies if "input" in body]
+        assert len(sent) == 1
+        assert not {"thinking_budget_tokens", "reasoning_control"} & set(sent[0])
 
     def test_no_bound_at_all_sends_no_budget(self):
         cfg.max_reasoning_tokens = 0

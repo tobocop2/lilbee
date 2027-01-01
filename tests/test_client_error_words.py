@@ -43,7 +43,7 @@ from lilbee.modelhub.cache_delete import removal_refusal
 from lilbee.modelhub.model_manager.core import ModelManager
 from lilbee.providers import factory, gguf_meta, model_ref
 from lilbee.providers.backends.liter_llm import client as sdk_client
-from lilbee.providers.base import ProviderError
+from lilbee.providers.base import NoAnswerError, ProviderError
 from lilbee.providers.fleet import (
     adapters,
     binary,
@@ -224,6 +224,7 @@ def test_a_thinking_budget_under_the_floor_says_so_to_a_client() -> None:
         PackNotPublishedError("The pack is not published yet."),
         tool_install.ToolNotPublishedError("The router has no build for this computer."),
         SplitRefusedError("The engine takes no tensor split."),
+        NoAnswerError("org/model gave no answer. Use another model."),
     ],
     ids=lambda error: type(error).__name__,
 )

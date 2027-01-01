@@ -54,6 +54,8 @@ DEFAULT_NUM_CTX = 8192
 # Idle minutes before the engine unloads its weights; also read by the engine reaper.
 ENGINE_IDLE_TTL_MINUTES_DEFAULT = 5
 CONFIG_FILE_NAME = "config.toml"
+# The folder in the data root that holds the logs of the server, the CLI and the TUI.
+LOG_DIR_NAME = "logs"
 ENV_PREFIX = "LILBEE_"
 SKIP_TOML_ENV = "LILBEE_SKIP_TOML_CONFIG"
 

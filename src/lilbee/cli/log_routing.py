@@ -14,8 +14,8 @@ import typer
 from lilbee.app.services import reset_services_on_exit
 from lilbee.cli.log_redaction import install_redacting_record_factory
 from lilbee.core.config import cfg
+from lilbee.core.config.defaults import LOG_DIR_NAME
 
-_LOG_DIR_NAME = "logs"
 _CLI_LOG_FILE_NAME = "cli.log"
 _MAX_BYTES = 1_048_576  # 1 MiB
 _BACKUP_COUNT = 5
@@ -98,7 +98,7 @@ def route_diagnostics_to_log_file(ctx: typer.Context) -> Path | None:
     """
     if _router.explicit_verbosity:
         return None
-    log_dir = cfg.data_root / _LOG_DIR_NAME
+    log_dir = cfg.data_root / LOG_DIR_NAME
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
