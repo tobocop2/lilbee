@@ -1,6 +1,6 @@
 """Memories management screen: browse, delete, toggle-shared.
 
-A single :class:`DataTable` of the human's (``owner=local``) stored memories
+A single :class:`DataTable` of the memories the person's answers use
 with vim-style navigation. ``d`` deletes the highlighted memory (through the
 shared :class:`ConfirmDialog`) and ``s`` toggles whether it is shared with
 agents. ``q`` / Esc backs out. Mirrors :class:`WikiDraftsScreen`'s structure
@@ -24,6 +24,7 @@ from lilbee.app.memory import forget, list_memories, memory_enabled, set_memory_
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.browse_bindings import BROWSE_LIST_BINDINGS, browse_back_bindings
 from lilbee.cli.tui.mount_guard import MountWhenAttached
+from lilbee.data.store import LOCAL_OWNER
 
 if TYPE_CHECKING:
     from lilbee.data.store import MemoryRow
@@ -83,6 +84,7 @@ class MemoriesScreen(MountWhenAttached, Screen[None]):
         table.add_columns(
             msg.MEMORIES_COLUMN_KIND,
             msg.MEMORIES_COLUMN_SHARED,
+            msg.MEMORIES_COLUMN_FROM,
             msg.MEMORIES_COLUMN_TEXT,
         )
         self._load_memories()
@@ -115,6 +117,7 @@ class MemoriesScreen(MountWhenAttached, Screen[None]):
             table.add_row(
                 m.kind.value,
                 _flag_label(m.shared),
+                Text(msg.memory_stored_by(m.owner)),
                 Text(m.text),
                 key=m.id,
             )
@@ -203,6 +206,7 @@ class MemoriesScreen(MountWhenAttached, Screen[None]):
         memory_id = self._highlighted_id()
         if memory_id is None:
             return
+        memory = self._memory_by_id(memory_id)
         from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 
         def _on_confirm(confirmed: bool | None) -> None:
@@ -210,11 +214,13 @@ class MemoriesScreen(MountWhenAttached, Screen[None]):
                 return
             self._do_delete(memory_id)
 
+        message = (
+            msg.MEMORIES_DELETE_AGENT_CONFIRM_MESSAGE
+            if memory is not None and memory.owner != LOCAL_OWNER
+            else msg.MEMORIES_DELETE_CONFIRM_MESSAGE
+        )
         self.app.push_screen(
-            ConfirmDialog(
-                msg.MEMORIES_DELETE_CONFIRM_TITLE,
-                msg.MEMORIES_DELETE_CONFIRM_MESSAGE,
-            ),
+            ConfirmDialog(msg.MEMORIES_DELETE_CONFIRM_TITLE, message),
             _on_confirm,
         )
 
@@ -236,6 +242,9 @@ class MemoriesScreen(MountWhenAttached, Screen[None]):
             return
         memory = self._memory_by_id(memory_id)
         if memory is None:
+            return
+        if memory.owner != LOCAL_OWNER:
+            self.notify(msg.MEMORIES_SHARED_BY_AGENT)
             return
         new_shared = not memory.shared
         try:

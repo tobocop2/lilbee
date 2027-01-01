@@ -519,6 +519,11 @@ def agent_owner(agent_id: str) -> str:
     return f"{owner}{OWNER_DIGEST_MARK}{digest[:_OWNER_DIGEST_CHARS]}"
 
 
+def agent_name(owner: str) -> str:
+    """The name in an agent's owner; empty for the agents that gave no id."""
+    return owner.removeprefix(AGENT_OWNER_PREFIX).partition(OWNER_DIGEST_MARK)[0]
+
+
 def is_agent_owner(owner: str) -> bool:
     """True when *owner* is an agent namespace rather than the local human."""
     return owner.startswith(AGENT_OWNER_PREFIX)

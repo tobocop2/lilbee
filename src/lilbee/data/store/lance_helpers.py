@@ -168,11 +168,6 @@ def escape_sql_string(value: str) -> str:
     return value.replace("'", "''")
 
 
-def local_owner_predicate() -> str:
-    """SQL predicate selecting the local human's own memories."""
-    return f"owner = '{LOCAL_OWNER}'"
-
-
 def human_recall_predicate() -> str:
     """SQL predicate for the human: own memories plus any an agent has shared.
 

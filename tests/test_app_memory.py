@@ -16,7 +16,6 @@ from lilbee.data.store import (
     agent_owner,
     agent_recall_predicate,
     human_recall_predicate,
-    local_owner_predicate,
     owned_predicate,
 )
 from lilbee.providers.base import ChatResult, FinishReason, aux_options
@@ -45,7 +44,7 @@ def svc():
 
 class TestPredicates:
     def test_local_predicate(self):
-        assert local_owner_predicate() == f"owner = '{LOCAL_OWNER}'"
+        assert owned_predicate(LOCAL_OWNER) == f"owner = '{LOCAL_OWNER}'"
 
     def test_agent_predicate_unions_shared_local(self):
         pred = agent_recall_predicate(agent_owner("opencode"))
@@ -132,11 +131,11 @@ class TestRecall:
 
 
 class TestListForgetFlags:
-    def test_list_local_is_owner_scoped(self, svc):
-        # The management list stays narrow (only rows the human can act on),
-        # unlike recall() which unions agent-shared memories.
+    def test_list_local_is_the_selection_recall_uses(self, svc):
         app_memory.list_memories()
-        assert svc.store.get_memories.call_args.kwargs["owner_predicate"] == local_owner_predicate()
+        assert (
+            svc.store.get_memories.call_args.kwargs["owner_predicate"] == human_recall_predicate()
+        )
 
     def test_list_agent_owns_only(self, svc):
         app_memory.list_memories(agent_owner("x"))

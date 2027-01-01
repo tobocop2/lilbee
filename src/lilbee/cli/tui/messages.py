@@ -18,6 +18,7 @@ from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.profile_files import NameProblem, ProfileFolder
 from lilbee.core.remedy import Step, Worded, engine_command, remedy
+from lilbee.data.store import LOCAL_OWNER, agent_name
 from lilbee.data.types import (
     PARTLY_READ_FILE_COLUMN,
     PARTLY_READ_PAGES_COLUMN,
@@ -872,6 +873,11 @@ MEMORIES_DISABLED = "Memory is off. Enable it with /set memory_enabled true."
 MEMORIES_LOAD_FAILED = Template("Failed to load memories: {error}")
 MEMORIES_COLUMN_KIND = "Kind"
 MEMORIES_COLUMN_SHARED = "Shared"
+MEMORIES_COLUMN_FROM = "From"
+MEMORIES_FROM_YOU = "you"
+MEMORIES_FROM_UNNAMED_AGENT = "unnamed agent"
+MEMORIES_FROM_AGENT_NAMED = "agent {name}"
+MEMORIES_SHARED_BY_AGENT = "An agent shared this memory. Press d to delete it."
 MEMORIES_COLUMN_TEXT = "Memory"
 MEMORIES_FLAG_YES = "yes"
 MEMORIES_FLAG_NO = "no"
@@ -882,6 +888,10 @@ MEMORIES_EMPTY_STATE = (
 MEMORIES_NO_MATCHES = "No memories match this filter."
 MEMORIES_DELETE_CONFIRM_TITLE = "Delete memory?"
 MEMORIES_DELETE_CONFIRM_MESSAGE = "Delete this memory? This cannot be undone."
+MEMORIES_DELETE_AGENT_CONFIRM_MESSAGE = (
+    "An agent stored this memory. If you delete it, the agent loses it too. This cannot be undone."
+)
+MEMORIES_REMOVED_AGENT_NOTE = "An agent stored it, so the agent loses it too."
 MEMORIES_DELETED = "Deleted memory"
 MEMORIES_DELETE_FAILED = Template("Delete failed: {error}")
 MEMORIES_DELETE_NOT_FOUND = "Memory not found; it may already be gone."
@@ -944,6 +954,16 @@ FLEET_ENGINE_BACKEND = "Engine backend: {backend}"
 FLEET_ENGINE_BACKEND_UNANSWERED = (
     "Engine backend: unknown. The device probe of {engine} did not answer. "
 )
+
+
+def memory_stored_by(owner: str) -> str:
+    """Who stored a memory, as a memory list shows it."""
+    if owner == LOCAL_OWNER:
+        return MEMORIES_FROM_YOU
+    name = agent_name(owner)
+    if name == MEMORIES_FROM_YOU:
+        return MEMORIES_FROM_AGENT_NAMED.format(name=name)
+    return name or MEMORIES_FROM_UNNAMED_AGENT
 
 
 def backend_line(backend: EngineBackend, unanswered_engine: EngineName | None) -> str:

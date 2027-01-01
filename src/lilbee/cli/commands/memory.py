@@ -12,6 +12,7 @@ from lilbee.app.memory import (
     MEMORY_DISABLED_HINT,
     forget,
     list_memories,
+    listed_memory,
     memory_enabled,
     recall,
     remember,
@@ -24,12 +25,11 @@ from lilbee.cli.app import (
 )
 from lilbee.cli.commands._shared import fail
 from lilbee.cli.helpers import json_output
+from lilbee.cli.tui.messages import MEMORIES_REMOVED_AGENT_NOTE, memory_stored_by
 from lilbee.core.config import cfg
-from lilbee.data.store import MemoryKind
+from lilbee.data.store import LOCAL_OWNER, MemoryKind
 
 memory_app = typer.Typer(help="Manage your local long-term memory (off unless enabled).")
-
-_ID_PREVIEW_CHARS = 8
 
 
 @memory_app.command(name="add")
@@ -59,7 +59,7 @@ def memory_list_cmd(
     data_dir: Path | None = data_dir_option,
     use_global: bool = global_option,
 ) -> None:
-    """List your stored memories."""
+    """List your memories and the ones agents share with you."""
     apply_overrides(data_dir=data_dir, use_global=use_global)
     # Listing memories is a pure store read; don't warm the inference fleet.
     cfg.worker_pool_eager_start = False
@@ -72,6 +72,7 @@ def memory_list_cmd(
                 "memories": [
                     {
                         "id": m.id,
+                        "owner": m.owner,
                         "kind": m.kind.value,
                         "shared": m.shared,
                         "text": m.text,
@@ -84,10 +85,18 @@ def memory_list_cmd(
     if not memories:
         console.print("No memories stored.")
         return
-    table = Table("id", "kind", "shared", "text")
+    table = Table()
+    # The whole id on one line: `memory remove` takes nothing shorter.
+    table.add_column("id", no_wrap=True)
+    for column in ("kind", "shared", "from", "text"):
+        table.add_column(column, overflow="fold")
     for m in memories:
         table.add_row(
-            m.id[:_ID_PREVIEW_CHARS], m.kind.value, "yes" if m.shared else "no", Text(m.text)
+            m.id,
+            m.kind.value,
+            "yes" if m.shared else "no",
+            Text(memory_stored_by(m.owner)),
+            Text(m.text),
         )
     console.print(table)
 
@@ -119,20 +128,22 @@ def memory_remove(
     data_dir: Path | None = data_dir_option,
     use_global: bool = global_option,
 ) -> None:
-    """Delete a memory by id."""
+    """Delete a memory by id. If an agent stored it, the agent loses it too."""
     apply_overrides(data_dir=data_dir, use_global=use_global)
     if not memory_enabled():
         fail(MEMORY_DISABLED_HINT)
+    row = listed_memory(memory_id)
     deleted = forget(memory_id)
+    agent = row.owner if deleted and row is not None and row.owner != LOCAL_OWNER else None
     if cfg.json_mode:
-        json_output({"id": memory_id, "deleted": deleted})
+        json_output({"id": memory_id, "deleted": deleted} | ({"owner": agent} if agent else {}))
         if not deleted:
             raise typer.Exit(1)
         return
-    console.print(
-        Text.assemble(f"Removed {memory_id}." if deleted else f"No memory {memory_id} found."),
-        soft_wrap=True,
-    )
+    line = f"Removed {memory_id}." if deleted else f"No memory {memory_id} found."
+    if agent:
+        line = f"{line} {MEMORIES_REMOVED_AGENT_NOTE}"
+    console.print(Text(line), soft_wrap=True)
     # Exit non-zero on not-found, matching `model remove` / `remove`.
     if not deleted:
         raise typer.Exit(1)

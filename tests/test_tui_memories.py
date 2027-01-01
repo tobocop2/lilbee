@@ -103,7 +103,7 @@ async def test_a_bracketed_memory_renders_as_written(store):
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         cells = _table(app).get_row_at(0)
-    assert default_cell_formatter(cells[2]).plain == "use arr[/x] not [red]arr"
+    assert default_cell_formatter(cells[3]).plain == "use arr[/x] not [red]arr"
 
 
 async def test_empty_notifies(store, notes):

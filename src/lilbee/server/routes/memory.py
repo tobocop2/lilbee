@@ -26,7 +26,7 @@ from lilbee.server.models import (
 
 @get("/api/memories")
 async def memories_list_route() -> MemoryListResponse:
-    """List the human's stored memories."""
+    """List your memories and the ones agents share with you."""
     return await list_local_memories()
 
 

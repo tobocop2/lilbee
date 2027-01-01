@@ -563,6 +563,9 @@ Next time you ask a question, the relevant preference and facts are folded
 into the system prompt before the model answers. A recalled fact can also show
 in the sources of an answer, under a `memory:` name beside your documents. A
 preference never shows there. Open `/memories` to list, delete, or share entries.
+The list holds every memory your answers use, so it also holds the ones an agent
+stored as shared, with the name of that agent. You can delete those too, and then
+the agent loses them. You cannot change whether the memory of an agent is shared.
 
 Memory lives in the active library's data directory, so it follows
 [per-project libraries](#per-project-libraries) automatically. A factory
@@ -576,7 +579,9 @@ agents that [share memories](#agent-memory). A private agent memory never goes i
 your prompt. One that the agent stores as shared does.
 The [HTTP API](#http-server) cannot tell a program from you. An answer from
 `/api/ask` or `/api/chat` uses your memories, and `/api/memories` lists them, for
-each program that has the server token.
+each program that has the server token. That list also holds the memories that
+agents stored as shared, and such a program can delete them. An agent that
+`lilbee launch` starts has the server token.
 
 **Auto-extraction (optional, off by default).** With `memory_auto_extract`
 on, the TUI runs a small background pass after each answer that saves durable
@@ -715,8 +720,11 @@ calls `lilbee_settings_set({"memory_enabled": true})`). An agent's memories are
 scoped to the name of that agent and private by default: an agent with another
 name won't see them (the exceptions are below), and they don't go into your
 prompt. A memory that an agent stores with `shared=true` does go into your
-prompt, and other agents still don't see it. An agent can recall its own
-memories plus any of yours you've marked shared. `lilbee_ask` answers with the
+prompt, and other agents still don't see it over MCP. Over MCP an agent lists
+and removes only its own. A program with the server token, which includes an
+agent that `lilbee launch` starts, can list and remove what you can. An agent
+can recall its own memories plus any of yours you've marked shared.
+`lilbee_ask` answers with the
 same memories, and a memory that `memory_auto_extract` saves from that answer
 belongs to the agent.
 

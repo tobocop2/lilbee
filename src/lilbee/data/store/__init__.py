@@ -15,13 +15,17 @@ from .lance_helpers import (  # noqa: E402
     escape_sql_string,
     human_recall_predicate,
     install_lancedb_thread_error_suppressor,
-    local_owner_predicate,
     owned_predicate,
     prune_old_versions,
     safe_delete,
 )
 from .ranking import cosine_sim, mmr_rerank  # noqa: E402
-from .recall_owner import answer_owner, answering_for, recall_predicate  # noqa: E402
+from .recall_owner import (  # noqa: E402
+    answer_owner,
+    answering_for,
+    listed_predicate,
+    recall_predicate,
+)
 from .types import (  # noqa: E402
     ANONYMOUS_OWNER,
     DOCUMENTS_PAGE_DEFAULT,
@@ -59,6 +63,7 @@ from .types import (  # noqa: E402
     SourceStatBackfill,
     SourceSummary,
     SourceType,
+    agent_name,
     agent_owner,
     failed_pages,
     is_agent_owner,
@@ -108,6 +113,7 @@ __all__ = [
     "SourceType",
     "SourcesCheckpoint",
     "Store",
+    "agent_name",
     "agent_owner",
     "agent_recall_predicate",
     "answer_owner",
@@ -120,7 +126,7 @@ __all__ = [
     "install_lancedb_thread_error_suppressor",
     "is_agent_owner",
     "is_memory_source",
-    "local_owner_predicate",
+    "listed_predicate",
     "memory_source",
     "mmr_rerank",
     "owned_predicate",

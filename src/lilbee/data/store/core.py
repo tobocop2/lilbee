@@ -100,6 +100,7 @@ from .lance_helpers import (
 )
 from .locations import SourceLocations, root_location, under_sql
 from .ranking import mmr_rerank
+from .recall_owner import listed_predicate
 from .schema import (
     CANARY_VECTORS_COLUMN,
     CHUNK_SETTINGS_COLUMN,
@@ -5306,22 +5307,22 @@ class Store:
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return False
-            predicate = self._owned_memory_predicate(memory_id, owner)
+            predicate = self._memory_predicate(memory_id, owned_predicate(owner))
             values = {"shared": shared, "updated_at": datetime.now(UTC).isoformat()}
             return table.update(where=predicate, values=values).rows_updated > 0
 
     def delete_memory(self, memory_id: str, *, owner: str) -> bool:
-        """Delete *owner*'s memory by id. Returns True when a matching row was deleted.
+        """Delete a memory that *owner* lists, by id. Returns True when a row was deleted.
 
-        The ``owner`` predicate scopes the delete to the caller's namespace so an
-        agent cannot destroy another owner's (or the human's) memory.
+        The person also lists the memories agents share; over MCP an agent lists only
+        its own.
         """
         with self._write_lock():
             self._repair_unlocked(self.get_db())
             table = self.open_table(MEMORIES_TABLE)
             if table is None:
                 return False
-            predicate = self._owned_memory_predicate(memory_id, owner)
+            predicate = self._memory_predicate(memory_id, listed_predicate(owner))
             if not table.search().where(predicate).limit(1).to_list():
                 return False
             # Report the real outcome: a swallowed delete failure must not be
@@ -5329,9 +5330,9 @@ class Store:
             return _safe_delete_unlocked(table, predicate)
 
     @staticmethod
-    def _owned_memory_predicate(memory_id: str, owner: str) -> str:
-        """SQL predicate matching a single memory id within *owner*'s namespace."""
-        return f"id = '{escape_sql_string(memory_id)}' AND ({owned_predicate(owner)})"
+    def _memory_predicate(memory_id: str, selection: str) -> str:
+        """SQL predicate matching a single memory id within *selection*."""
+        return f"id = '{escape_sql_string(memory_id)}' AND ({selection})"
 
     def rebuild_memory_embeddings(self, embed: Callable[[list[str]], list[Vector]]) -> int:
         """Re-embed every memory under the current model and swap in the new table.

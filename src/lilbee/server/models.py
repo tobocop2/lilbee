@@ -1009,6 +1009,7 @@ class MemoryItem(BaseModel):
     """A single stored memory in a list response."""
 
     id: str
+    owner: str
     kind: MemoryKind
     shared: bool
     text: str
