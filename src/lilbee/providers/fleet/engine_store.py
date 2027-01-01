@@ -1656,7 +1656,9 @@ def _remove_idle_partial(root: Path, held: Path, idle_s: float) -> bool:
 
 
 def _unlink_lock_file(lock_path: Path) -> None:
-    lock_path.with_name(lock_path.name + ".lock").unlink(missing_ok=True)
+    """Remove the file of a released lock; on Windows the release removes it."""
+    if sys.platform != "win32":  # pragma: posix only
+        lock_path.with_name(lock_path.name + ".lock").unlink(missing_ok=True)
 
 
 def engines_root(models_dir: Path) -> Path:
