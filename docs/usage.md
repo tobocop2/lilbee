@@ -572,8 +572,8 @@ stored text during the rebuild, so recall keeps working.
 
 **Sharing model.** Your own memories are private to you unless you mark them
 shared. Agent memories are private to that agent by default, except between the
-agents that [share memories](#agent-memory), and are never folded into your prompt.
-This asymmetry keeps an agent's notes out of your chat unless you opt in.
+agents that [share memories](#agent-memory). A private agent memory never goes into
+your prompt. One that the agent stores as shared does.
 The [HTTP API](#http-server) cannot tell a program from you. An answer from
 `/api/ask` or `/api/chat` uses your memories, and `/api/memories` lists them, for
 each program that has the server token.
@@ -713,8 +713,9 @@ Agents get their own [memory](#memory) through the `lilbee_memory_remember` and
 `lilbee_memory_recall` MCP tools (memory must be enabled first, e.g. the agent
 calls `lilbee_settings_set({"memory_enabled": true})`). An agent's memories are
 scoped to the name of that agent and private by default: an agent with another
-name won't see them (the exceptions are below), and they're never folded into
-the human TUI's prompt. An agent can recall its own
+name won't see them (the exceptions are below), and they don't go into your
+prompt. A memory that an agent stores with `shared=true` does go into your
+prompt, and other agents still don't see it. An agent can recall its own
 memories plus any of yours you've marked shared. `lilbee_ask` answers with the
 same memories, and a memory that `memory_auto_extract` saves from that answer
 belongs to the agent.
@@ -723,12 +724,15 @@ Each agent's memories are namespaced by an owner like `agent:opencode`.
 lilbee derives the agent id from the MCP client name when it can, but pin it
 explicitly so it stays stable across sessions and clients. A name
 with signs, accents or letters of another alphabet also gets a short code at its
-end, so "Café" and "caf" have different owners.
+end, so "Café" and "caf" have different owners. Upper and lower case count in
+such a name, so "Café" and "CAFÉ" have different owners too. An extra, leading or
+trailing space, dot, hyphen or underscore also keeps names apart.
 
 These agents share memories:
 
-- Agents whose names differ only in upper and lower case, or in a space, a dot, a
-  hyphen or an underscore between two words.
+- Agents whose names are words of English letters and digits, and differ only in
+  upper and lower case, or in the space, dot, hyphen or underscore between two
+  words.
 - Agents that give no name. They have one owner, so each can read and delete the
   memories of the others, and `memory_max_per_owner` counts them together.
 - Agents that shared an owner in an earlier version. They still share the memories

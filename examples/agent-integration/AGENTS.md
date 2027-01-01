@@ -57,12 +57,13 @@ You will spend most of your time on two things:
 If memory is enabled (`lilbee_settings_set({"memory_enabled": true})`, then
 restart the MCP server so the memory tools register), use
 `lilbee_memory_remember` to keep durable notes about the project and
-`lilbee_memory_recall` to pull them back in a later session. Your memories are
-private to you; they never
-leak into the human's chat, and `lilbee_search` never mixes them into cited
-results. Pin a stable identity with `LILBEE_AGENT_ID` in this server's env (see
-`opencode.json`) so your memories survive across sessions. Both calls embed
-text, so they count as searches: don't call them while indexing.
+`lilbee_memory_recall` to pull them back in a later session. Your memories belong
+to your agent id, which is your client name unless `LILBEE_AGENT_ID` or the
+`agent_id` argument sets another. Agents with the same id share them, and all
+agents with no id share one set. The human sees a memory only if you store it with
+`shared=true`, and `lilbee_search` never returns memories. Set `LILBEE_AGENT_ID`
+in this server's env (see `opencode.json`) to keep one id across clients. Both
+calls embed text, so they count as searches: don't call them while indexing.
 
 ## Setting the library up (delegate to lilbee-worker)
 
