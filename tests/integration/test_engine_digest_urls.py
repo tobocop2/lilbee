@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import urllib.request
 from typing import Any
 
+import httpx
 import pytest
 
 from lilbee.providers.fleet.engine_manifest import MANIFESTS
 
 _TIMEOUT_S = 60
+# The transport asks again only when no connection was made, never after an answer.
+_CONNECT_RETRIES = 3
 _ROWS = [
     pytest.param(engine, version, key, row, id=f"{engine}-{version}-{key}")
     for engine, versions in MANIFESTS.items()
@@ -26,8 +28,11 @@ def test_the_shipped_table_lists_rows() -> None:
 def test_the_download_url_of_each_row_answers_200(
     engine: str, version: str, key: str, row: dict[str, Any]
 ) -> None:
-    request = urllib.request.Request(row["url"], headers={"Range": "bytes=0-0"})  # noqa: S310
-    with urllib.request.urlopen(request, timeout=_TIMEOUT_S) as response:  # noqa: S310
-        assert response.status in (200, 206)
+    transport = httpx.HTTPTransport(retries=_CONNECT_RETRIES)
+    with (
+        httpx.Client(transport=transport, timeout=_TIMEOUT_S, follow_redirects=True) as client,
+        client.stream("GET", row["url"], headers={"Range": "bytes=0-0"}) as response,
+    ):
+        assert response.status_code in (200, 206)
         total = response.headers["Content-Range"].rpartition("/")[2]
     assert int(total) == row["size"]
