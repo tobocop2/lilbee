@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Iterator
 from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
@@ -12,10 +13,16 @@ from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.widget import AwaitRemove
 from textual.widgets import Footer, Markdown, Static
+from textual.widgets.markdown import MarkdownBlock
 
+from lilbee.app.services import get_services, set_services
+from lilbee.cli.tui import messages as msg
+from lilbee.cli.tui.app import LilbeeApp
 from lilbee.cli.tui.widgets.message import AssistantMessage, _AnswerMarkdownIt
-from tests._async_wait import wait_until
-from tests._lilbee_app_test_host import LilbeeAppHost
+from lilbee.retrieval.reasoning import StreamToken
+from tests._async_wait import wait_for_turn_end, wait_until
+from tests._lilbee_app_test_host import LilbeeAppHost, await_chat
+from tests.conftest import make_mock_services
 
 _WAIT = 30.0
 
@@ -304,3 +311,53 @@ async def test_a_draw_that_fails_after_its_widget_left_is_not_an_error(
             await pilot.app.workers.wait_for_complete()
         assert pilot.app.is_running
         assert _draw_errors(caplog) == 0
+
+
+def _on_screen(widget: Markdown) -> list[str]:
+    return [str(block.render()) for block in widget.query(MarkdownBlock)]
+
+
+async def test_a_cancel_during_the_last_draw_leaves_the_whole_answer_on_screen() -> None:
+    release_stream = threading.Event()
+
+    def answer(question: str, **_kwargs: object) -> Iterator[StreamToken]:
+        release_stream.wait(_WAIT)
+        yield StreamToken(content="The pump starts.\n\nThe tank fills.", is_reasoning=False)
+
+    set_services(make_mock_services())
+    try:
+        with (
+            patch("lilbee.cli.tui.app.chat_ready", return_value=True),
+            patch("lilbee.cli.tui.app.embedding_ready", return_value=True),
+            patch("lilbee.app.placement.chat_engine_ready", return_value=True),
+            patch("lilbee.cli.tui.screens.chat.ChatScreen._embedding_ready", return_value=False),
+            patch("lilbee.cli.tui.widgets.model_bar.ModelBar.on_mount"),
+            patch.object(get_services().searcher, "ask_stream", side_effect=answer),
+        ):
+            app = LilbeeApp()
+            async with app.run_test(size=(120, 40)) as pilot:
+                try:
+                    screen = await await_chat(app, pilot)
+                    await pilot.press(*"pump", "enter")
+                    assert await wait_until(
+                        pilot,
+                        lambda: any(w.is_mounted for w in screen.query(".response-md")),
+                        timeout=_WAIT,
+                    )
+                    widget = screen.query_one(AssistantMessage).query_one(Markdown)
+                    # A draw takes the widget's lock, so the last draw waits here.
+                    async with widget.lock:
+                        release_stream.set()
+                        await wait_for_turn_end(pilot, screen)
+                        with patch.object(screen, "notify") as notify:
+                            await pilot.press("slash", *"cancel", "enter")
+                            assert await wait_until(pilot, lambda: notify.called, timeout=_WAIT)
+                        notify.assert_called_once_with(msg.CMD_CANCEL)
+                        assert _on_screen(widget) == []
+                    # The lock is first come, first served: a draw that still waits ends first.
+                    async with widget.lock:
+                        assert _on_screen(widget) == ["The pump starts.", "The tank fills."]
+                finally:
+                    release_stream.set()
+    finally:
+        set_services(None)
