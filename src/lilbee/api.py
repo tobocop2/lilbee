@@ -29,7 +29,7 @@ import logging
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 # app.ingest stays at module top: registering source roots is a locked
 # config.toml read-modify-write over the config singleton (no copy, no symlink),
@@ -63,6 +63,7 @@ from lilbee.data.store import (
     scope_to_chunk_type,
 )
 from lilbee.modelhub.registry import ModelRegistry
+from lilbee.providers.roles import MODEL_FIELD_TO_ROLE
 from lilbee.runtime.asyncio_loop import run_main
 from lilbee.runtime.cancellation import TaskCancelledError
 
@@ -83,6 +84,11 @@ log = logging.getLogger(__name__)
 # What a sync of this API is called in the notice of a sync that waits for it.
 _SYNC_STARTER = "the lilbee Python API"
 _CLOSED_DURING_SYNC = "The lilbee instance was closed during the sync."
+
+# The model settings each kind of call uses; a sync adds the chat model when it calls it.
+_MEMORY_MODELS = ("embedding_model",)
+_SEARCH_MODELS = ("chat_model", "embedding_model", "reranker_model")
+_SYNC_MODELS = ("embedding_model", "vision_model")
 
 
 class InstanceClosedError(RuntimeError):
@@ -146,17 +152,23 @@ class Lilbee:
         self._config.documents_dir.mkdir(parents=True, exist_ok=True)
         self._config.data_dir.mkdir(parents=True, exist_ok=True)
 
-        registry = ModelRegistry(self._config.models_dir)
+        self._registry = ModelRegistry(self._config.models_dir)
         # A caller's own provider gives vectors that the model file does not describe.
-        if provider is None:
+        self._own_provider = provider is None
+        if self._own_provider:
             with config_scope(self._config):
-                reconcile_embedding_dim(registry, self._config, install=False)
+                reconcile_embedding_dim(self._registry, self._config, install=False)
         self._services: Services = build_services(
-            self._config, provider=provider, registry=registry
+            self._config, provider=provider, registry=self._registry
+        )
+        # The model settings the engine serves; a reload that did not end has no entry.
+        self._engine_models: dict[str, Any] = self._config.model_dump(
+            include=set(MODEL_FIELD_TO_ROLE)
         )
         self._closing = threading.Event()
         self._released = False
-        # The count of running syncs; the condition guards it and _release_deferred.
+        # The condition guards the count of running syncs, _release_deferred and
+        # each model reload.
         self._syncing = 0
         # Set by a close from inside a sync: the last sync releases the instance.
         self._release_deferred = False
@@ -220,7 +232,7 @@ class Lilbee:
         ``degraded`` holds one warning for each, with a ``code``, a ``message``
         and a ``remedy``, the same list REST, MCP and the CLI show.
         """
-        with config_scope(self._config), services_scope(self._services):
+        with self._model_scope(_SEARCH_MODELS):
             return self._services.searcher.search_report(
                 query, top_k=top_k, chunk_type=scope_to_chunk_type(scope)
             )
@@ -329,7 +341,7 @@ class Lilbee:
         """
         from lilbee.app.memory import make_memory_row
 
-        with config_scope(self._config), services_scope(self._services):
+        with self._model_scope(_MEMORY_MODELS):
             record = make_memory_row(text, self._services.embedder.embed, kind=kind, shared=shared)
             return self._services.store.add_memory(record)
 
@@ -337,7 +349,7 @@ class Lilbee:
         """Recall facts relevant to *query* (own memories plus agent-shared)."""
         from lilbee.data.store import human_recall_predicate
 
-        with config_scope(self._config), services_scope(self._services):
+        with self._model_scope(_MEMORY_MODELS):
             self._services.store.ensure_servable()
             return self._services.store.search_memories(
                 self._services.embedder.embed_query(query),
@@ -375,13 +387,68 @@ class Lilbee:
         self._release()
 
     @contextmanager
+    def _model_scope(self, models: tuple[str, ...]) -> Iterator[None]:
+        """Scope a call that uses *models*, on the ones the config names now."""
+        with config_scope(self._config), services_scope(self._services):
+            with self._idle:
+                self._apply_model_changes(models)
+            yield
+
+    def _sync_models(self) -> tuple[str, ...]:
+        """The model settings a sync uses with this config."""
+        config = self._config
+        if config.contextual_enrichment or (config.wiki and config.wiki_auto_update):
+            return ("chat_model", *_SYNC_MODELS)
+        return _SYNC_MODELS
+
+    def _changed_models(self, models: tuple[str, ...]) -> dict[str, Any]:
+        """Each of *models* whose setting the engine did not take, with its value."""
+        wanted = self._config.model_dump(include=set(models))
+        applied = self._engine_models
+        return {
+            name: wanted[name]
+            for name in models
+            if name not in applied or applied[name] != wanted[name]
+        }
+
+    def _apply_model_changes(self, models: tuple[str, ...]) -> None:
+        """Reload the server of each of *models* that changed. The caller holds ``_idle``.
+
+        A failed reload does not stop the reload of the other models. The first error is raised.
+        """
+        # A reload under a running sync gives its later files another model.
+        if self._syncing:
+            return
+        failure: Exception | None = None
+        for name, value in self._changed_models(models).items():
+            self._engine_models.pop(name, None)
+            try:
+                if self._own_provider and name == "embedding_model":
+                    reconcile_embedding_dim(self._registry, self._config, install=False)
+                self._services.reload_role(MODEL_FIELD_TO_ROLE[name], wait=True)
+            except Exception as exc:
+                failure = failure or exc
+            else:
+                self._engine_models[name] = value
+        if failure is not None:
+            raise failure
+
+    @contextmanager
     def _running_sync(self) -> Iterator[None]:
-        """Count one sync as running; a close during it raises InstanceClosedError."""
+        """Apply the model changes and count one sync as running.
+
+        A close during the sync raises InstanceClosedError.
+        """
         with self._idle:
+            models = self._sync_models()
+            # A sync that brings a model change waits for the running syncs, then reloads.
+            if self._changed_models(models):
+                self._idle.wait_for(lambda: not self._syncing)
             if self._closing.is_set():
                 raise InstanceClosedError(
                     "This lilbee instance is closed. Create a new Lilbee instance to sync."
                 )
+            self._apply_model_changes(models)
             self._syncing += 1
         try:
             yield

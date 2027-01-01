@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+With the Python library, a model that you set on a `Lilbee` instance now takes effect at its next call. A change that you make during a sync takes effect when the sync ends. Before, lilbee kept the earlier embedding model loaded, so a rebuild or a sync on that instance ended with an error until you made a new instance.
+
 A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
 
 The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.
