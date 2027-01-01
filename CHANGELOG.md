@@ -98,6 +98,8 @@ When `lilbee serve` stops while the library is still opening, it now ends a writ
 
 The MCP server no longer cuts a library write when the program that started it ends. It waits up to 60 s for the write.
 
+A sync or an add that you stop no longer prints a traceback. If the stop leaves entity rows unwritten, one line says so and tells you to run `lilbee rebuild`.
+
 If you change the embedding model while lilbee adds, imports or rebuilds, the running work now keeps the settings it started with. Before, lilbee could store entries of the old model under the name of the new one, and a search then ranked those entries badly or did not find them. If the engine already serves the new model, the running work stores nothing more: an import or a new memory ends with a message, a sync or a rebuild names the files that it did not add, and you start the work again. If you changed the embedding model during an add, an import or a rebuild in an earlier version, run `lilbee rebuild` once to repair the library.
 
 A chat request that you cancel while lilbee connects to the engine now always stops. Before, the cancel could get lost in that moment, and the request went on until the engine answered.

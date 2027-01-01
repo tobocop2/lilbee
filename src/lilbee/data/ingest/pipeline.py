@@ -34,7 +34,7 @@ from rich.progress import (
     TimeElapsedColumn,
 )
 
-from lilbee.app.services import get_services
+from lilbee.app.services import ServicesStoppingError, get_services
 from lilbee.core import settings
 from lilbee.core.client_text import for_client, full_text, rewritten
 from lilbee.core.config import Config, active_config
@@ -255,6 +255,8 @@ async def _update_concept_graph(
             services.store.record_concepts_covered(backfill.checkpoint)
     except TaskCancelledError:
         raise
+    except ServicesStoppingError:
+        return
     except Exception:
         log.warning("Concept graph update failed", exc_info=True)
 
@@ -321,6 +323,8 @@ async def build_concept_records(
         concept_lists = await to_ingest_thread(cg.extract_concepts_batch, texts)
         chunk_ids = [(source_name, r["chunk_index"]) for r in records]
         return await to_ingest_thread(cg.build_concept_records, chunk_ids, concept_lists)
+    except ServicesStoppingError:
+        return None
     except Exception:
         log.warning("Concept extraction failed for %s", source_name, exc_info=True)
         return None
@@ -3051,6 +3055,8 @@ def _flush_concept_records(buffer: list[_IngestResult]) -> None:
         return
     try:
         get_services().concepts.write_concept_records(ConceptRecords.merged(batches))
+    except ServicesStoppingError:
+        return
     except Exception:
         log.warning("Concept indexing failed for %d-file batch", len(batches), exc_info=True)
 
@@ -3067,6 +3073,12 @@ def _flush_entity_rows(buffer: list[_IngestResult]) -> None:
         return
     try:
         get_services().store.add_entities(rows)
+    except ServicesStoppingError:
+        log.warning(
+            "lilbee stopped before it wrote %d entity rows. Run `lilbee rebuild` to add them.",
+            len(rows),
+        )
+        return
     except Exception:
         log.warning("Entity indexing failed for a %d-row batch", len(rows), exc_info=True)
 
