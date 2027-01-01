@@ -1139,8 +1139,7 @@ CHAT_MODE_TOGGLE_DISABLED_TOOLTIP = (
 )
 SEARCH_NEEDS_EMBEDDER = "Search needs an embedding model. Pick one to enable it."
 SEARCH_EMBEDDER_UNAVAILABLE = (
-    "Search needs its embedding model, and {model} is not available. "
-    "Start its server, or pick another model."
+    "Search needs its embedding model, and {model} is not available. {fix}, or pick another model."
 )
 CHAT_MODE_SEARCH_NO_RESULTS = "Search returned 0 results, falling back to chat for this turn."
 CHAT_MODE_SET = "Mode: {label}"

@@ -65,7 +65,7 @@ from lilbee.app.settings_map import SETTINGS_MAP, SettingDef
 from lilbee.app.themes import DARK_THEMES
 from lilbee.app.version import get_version
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.app import LilbeeApp, TypeAheadKey, apply_active_model
+from lilbee.cli.tui.app import LilbeeApp, TypeAheadKey, apply_active_model, with_listed_ref
 from lilbee.cli.tui.command_registry import (
     ANALYZE_OFF_ARG,
     ANALYZE_REPORT_ARG,
@@ -2025,6 +2025,9 @@ class ChatScreen(Screen[None]):
 
     def _save_and_echo(self, key: str, defn: SettingDef, parsed: object) -> None:
         """Save *parsed*, then echo it. A failed write toasts in set_setting and echoes nothing."""
+        with_listed_ref(self.app, key, parsed, partial(self._write_and_echo, key, defn))
+
+    def _write_and_echo(self, key: str, defn: SettingDef, parsed: object) -> None:
         if not self.app.set_setting(key, parsed):
             return
         shown = _set_echo(key, parsed, secret=defn.secret, show_stored=defn.type in (bool, list))
@@ -2363,6 +2366,11 @@ class ChatScreen(Screen[None]):
         self._chat_log.scroll_end(animate=False)
         return session
 
+    def _restore_chat_model(self, model_ref: str) -> None:
+        """Set the checked chat model of a reopened conversation."""
+        if apply_active_model(self.app, "chat_model", model_ref) is not None:
+            self.app.model_picks.set_at_once("chat_model")
+
     def _restore_session_model(self, model_ref: str) -> None:
         """Switch to the session's chat model if it is still installed.
 
@@ -2374,8 +2382,7 @@ class ChatScreen(Screen[None]):
         if not model_ref or model_ref == cfg.chat_model:
             return
         if get_services().registry.is_installed(model_ref) or _served_by_added_server(model_ref):
-            if apply_active_model(self.app, "chat_model", model_ref) is not None:
-                self.app.model_picks.set_at_once("chat_model")
+            with_listed_ref(self.app, "chat_model", model_ref, self._restore_chat_model)
         else:
             self.notify(
                 msg.SESSIONS_MODEL_UNAVAILABLE.format(model=model_ref, current=cfg.chat_model),

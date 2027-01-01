@@ -215,7 +215,7 @@ class TestSurfaces:
     def test_ingest_says_to_start_the_server(self, services: MagicMock) -> None:
         services.embedder.validate_model.return_value = False
 
-        with pytest.raises(NoEmbeddingModelError, match="start its server"):
+        with pytest.raises(NoEmbeddingModelError, match="start the server that holds it"):
             _require_embedding_model()
 
     def test_the_mode_pill_names_the_set_model(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,7 +229,9 @@ class TestSurfaces:
         assert ChatModeToggle.set_mode(toggle, "search") is False
 
         toggle.app.notify.assert_called_once_with(
-            msg.SEARCH_EMBEDDER_UNAVAILABLE.format(model=STORED)
+            msg.SEARCH_EMBEDDER_UNAVAILABLE.format(
+                model=STORED, fix="Start the server that holds it and load the model there"
+            )
         )
 
     def test_the_commands_map_to_the_set_route_and_tool(self) -> None:
@@ -268,7 +270,6 @@ class TestTwoSpellings:
     @pytest.mark.parametrize(
         ("built", "current"),
         [
-            ("lm_studio/Text-Embed-Two", "lm_studio/text-embed-two"),
             ("ollama/Nomic-Embed", "ollama/nomic-embed:latest"),
         ],
     )
@@ -281,6 +282,7 @@ class TestTwoSpellings:
             ("lm_studio/embed-a", "lm_studio/embed-b"),
             ("lm_studio/embed-a", "ollama/embed-a"),
             ("openai/Embed-A", "openai/embed-a"),
+            ("lm_studio/Text-Embed-Two", "lm_studio/text-embed-two"),
             ("ollama/embed:v1", "ollama/embed:v2"),
         ],
     )

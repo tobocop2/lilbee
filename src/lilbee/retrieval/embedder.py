@@ -10,7 +10,7 @@ from lilbee.core.remedy import Step, remedy
 from lilbee.core.tokens import PROSE_CHARS_PER_TOKEN
 from lilbee.core.vectors import Vector
 from lilbee.modelhub.install_state import InstallState, install_state
-from lilbee.modelhub.model_availability import require_available_model
+from lilbee.modelhub.model_availability import model_fix, require_available_model
 from lilbee.modelhub.registry import ModelRegistry
 from lilbee.providers.base import (
     EmbeddingModelChangedError,
@@ -167,8 +167,9 @@ class Embedder:
             return False
         log.warning(
             "Embedding model '%s' is not available; embedding will fail. "
-            "Pull it or set a different embedding_model.",
+            "%s, or set a different embedding_model.",
             self._config.embedding_model,
+            model_fix(self._config.embedding_model),
         )
         return False
 

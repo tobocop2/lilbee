@@ -60,9 +60,9 @@ The name of a model from HuggingFace now shows no HTML tag and no image in eithe
 
 A download by repository name no longer installs a vision projector or a DSpark drafter as a model. A repository that holds only such files is now refused. A file of this kind that an earlier version installed stays on your disk until you remove it. An installed projector is no longer offered or accepted as a chat model. A projector beside its own model works as before.
 
-When the embedding model that you set from another server is not available, lilbee now says so. `status`, the health check, the status screen, search, and a sync that has files to read name the model and a step that works, and `lilbee use-embedder` takes a server model. Two spellings of one server model no longer ask for a rebuild.
+When the embedding model that you set from another server is not available, lilbee now says so. `status`, the health check, the status screen, search, and a sync that has files to read name the model and a step that works, and `lilbee use-embedder` takes a server model. Two spellings of one Ollama model no longer ask for a rebuild.
 
-Every way to set a model from another server now asks that server. An agent over MCP and `/set` in the app refuse a name that the server or service does not offer, as the other ways already did. A hosted model with a working key, and a model from a server that you added, no longer count as missing.
+Setting a model from another server now asks that server, whichever way you set it while lilbee runs. A model that you set together with its API key is saved as you typed it, and a value in the environment or in `config.toml` asks nothing. An agent over MCP and `/set` in the app now refuse a name that a local or added server does not list, and a hosted model whose API key is not set, as the HTTP API already did. A hosted model with a working key, and a model from a server that you added, no longer count as missing.
 
 Setting a model from Ollama, LM Studio or a hosted service now works when you type its name in another letter case, or with a space for a dash, and only one such name is listed. lilbee saves the name as it is listed, and setting the name that is already saved changes nothing. If your library was built under the old spelling and you switch to the listed one, lilbee asks for a rebuild.
 

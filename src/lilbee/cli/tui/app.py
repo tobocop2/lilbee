@@ -6,8 +6,10 @@ import contextlib
 import logging
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
+from functools import partial
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -42,7 +44,9 @@ from lilbee.app.services import (
 from lilbee.app.settings import (
     SettingsUpdateResult,
     apply_settings_update,
+    asks_a_server,
     config_write_failure_message,
+    listed_model_refs,
     reset_settings,
     setting_sources,
 )
@@ -391,6 +395,8 @@ class LilbeeApp(App[None]):
         self.task_bar = TaskBarController(self)
         # One order for the model bar and Settings: both pick models for the same roles.
         self.model_picks = PickOrder()
+        # Writes of each model setting, so a late server answer cannot undo a newer one.
+        self.ref_writes: Counter[str] = Counter()
         self.last_analysis: FinishedAnalysis | None = None
 
     def notify(
@@ -884,6 +890,7 @@ class LilbeeApp(App[None]):
         except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
             self.notify(msg.MODEL_ASSIGN_REJECTED.format(error=exc), severity="error")
             return None
+        self.ref_writes[key] += 1
         self.notify_warnings(result.warnings)
         self.publish_settings([key])
         return result
@@ -920,6 +927,7 @@ class LilbeeApp(App[None]):
             return False
         self.notify_warnings(result.warnings)
         if key in MODEL_ROLE_FIELDS:
+            self.ref_writes[key] += 1
             self.model_picks.set_at_once(key)
         self.publish_settings([key])
         if ask_rebuild and result.reindex_required:
@@ -1574,6 +1582,36 @@ class LilbeeApp(App[None]):
 def apply_active_model(host_app: App[Any], key: str, value: str) -> SettingsUpdateResult | None:
     """Route model writes through LilbeeApp.set_active_model."""
     return cast(LilbeeApp, host_app).set_active_model(key, value)
+
+
+def with_listed_ref(
+    host_app: App[Any], key: str, value: object, then: Callable[[Any], object]
+) -> None:
+    """Call *then* with *value* as its server lists it; a server is asked off the event loop.
+
+    A later write of *key* drops the answer of an earlier question.
+    """
+    if not asks_a_server(key, value):
+        then(value)
+        return
+    app = cast(LilbeeApp, host_app)
+    app.ref_writes[key] += 1
+    turn = app.ref_writes[key]
+
+    def deliver(listed: str) -> None:
+        if app.ref_writes[key] == turn:
+            then(listed)
+
+    def ask() -> None:
+        try:
+            listed = listed_model_refs({key: value})[key]
+        except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
+            text = msg.MODEL_ASSIGN_REJECTED.format(error=exc)
+            call_from_thread(app, partial(app.notify, text, severity="error"))
+            return
+        call_from_thread(app, deliver, listed)
+
+    app.run_worker(ask, thread=True, exit_on_error=False)
 
 
 def apply_setting(host_app: App[Any], key: str, value: object) -> bool:

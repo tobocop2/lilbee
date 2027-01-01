@@ -42,6 +42,7 @@ from lilbee.cli.tui.widgets.model_pick import apply_model_pick, config_key_for_s
 from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode
+from lilbee.modelhub.model_availability import model_fix
 from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
@@ -598,8 +599,11 @@ class ChatModeToggle(Widget, can_focus=False):
             from lilbee.cli.tui.widgets.model_pick import _open_catalog_for_key
 
             model = cfg.embedding_model
-            text = msg.SEARCH_EMBEDDER_UNAVAILABLE.format(model=model)
-            self.app.notify(text if model else msg.SEARCH_NEEDS_EMBEDDER)
+            text = msg.SEARCH_NEEDS_EMBEDDER
+            if model:
+                fix = model_fix(model)
+                text = msg.SEARCH_EMBEDDER_UNAVAILABLE.format(model=model, fix=fix)
+            self.app.notify(text)
             _open_catalog_for_key(self, "embedding_model")
             return False
         saved = apply_setting(self.app, "chat_mode", target)

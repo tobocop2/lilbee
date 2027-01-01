@@ -7,9 +7,13 @@ from lilbee.catalog.types import KeyStatus
 from lilbee.core.client_text import for_client
 from lilbee.core.remedy import Step, remedy
 from lilbee.modelhub.role_validator import is_registry_ref
-from lilbee.providers.added_servers import added_server_ref, server_refusal
+from lilbee.providers.added_servers import (
+    added_server_ref,
+    server_refusal,
+    unadded_server_hint,
+)
 from lilbee.providers.base import LLMProvider
-from lilbee.providers.key_check import provider_key_status
+from lilbee.providers.key_check import provider_api_key_in_use, provider_key_status
 from lilbee.providers.local_servers import LocalServerSpec, local_server_for_key
 from lilbee.providers.model_ref import (
     listing_contains,
@@ -18,6 +22,7 @@ from lilbee.providers.model_ref import (
     sole_listed_ref,
 )
 from lilbee.providers.roles import WorkerRole
+from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 
 
 def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
@@ -60,12 +65,14 @@ def _resolve_on_server(model: str, server: LocalServerSpec, provider: LLMProvide
 
 def _resolve_native_or_hosted(model: str, provider: LLMProvider) -> str | None:
     """The installed or hosted form of *model*, or None when nothing holds it."""
+    # A usable key answers for a hosted model, so no local server is asked about it.
+    if hit := _resolve_via_provider_key(model):
+        return hit
     available = set(provider.list_models())
     return (
         matching_listed_ref(model, available)
         or _resolve_via_available_repo(model, available)
         or _resolve_via_parse(model, available)
-        or _resolve_via_provider_key(model)
         or _resolve_other_spelling(model, available)
     )
 
@@ -99,11 +106,24 @@ def _resolve_via_provider_key(model: str) -> str | None:
     return None
 
 
+def model_fix(ref: str) -> str:
+    """The action that makes the set model *ref* available again; it asks no server."""
+    if is_registry_ref(ref):
+        # A two-part ref can also name a model of a server that is no longer added.
+        return "Pull it, or add its server again" if unadded_server_hint(ref) else "Pull it"
+    parsed = parse_model_ref(ref)
+    if not parsed.is_api:
+        return "Start the server that holds it and load the model there"
+    field = PROVIDER_API_KEY_FIELD.get(parsed.provider, "the API key")
+    if provider_api_key_in_use(parsed.provider) is None:
+        return f"Set {field} to a valid API key"
+    return f"Check {field} and the model name"
+
+
 def embedder_step(ref: str) -> str:
     """The step that clears an embedding model that is set and not available."""
-    first = "Pull it" if is_registry_ref(ref) else "Start the server that holds it"
     step = remedy(Step.USE_ROLE_MODEL, "'lilbee use-embedder <ref>'")
-    return f"{first}, or set another embedding model with " + step + "."
+    return f"{model_fix(ref)}, or set another embedding model with " + step + "."
 
 
 def require_available_model(model: str, role: WorkerRole, provider: LLMProvider) -> str:
@@ -126,5 +146,8 @@ def require_available_model(model: str, role: WorkerRole, provider: LLMProvider)
     else:
         hit = _resolve_on_server(model, server, provider)
     if hit is None:
-        raise not_available
+        if is_registry_ref(model):
+            raise not_available
+        step = f"{model_fix(model)}, or check the name."
+        raise for_client(ValueError(f"Model '{model}' is not available. {step}"))
     return hit

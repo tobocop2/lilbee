@@ -1492,7 +1492,7 @@ debug log only. The API reports partly read files in these places:
 
 `POST /api/sync` with `{"retry_skipped": true}` reads the partly read files again.
 
-If the embedding model of another server is not available, `GET /api/health` and `GET /api/status` carry an `embedder_unavailable` entry in `warnings`, and health reports `embed_ready` as `false`.
+If the embedding model of another server is not available, `GET /api/health` and `GET /api/status` carry an `embedder_unavailable` entry in `warnings`, and health reports `embed_ready` as `false`. Health does not wait for a server that hangs. It reports this after the server is two seconds late.
 
 ### Running as a service
 

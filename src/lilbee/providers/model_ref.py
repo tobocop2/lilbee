@@ -257,7 +257,7 @@ def same_server_model(ref: str, other: str) -> bool:
     spec = local_server_for_key(prefix)
     if spec is None or other_prefix != prefix or routes_to_native_model(ref):
         return False
-    return _folded(spec.name_key(name)) == _folded(spec.name_key(other_name))
+    return spec.name_key(name) == spec.name_key(other_name)
 
 
 def matching_listed_ref(ref: str, refs: Collection[str]) -> str | None:

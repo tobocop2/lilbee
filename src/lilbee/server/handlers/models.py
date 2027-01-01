@@ -25,7 +25,7 @@ from lilbee.app.models import (
     show_model_data,
 )
 from lilbee.app.services import ServicesStoppingError, get_services
-from lilbee.app.settings import apply_settings_update
+from lilbee.app.settings import ListedRef, apply_settings_update
 from lilbee.catalog import (
     CatalogResult,
     ModelFamily,
@@ -214,7 +214,7 @@ async def _set_model(
 ) -> SetModelResponse:
     """Persist a model field through the shared write boundary."""
     result = await asyncio.to_thread(
-        apply_settings_update, {field: model}, caller=SettingCaller.CLIENT
+        apply_settings_update, {field: ListedRef(model)}, caller=SettingCaller.CLIENT
     )
     return SetModelResponse(model=model, warnings=list(result.warnings))
 
@@ -271,7 +271,9 @@ async def set_embedding_model(model: str) -> SetModelResponse:
     """
     normalized = await asyncio.to_thread(_require_model_for_task, model, ModelTask.EMBEDDING)
     result = await asyncio.to_thread(
-        apply_settings_update, {"embedding_model": normalized}, caller=SettingCaller.CLIENT
+        apply_settings_update,
+        {"embedding_model": ListedRef(normalized)},
+        caller=SettingCaller.CLIENT,
     )
     return SetModelResponse(
         model=normalized,

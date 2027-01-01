@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from typing import TYPE_CHECKING, Literal
 
-from lilbee.app.embedder_health import embedder_warning
+from lilbee.app.embedder_health import HEALTH_WAIT_S, embedder_warning
 from lilbee.app.services import get_services
 from lilbee.app.settings import index_drift_warning
 from lilbee.app.status import chat_engine, gather_status, role_engine
@@ -160,7 +160,7 @@ async def health() -> HealthResponse:
     ctx_steps = provider.served_chat_ctx_steps()
     # The engine version probe is a subprocess, so the warnings are read off the loop.
     provider_warnings = await asyncio.to_thread(provider.health_warnings)
-    embedder = await asyncio.to_thread(embedder_warning)
+    embedder = await asyncio.to_thread(embedder_warning, HEALTH_WAIT_S)
     warnings = [*store_warnings, *provider_warnings, *([embedder] if embedder else [])]
     return HealthResponse(
         status="ok",

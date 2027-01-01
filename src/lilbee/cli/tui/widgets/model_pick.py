@@ -20,7 +20,7 @@ from lilbee.app.settings import (
 from lilbee.app.settings_map import SETTINGS_MAP
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.app import apply_active_model
+from lilbee.cli.tui.app import apply_active_model, with_listed_ref
 from lilbee.cli.tui.engine_install_flow import confirm_and_install
 from lilbee.cli.tui.pick_order import Pick, Turn
 from lilbee.cli.tui.thread_safe import call_from_thread
@@ -222,7 +222,13 @@ def _swap(assignment: _Assignment, *, asked: bool) -> None:
     back on the main thread. The write's verdict decides the rebuild: Yes
     (*asked*) starts it, and a swap with no question offers it.
     """
-    app, key, ref = assignment.app, assignment.key, assignment.ref
+    write = partial(_write_swap, assignment, asked)
+    with_listed_ref(assignment.app, assignment.key, assignment.ref, write)
+
+
+def _write_swap(assignment: _Assignment, asked: bool, ref: str) -> None:
+    """The write of :func:`_swap` and what follows it; *ref* is checked."""
+    app, key = assignment.app, assignment.key
     result = apply_active_model(app, key, ref)
     if result is None:
         return
