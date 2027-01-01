@@ -20,6 +20,8 @@ from lilbee._generated.engine_pins import MISTRALRS_VERSION
 from lilbee.catalog.hf_client import HfToken
 from lilbee.catalog.types import ArchKey, ArchSet, ModelFormat
 from lilbee.core.client_text import for_client, joined
+from lilbee.core.config import active_config
+from lilbee.core.config.defaults import DEFAULT_NUM_CTX
 from lilbee.core.remedy import Step, remedy
 from lilbee.providers.base import ProviderError, ProviderErrorKind
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES, ROLE_SPECS, RoleServerSpec
@@ -51,7 +53,7 @@ from lilbee.providers.fleet.memory_types import (
     MemoryRequest,
 )
 from lilbee.providers.fleet.model_memory import estimate_memory, fixed_file_estimate
-from lilbee.providers.folder_embed_width import read_folder_config
+from lilbee.providers.folder_embed_width import folder_model_meta, read_folder_config
 from lilbee.providers.gguf_meta import (
     is_hf_cache_blob,
     read_gguf_metadata,
@@ -131,6 +133,11 @@ _SUBCOMMAND = {
     WorkerRole.VISION: _MULTIMODAL,
 }
 _TEXT = "text"
+# Per model subcommand, the architectures whose loader takes the window flag.
+_CAPPED_ARCHITECTURES = {
+    _TEXT: frozenset({"Qwen3_5ForCausalLM"}),
+    _MULTIMODAL: _CAPPED_VISION_ARCHITECTURES,
+}
 _METAL = "metal"
 _CLASSES = {
     WorkerRole.CHAT: MISTRALRS_CHAT_CLASSES,
@@ -248,15 +255,20 @@ def _layer_count(path: Path) -> int | None:
     return None
 
 
-def _vision_context(path: Path, planned: int) -> int:
-    """The context flag of a vision folder, or 0 for none.
+def _context_flag(path: Path, subcommand: str, planned: int) -> int:
+    """The context flag of a launch, or 0 for none.
 
-    The loaders that take the flag refuse a figure above the window their config
-    declares, so the flag is the smaller of the planned context and that window. A
-    config that declares none gets no flag.
+    A GGUF text launch takes the planned context. A model folder takes the flag only
+    when its loader does, and that loader refuses a figure above the window the
+    config declares. A config that declares none gets no flag.
     """
+    capped = _CAPPED_ARCHITECTURES.get(subcommand)
+    if capped is None:
+        return 0
+    if subcommand == _TEXT and path.suffix.lower() == _GGUF_SUFFIX:
+        return planned
     sections = _config_sections(path)
-    if _architecture(sections) not in _CAPPED_VISION_ARCHITECTURES:
+    if _architecture(sections) not in capped:
         return 0
     window = _positive_int(sections[-1].get(_WINDOW_KEY))
     return min(planned, window) if window else 0
@@ -416,11 +428,11 @@ class MistralAdapter:
     def launch_argv(self, spec: RoleServerSpec, request: LaunchRequest) -> list[str]:
         """The serve command; an equal split over cards adds no flag.
 
-        Chat passes the planned context as ``--max-model-len``, the figure the memory
-        estimate prices. An embedding model takes none: its context is its tokenizer
-        limit, and no cache grows with it. Vision takes it only for the architectures in
-        ``_CAPPED_VISION_ARCHITECTURES``: any other multimodal loader refuses the flag and
-        the launch fails. The estimate prices the planned context in every case.
+        Chat and vision pass the planned context as ``--max-model-len``, the figure the
+        memory estimate prices, where the loader takes it (``_context_flag``). A chat
+        folder whose loader refuses the flag serves the window its config declares, which
+        is never under the planned context. An embedding model takes none: its context is
+        its tokenizer limit, and no cache grows with it.
 
         A cpu target gets ``--cpu`` on any build. Otherwise the backend of the build
         decides the device flags: a CPU build gets ``--cpu``, and
@@ -442,11 +454,7 @@ class MistralAdapter:
             raise for_client(
                 ProviderError("mistral.rs cannot launch this model: " + _DAMAGED_MODEL)
             )
-        context = request.ctx_per_slot
-        if subcommand == _MULTIMODAL:
-            context = _vision_context(path, context)
-        elif subcommand != _TEXT:
-            context = 0
+        context = _context_flag(path, subcommand, request.ctx_per_slot)
         if context:
             argv += ["--max-model-len", str(context)]
         if path.suffix.lower() == _GGUF_SUFFIX:
@@ -547,6 +555,15 @@ class MistralAdapter:
 
     def model_meta(self, path: Path) -> dict[str, str] | None:
         return None
+
+    def chat_meta(self, path: Path) -> dict[str, str] | None:
+        """The window of a model folder, only when it is under the context lilbee asks for.
+
+        That context is the ``num_ctx`` pin, else the default for a model with no metadata.
+        """
+        meta = folder_model_meta(path)
+        asked = active_config().num_ctx or DEFAULT_NUM_CTX
+        return meta if meta and int(meta["context_length"]) < asked else None
 
     def assert_loadable(self, repo: str, filename: str, token: HfToken) -> None:
         return None

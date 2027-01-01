@@ -95,8 +95,22 @@ def test_a_mistral_launch_below_the_floor_passes_the_target_as_its_window(
         devices=tuple(devices),
         tensor_split=(1,) * cards if cards > 1 else (),
     )
+    config = _QWEN3_4B | {"architectures": ["Qwen3_5ForCausalLM"]}
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
     launch = planning._launch_for(plan, "ref", devices, engine=MISTRAL)
     assert _flag(list(launch.argv), "--max-model-len") == _TARGET
+
+
+@pytest.mark.parametrize(("window", "pin"), [(2048, None), (2048, 100_000), (32768, 100_000)])
+def test_a_mistral_window_under_the_asked_context_is_the_one_lilbee_uses(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, window: int, pin: int | None
+) -> None:
+    monkeypatch.setattr(cfg, "num_ctx", pin)
+    config = _QWEN3_4B | {"max_position_embeddings": window}
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    launch = _chat_launch(MISTRAL, 1)
+    assert launch.ctx == window
+    assert "--max-model-len" not in launch.argv
 
 
 @pytest.mark.parametrize("engine", [MISTRAL, MLX], ids=["mistral", "mlx"])
