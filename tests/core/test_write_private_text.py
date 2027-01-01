@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -100,6 +103,26 @@ class TestFileLockOrWarnMode:
         with file_lock_or_warn(target, timeout_s=1.0):
             pass
         assert file_mode(Path(f"{target}.lock")) == 0o600
+
+    @posix_only
+    def test_lock_file_is_owner_only_before_the_lock_is_taken(
+        self, tmp_path, monkeypatch, permissive_umask
+    ):
+        from lilbee.core import security
+
+        target = tmp_path / "guarded.txt"
+        modes = []
+        monkeypatch.setattr(
+            security.FileLock,
+            "acquire",
+            lambda lock, *_a, **_k: modes.append(file_mode(Path(lock.lock_file))),
+        )
+        monkeypatch.setattr(security.FileLock, "release", lambda _lock: None)
+
+        with security.file_lock(target, timeout_s=1.0):
+            pass
+
+        assert modes == [0o600]
 
 
 class TestFileLockOrWarnDegradesOnAcquireError:
@@ -531,3 +554,88 @@ def test_the_failure_message_for_a_lock_that_cannot_be_taken_says_nothing_change
         "Could not write config.toml: the lock is busy. Nothing was changed. "
         "Close any other lilbee process and try again."
     )
+
+
+class TestFileLockWhileTheLockFileIsRemoved:
+    """A release removes the lock file on Windows, and Windows refuses an open of it meanwhile."""
+
+    def test_the_wait_for_the_lock_covers_the_refused_open(self, tmp_path, monkeypatch):
+        from lilbee.core import security
+
+        target = tmp_path / "config.toml"
+        real_open = os.open
+        removing = [True]
+
+        def open_during_removal(path, flags, *args, **kwargs):
+            if removing and str(path) == f"{target}.lock":
+                raise PermissionError(errno.EACCES, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        # Stands in for the library's wait, which ends when the removal does.
+        def wait_out_the_removal(_lock, *_args, **_kwargs):
+            removing.clear()
+
+        monkeypatch.setattr(security.sys, "platform", "win32")
+        monkeypatch.setattr(security.os, "open", open_during_removal)
+        monkeypatch.setattr(security.FileLock, "acquire", wait_out_the_removal)
+        monkeypatch.setattr(security.FileLock, "release", lambda _lock: None)
+        ran = []
+
+        with security.file_lock(target, timeout_s=1.0):
+            ran.append(True)
+
+        assert ran == [True]
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
+    def test_a_lock_file_open_for_removal_is_waited_for(self, tmp_path):
+        from lilbee.core.security import file_lock
+
+        target = tmp_path / "config.toml"
+        removal = _open_for_removal(Path(f"{target}.lock"))
+        ends = threading.Timer(0.3, _close_handle, [removal])
+        ends.start()
+        ran = []
+
+        with file_lock(target, timeout_s=10.0):
+            ran.append(True)
+
+        ends.join()
+        assert ran == [True]
+
+    def test_a_refusal_that_stays_reads_as_permission_denied(self, tmp_path, monkeypatch):
+        from lilbee.core import security
+
+        def refuse(_lock, *_args, **_kwargs):
+            # Windows words the same errno "Access is denied."
+            raise PermissionError(errno.EACCES, "Access is denied.")
+
+        monkeypatch.setattr(security.FileLock, "acquire", refuse)
+
+        with (
+            pytest.raises(
+                security.FileLockUnavailableError,
+                match=r"config\.toml cannot be taken \(Permission denied\)$",
+            ),
+            security.file_lock(tmp_path / "config.toml", timeout_s=1.0),
+        ):
+            pass
+
+
+def _open_for_removal(path: Path) -> int:
+    """Open *path* as a release that removes it does: delete access, delete on close."""
+    import ctypes
+    from ctypes import wintypes
+
+    create = ctypes.windll.kernel32.CreateFileW
+    create.restype = wintypes.HANDLE
+    delete_access, share_all, open_always, delete_on_close = 0x00010000, 0x7, 4, 0x04000000
+    handle = create(str(path), delete_access, share_all, None, open_always, delete_on_close, None)
+    assert handle != wintypes.HANDLE(-1).value
+    return handle
+
+
+def _close_handle(handle: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))

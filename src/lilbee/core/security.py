@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import secrets
@@ -39,22 +40,27 @@ def file_lock(path: Path, timeout_s: float) -> Iterator[None]:
     The block does not run then, so a writer never writes without the lock.
     A refused chmod on the lock file does not fail the lock: some NFS/FUSE/SMB
     mounts answer ``ENOTSUP``, and the lock is held all the same, so that only
-    logs a warning. The lock file is created owner-only, so filelock is given
-    no mode and never calls fchmod.
+    logs a warning. On POSIX the lock file is created owner-only before the
+    acquire, so filelock is given no mode and never calls fchmod. On Windows,
+    which has no mode bits, the acquire creates it: a release removes the file
+    there, and only the acquire waits out an open refused during that removal.
     """
     lock_path = Path(str(path) + ".lock")
     flock = FileLock(lock_path)
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
-        os.close(os.open(lock_path, os.O_CREAT | os.O_RDWR, OWNER_ONLY_MODE))
+        if sys.platform != "win32":  # pragma: posix only
+            os.close(os.open(lock_path, os.O_CREAT | os.O_RDWR, OWNER_ONLY_MODE))
         flock.acquire(timeout=timeout_s)
     except FileLockTimeout:
         raise FileLockUnavailableError(
             f"another lilbee process held the lock on {path.name} for {timeout_s:g} seconds"
         ) from None
     except OSError as exc:
+        # Windows and POSIX word EACCES differently; one text for both.
+        reason = os.strerror(exc.errno) if exc.errno == errno.EACCES else exc.strerror or exc
         raise FileLockUnavailableError(
-            f"the lock on {path.name} cannot be taken ({exc.strerror or exc})"
+            f"the lock on {path.name} cannot be taken ({reason})"
         ) from exc
     try:
         harden_private_file(lock_path)
