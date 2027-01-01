@@ -6,9 +6,12 @@ import threading
 from dataclasses import replace
 
 import pytest
+from textual.widgets import Static
 
 from lilbee.app.placement import PlacementView
+from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.widgets import fleet_body as fbm
+from lilbee.cli.tui.widgets.gpu_fleet_panel import GpuFleetPanel
 from lilbee.core import settings
 from lilbee.core.config import cfg
 from lilbee.providers.fleet.placement_spec import PlacementError, PlacementSpec
@@ -358,9 +361,11 @@ async def test_a_preview_that_ends_after_auto_does_not_show_its_cards(
             await _toggle_device(pilot, "#dev-embed-3")
             await pilot.press("ctrl+r")
             assert await wait_until(pilot, lambda: bool(planner.previewed), timeout=10.0)
-            pressed = app.screen.query_one("#dev-embed-3", fbm.FleetPill)
+            body = app.screen.query_one(fbm.FleetBody)
             await pilot.press("ctrl+x")
-            assert await wait_until(pilot, lambda: not pressed.has_class("on"), timeout=10.0)
+            assert await wait_until(
+                pilot, lambda: bool(planner.applied) and not body.applying, timeout=30.0
+            )
         finally:
             planner.answer.set()
         assert not await comes(pilot, lambda: "dev-embed-3" in _lit_embed_pills(app))
@@ -437,8 +442,11 @@ async def test_a_preview_with_no_press_that_ends_after_auto_is_previewed_again(
     _save(saved)
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view(spec_json=saved))
 
+    cleared: list[PlacementSpec | None] = []
+
     def _clear(spec: PlacementSpec | None) -> PlacementView:
         settings.delete_values(cfg.data_root, ["placement"])
+        cleared.append(spec)
         return _make_view()
 
     monkeypatch.setattr(fbm, "set_placement", _clear)
@@ -448,9 +456,11 @@ async def test_a_preview_with_no_press_that_ends_after_auto_is_previewed_again(
             await wait_for_widget(pilot, app, "#dev-embed-3")
             await pilot.press("ctrl+r")
             assert await wait_until(pilot, lambda: planner.previewed == [(3,)], timeout=10.0)
-            opened = app.screen.query_one("#dev-embed-3", fbm.FleetPill)
+            body = app.screen.query_one(fbm.FleetBody)
             await pilot.press("ctrl+x")
-            assert await wait_until(pilot, lambda: not opened.has_class("on"), timeout=10.0)
+            assert await wait_until(
+                pilot, lambda: bool(cleared) and not body.applying, timeout=30.0
+            )
         finally:
             planner.answer.set()
         await app.workers.wait_for_complete()
@@ -459,3 +469,211 @@ async def test_a_preview_with_no_press_that_ends_after_auto_is_previewed_again(
         assert await wait_until(
             pilot, lambda: _lit_embed_pills(app) == ["dev-embed-0"], timeout=10.0
         )
+
+
+@pytest.mark.parametrize("key", ["ctrl+x", "ctrl+s"], ids=["auto", "apply"])
+@pytest.mark.asyncio
+async def test_a_preview_that_ends_while_a_change_runs_is_not_shown(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    planner = _SlowPreview(monkeypatch)
+    saved = '{"embed": {"devices": [3]}}'
+    _save(saved)
+    monkeypatch.setattr(fbm, "get_placement", lambda: _make_view(spec_json=saved))
+    finish = threading.Event()
+    monkeypatch.setattr(
+        fbm, "set_placement", lambda spec, check=None: finish.wait(30) and _make_view()
+    )
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            await wait_for_widget(pilot, app, "#dev-embed-3")
+            await pilot.press("ctrl+r")
+            assert await wait_until(pilot, lambda: planner.previewed == [(3,)], timeout=30.0)
+            previews = [w for w in app.workers if w.name == "_preview_worker"]
+            assert len(previews) == 1
+            body = app.screen.query_one(fbm.FleetBody)
+            await pilot.press(key)
+            assert await wait_until(pilot, lambda: body.applying, timeout=30.0)
+            planner.answer.set()
+            await app.workers.wait_for_complete(previews)
+            await pilot.pause()
+            state = app.screen.query_one("#placement-state", Static)
+            assert str(state.render()) == msg.FLEET_STATE_REBUILDING
+            assert _lit_embed_pills(app) == ["dev-embed-0"]
+        finally:
+            planner.answer.set()
+            finish.set()
+        await app.workers.wait_for_complete()
+        assert await wait_until(pilot, lambda: not body.applying, timeout=30.0)
+    assert planner.previewed == [(3,)]
+
+
+def _state(app: FleetTestApp) -> str:
+    return str(app.screen.query_one("#placement-state", Static).render())
+
+
+def _reading(app: FleetTestApp) -> bool:
+    """True while a preview or a load runs; a worker ends after its draw call returns."""
+    return any(w.name in ("_preview_worker", "_load_worker") for w in app.workers)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_preview_does_not_reload_over_a_running_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    saved = '{"embed": {"devices": [3]}}'
+    _save(saved)
+    loads: list[str] = []
+
+    def load():  # type: ignore[no-untyped-def]
+        loads.append("load")
+        return _make_view(spec_json=saved if len(loads) == 1 else None)
+
+    writing, finish = threading.Event(), threading.Event()
+
+    def change(spec, check=None):  # type: ignore[no-untyped-def]
+        settings.delete_values(cfg.data_root, ["placement"])  # the write comes first
+        writing.set()
+        finish.wait(30)
+        return _make_view()
+
+    monkeypatch.setattr(fbm, "get_placement", load)
+    monkeypatch.setattr(fbm, "set_placement", change)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            await wait_for_widget(pilot, app, "#dev-embed-3")
+            await _toggle_device(pilot, "#dev-embed-1")
+            await pilot.press("ctrl+x")
+            assert await wait_until(pilot, writing.is_set, timeout=30.0)
+            await pilot.press("ctrl+r")
+            assert await wait_until(
+                pilot, lambda: len(loads) == 2 and not _reading(app), timeout=30.0
+            )
+            await pilot.pause()
+            assert _state(app) == msg.FLEET_STATE_REBUILDING
+            assert "dev-embed-1" in _lit_embed_pills(app)
+        finally:
+            finish.set()
+        await app.workers.wait_for_complete()
+
+
+@pytest.mark.asyncio
+async def test_the_first_load_does_not_draw_over_a_running_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded, finish = threading.Event(), threading.Event()
+    loads: list[str] = []
+
+    def load():  # type: ignore[no-untyped-def]
+        loads.append("load")
+        loaded.wait(30)
+        return _make_view()
+
+    monkeypatch.setattr(fbm, "get_placement", load)
+    monkeypatch.setattr(
+        fbm, "set_placement", lambda spec, check=None: finish.wait(30) and _make_view()
+    )
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            assert await wait_until(pilot, lambda: bool(loads), timeout=30.0)
+            body = app.screen.query_one(fbm.FleetBody)
+            await pilot.press("ctrl+x")
+            assert await wait_until(pilot, lambda: body.applying, timeout=30.0)
+            loaded.set()
+            assert await wait_until(pilot, lambda: not _reading(app), timeout=30.0)
+            await pilot.pause()
+            assert _state(app) == msg.FLEET_STATE_REBUILDING
+            assert _lit_embed_pills(app) == []
+        finally:
+            loaded.set()
+            finish.set()
+        await app.workers.wait_for_complete()
+
+
+@pytest.mark.parametrize("reload_fails", [False, True], ids=["reload-works", "reload-fails"])
+@pytest.mark.parametrize("first_load_held", [False, True], ids=["loaded", "before-first-load"])
+@pytest.mark.asyncio
+async def test_a_change_that_leaves_no_view_loads_again(
+    monkeypatch: pytest.MonkeyPatch, first_load_held: bool, reload_fails: bool
+) -> None:
+    loaded, finish = threading.Event(), threading.Event()
+    if not first_load_held:
+        loaded.set()
+    loads: list[str] = []
+
+    def load():  # type: ignore[no-untyped-def]
+        loads.append("load")
+        call = len(loads)
+        if call == 1:
+            loaded.wait(30)
+            return _make_view()
+        if call == 2 or reload_fails:
+            raise RuntimeError("no planner")
+        return _make_view()
+
+    def change(spec, check=None):  # type: ignore[no-untyped-def]
+        finish.wait(30)
+        raise RuntimeError("change failed")
+
+    monkeypatch.setattr(fbm, "get_placement", load)
+    monkeypatch.setattr(fbm, "set_placement", change)
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        try:
+            assert await wait_until(pilot, lambda: bool(loads), timeout=30.0)
+            if not first_load_held:
+                await wait_for_widget(pilot, app, "#dev-embed-3")
+            body = app.screen.query_one(fbm.FleetBody)
+            await pilot.press("ctrl+x")
+            assert await wait_until(pilot, lambda: body.applying, timeout=30.0)
+            loaded.set()
+            assert await wait_until(pilot, lambda: not _reading(app), timeout=30.0)
+        finally:
+            loaded.set()
+            finish.set()
+        assert await wait_until(
+            pilot, lambda: len(loads) == 3 and not body.applying and not _reading(app), timeout=30.0
+        )
+        await pilot.pause()
+        assert _state(app) != msg.FLEET_STATE_REBUILDING
+        panel = str(app.screen.query_one(GpuFleetPanel).render())
+        if reload_fails:
+            assert msg.FLEET_GPU_PROBE_FAILED.format(reason="no planner") in panel
+        else:
+            assert _lit_embed_pills(app) == ["dev-embed-0"]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_body_does_not_load_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    loads: list[str] = []
+    monkeypatch.setattr(fbm, "get_placement", lambda: loads.append("load") or _make_view())
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await wait_for_widget(pilot, app, "#dev-embed-3")
+        body = app.screen.query_one(fbm.FleetBody)
+        await body.remove()
+        before = len(loads)
+        body._load_again()
+        await app.workers.wait_for_complete()
+        assert len(loads) == before
+
+
+@pytest.mark.asyncio
+async def test_a_load_again_leaves_a_newer_change_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    loads: list[str] = []
+    monkeypatch.setattr(fbm, "get_placement", lambda: loads.append("load") or _make_view())
+    app = FleetTestApp()
+    async with app.run_test(size=(140, 44)) as pilot:
+        await wait_for_widget(pilot, app, "#dev-embed-3")
+        body = app.screen.query_one(fbm.FleetBody)
+        body.applying = True  # the next change started before the last one loaded again
+        await pilot.pause()
+        before = len(loads)
+        body._load_again()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(loads) == before
+        assert _state(app) == msg.FLEET_STATE_REBUILDING

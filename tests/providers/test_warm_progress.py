@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from lilbee.providers.warm_progress import (
+    ModelAdvice,
     WarmLease,
     WarmPhase,
     WarmProgress,
@@ -197,3 +198,12 @@ def test_progress_model_defaults() -> None:
     assert snap.bytes_done == 0
     assert snap.bytes_total == 0
     assert snap.error is None
+
+
+def test_the_advice_of_a_failure_stays_out_of_the_wire_report() -> None:
+    tracker = WarmProgressTracker()
+    tracker.fail("too big", ModelAdvice.SMALLER)
+    snap = tracker.snapshot()
+    assert snap is not None
+    assert snap.advice is ModelAdvice.SMALLER
+    assert "advice" not in snap.model_dump()

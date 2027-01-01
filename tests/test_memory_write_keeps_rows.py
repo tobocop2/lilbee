@@ -19,6 +19,7 @@ from lilbee.cli.app import app
 from lilbee.core.config import MEMORIES_TABLE, cfg
 from lilbee.data.store import LOCAL_OWNER, Store, agent_owner, owned_predicate
 from lilbee.data.store.lance_helpers import OWNER_EXACT_COLUMN, has_owner_exact
+from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.server import auth as auth_mod
 from lilbee.server.app import create_app
 from tests.conftest import make_mock_services
@@ -160,12 +161,12 @@ class TestInsertThatFails:
 
     @pytest.mark.parametrize("text", ["strong tea", "salt"], ids=["duplicate", "past-the-cap"])
     def test_a_new_memory(self, kept, text):
-        with pytest.raises(OSError, match="No space left"):
+        with pytest.raises(LibraryRefusedError, match="No space left"):
             remember(text)
         assert _rows() == kept
 
     def test_the_shared_flag(self, kept):
-        with pytest.raises(OSError, match="No space left"):
+        with pytest.raises(LibraryRefusedError, match="No space left"):
             set_memory_shared(next(iter(kept)), shared=True)
         assert _rows() == kept
 

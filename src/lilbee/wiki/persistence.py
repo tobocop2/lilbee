@@ -14,11 +14,11 @@ import logging
 from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 
-from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config
 from lilbee.core.frontmatter import frontmatter_span, parse_frontmatter
-from lilbee.data.store import CitationRecord, SourceType, Store
+from lilbee.data.store import ChunkType, CitationRecord, SourceType, Store
 from lilbee.data.store.draft_keying import DRAFT_SOURCES_FIELD, SOURCE_IDS_FIELD, with_source_ids
+from lilbee.runtime.lock import whole_change, write_lock
 from lilbee.wiki.index import append_wiki_log, update_wiki_index
 from lilbee.wiki.shared import (
     PENDING_COLLISION_MARKER_PREFIX,
@@ -26,6 +26,7 @@ from lilbee.wiki.shared import (
     WikiLogAction,
     WikiSubdir,
     is_pending_marker_text,
+    write_wiki_file,
 )
 from lilbee.wiki.stats import BuildStats
 
@@ -242,7 +243,7 @@ def divert_to_drafts(
             origin_subdir=origin_subdir,
             source_ids=source_ids,
         )
-    atomic_write_text(draft_path, note + with_source_ids(new_content, source_ids))
+    write_wiki_file(draft_path, note + with_source_ids(new_content, source_ids))
     return draft_path
 
 
@@ -280,9 +281,32 @@ def persist_and_finalize(
     untouched until the draft is accepted. Every outcome is recorded on *stats*.
     """
     # circular: page -> persistence via persist_and_finalize
-    from lilbee.wiki.page import index_wiki_page, write_page
+    from lilbee.wiki.page import wiki_page_rows
 
+    # Embedding comes before the first write: a stop that ends the engines here writes nothing.
+    rows = wiki_page_rows(content, target.wiki_source, config)
     stats = BuildStats.ensure(stats)
+    # The lock is taken before the page file is written, so a stop leaves no half page.
+    with whole_change(), write_lock(config.lancedb_dir):
+        return _write_page_state(
+            content, target, verified, source_names, rows, store, config, stats
+        )
+
+
+def _write_page_state(
+    content: str,
+    target: PageTarget,
+    verified: list[CitationRecord],
+    source_names: list[str],
+    rows: list[dict] | None,
+    store: Store,
+    config: Config,
+    stats: BuildStats,
+) -> Path:
+    """Write the page file and its store state as one change of the library."""
+    # circular: page -> persistence via persist_and_finalize
+    from lilbee.wiki.page import write_page
+
     page_path = write_page(
         target.wiki_root,
         target.subdir,
@@ -325,7 +349,8 @@ def persist_and_finalize(
         rec["wiki_source"] = target.wiki_source
     store.replace_citations_for_wiki(target.wiki_source, verified)
 
-    index_wiki_page(content, target.wiki_source, store, config)
+    if rows is not None:
+        store.replace_chunks(target.wiki_source, ChunkType.WIKI, rows)
 
     if config.wiki_prune_raw and target.supersedes_sources:
         for name in source_names:
@@ -373,7 +398,7 @@ def write_pending_marker(
     body = marker_line + "\n"
     if frontmatter:
         body += "\n" + frontmatter
-    atomic_write_text(draft_path, body)
+    write_wiki_file(draft_path, body)
     return draft_path
 
 
@@ -451,7 +476,7 @@ def divert_concept_collision(
         f"content from {source} held for review; origin: {origin_subdir} -->\n\n"
     )
     path = drafts_dir / f"{collision_slug}.md"
-    atomic_write_text(path, marker + with_source_ids(content, source_ids))
+    write_wiki_file(path, marker + with_source_ids(content, source_ids))
     log.warning(
         "Concept slug collision: %s already written by %s; diverted %s's version to %s",
         slug,

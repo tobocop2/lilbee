@@ -39,7 +39,7 @@ installed engine that fits. See [How auto chooses an engine](auto.md).
 A pick of a `safetensors`, `openvino` or `xdna` model saves its engine, so a later
 install does not move the model. If that engine is your preferred engine, the pick saves
 nothing and the model follows the preference. In the app, a pick asks to download a
-missing engine first.
+missing engine first. A saved chat that you open again asks the same way.
 
 `lilbee engine list` shows only the engines that this computer can run.
 

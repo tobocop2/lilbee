@@ -446,9 +446,13 @@ class TestSyncAcrossWorkers:
         reconciled, named = [], []
         monkeypatch.setattr(cfg, "wiki", True)
         monkeypatch.setattr(
-            "lilbee.app.ingest.forget_missing_from_wiki_index", lambda: reconciled.append(ending)
+            "lilbee.app.ingest.forget_missing_from_wiki_index",
+            lambda store: reconciled.append(ending),
         )
-        monkeypatch.setattr("lilbee.app.ingest.forget_removed_from_wiki_index", named.append)
+        monkeypatch.setattr(
+            "lilbee.app.ingest.forget_removed_from_wiki_index",
+            lambda removed, store: named.append(removed),
+        )
         if ending == "clean":
             result, _ = await self._run(
                 specs, monkeypatch, self._one_verdict(SyncResult(removed=["old.gz"]))
@@ -517,7 +521,7 @@ class TestSyncAcrossWorkers:
 
         store = _SourcesStore(["app.min.js", "keep.md"])
         monkeypatch.setattr(
-            "lilbee.app.ingest.forget_removed_from_wiki_index", lambda removed: None
+            "lilbee.app.ingest.forget_removed_from_wiki_index", lambda removed, store: None
         )
         monkeypatch.setattr(pipeline_mod, "get_services", lambda: type("S", (), {"store": store})())
 

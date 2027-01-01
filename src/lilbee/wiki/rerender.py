@@ -10,6 +10,7 @@ import yaml
 
 from lilbee.core.atomic_write import rewrite_keeping_time
 from lilbee.core.frontmatter import frontmatter_span
+from lilbee.runtime.lock import refusing_a_full_disk
 from lilbee.wiki.citations import fence_flags, format_source_ref
 from lilbee.wiki.grammar import FOOTNOTE_RE
 from lilbee.wiki.shared import WIKI_BUILD_LOCK
@@ -167,7 +168,8 @@ def _rerender(store: Store, page: Path, wiki_source: str) -> Path | None:
     if rendered == text:
         return None
     # The page keeps its time: the stale check of a pending draft compares the two.
-    rewrite_keeping_time(page, rendered)
+    with refusing_a_full_disk(page.parent):
+        rewrite_keeping_time(page, rendered)
     return page
 
 

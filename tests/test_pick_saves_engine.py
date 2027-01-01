@@ -129,7 +129,7 @@ def test_a_pick_keeps_a_choice_the_user_made_before(
     assert _on_disk() == {EMBEDDER: "mistral"}
 
 
-def test_a_choice_of_a_missing_engine_is_neither_replaced_nor_installed_over(
+def test_a_choice_of_a_missing_engine_is_never_replaced_and_is_offered(
     engines: set[EngineName], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     engines.add(EngineName.TEI)
@@ -138,7 +138,9 @@ def test_a_choice_of_a_missing_engine_is_neither_replaced_nor_installed_over(
     assert _saved() == {EMBEDDER: "mistral.rs"}
     assert _on_disk() == {EMBEDDER: "mistral.rs"}
     engines.discard(EngineName.TEI)
-    assert engine_service.engine_to_install(EMBEDDER, WorkerRole.EMBED) is None
+    offered = engine_service.engine_to_install(EMBEDDER, WorkerRole.EMBED)
+    assert offered is not None and offered.name == "mistral.rs"
+    assert _saved() == {EMBEDDER: "mistral.rs"}
 
 
 _BERT = DeclaredArch(ModelFormat.SAFETENSORS, model_type="bert", classes=("BertModel",))
@@ -206,6 +208,23 @@ def test_a_catalog_pick_saves_an_engine_that_lists_what_the_hub_states(
     screen = CatalogScreen()
     screen._offer_or_save_engine(MagicMock(), bare, WorkerRole.EMBED)
     assert _saved() == {EMBEDDER: str(EngineName.TEI)}
+
+
+@pytest.mark.parametrize(("saved", "asked"), [("tei", ["tei"]), ("mistral.rs", [])])
+def test_a_catalog_download_offers_a_removed_saved_engine_only_if_it_lists_the_row(
+    engines: set[EngineName], monkeypatch: pytest.MonkeyPatch, saved: str, asked: list[str]
+) -> None:
+    _store_choices(monkeypatch, {EMBEDDER: saved})
+    offered: list[str] = []
+    monkeypatch.setattr(
+        catalog_screen,
+        "call_from_thread",
+        lambda _app, _fn, _node, option, *_args: offered.append(option.name),
+    )
+    stopped = CatalogScreen()._offer_or_save_engine(MagicMock(), _bert_row(), WorkerRole.EMBED)
+    assert offered == asked
+    assert stopped is bool(asked)
+    assert _saved() == {EMBEDDER: saved}
 
 
 def test_an_embedding_row_counts_only_what_an_engine_lists_for_embedding(

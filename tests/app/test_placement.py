@@ -649,6 +649,21 @@ def test_chat_warm_error_empty_string_when_error_text_is_missing(monkeypatch):
     assert app_placement.chat_warm_error() == ""
 
 
+def test_chat_warm_advice_is_the_advice_of_the_failure(monkeypatch):
+    from lilbee.providers.warm_progress import ModelAdvice, WarmPhase, WarmProgress
+
+    failed = WarmProgress(phase=WarmPhase.ERROR, error="boom", advice=ModelAdvice.SMALLER)
+    provider = _WaitProvider(ready_after=10_000, snapshots=[failed])
+    provider.polls = 1
+    monkeypatch.setattr(app_placement, "peek_services", lambda: _WaitServices(provider))
+    assert app_placement.chat_warm_advice() is ModelAdvice.SMALLER
+
+
+def test_chat_warm_advice_none_without_services(monkeypatch):
+    monkeypatch.setattr(app_placement, "peek_services", lambda: None)
+    assert app_placement.chat_warm_advice() is None
+
+
 def test_request_engine_warm_kicks_the_provider(monkeypatch):
     from unittest.mock import MagicMock
 

@@ -598,7 +598,10 @@ def test_the_engine_list_notes_a_set_path_that_cannot_be_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     server = _unreadable_path(tmp_path, monkeypatch)
-    note = f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied)."
+    note = (
+        f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied). "
+        "Correct or clear it."
+    )
     assert note in str(_list_json()["notice"])
     text = CliRunner().invoke(cli_app, ["engine", "list"], env={"COLUMNS": "600"})
     assert text.exit_code == 0, text.output
@@ -609,3 +612,23 @@ def test_the_engine_list_notes_a_set_path_that_cannot_be_read(
 def test_the_engine_list_notes_a_set_path_that_is_no_file(tmp_path: Path) -> None:
     cfg.llama_server_path = str(tmp_path / "absent")
     assert f"is not a file: {tmp_path / 'absent'}" in full_text(engine_service.engine_list().notice)
+
+
+@pytest.mark.parametrize(
+    ("tail", "refused"),
+    [
+        ("error loading model: unknown pre-tokenizer type: 'inkling2'", True),
+        ("llama_model_load: error loading model: missing tensor 'blk.0.ffn_gate.weight'", True),
+        ("done_getting_tensors: wrong number of tensors; expected 291, got 290", True),
+        ("warning: missing tensor 'output.weight', using the tied one", False),
+        ("GGML_ASSERT failed", False),
+    ],
+)
+def test_a_load_that_the_model_file_ends_is_told_apart(
+    tail: str, refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_mod, "_upstream_failure_tail", lambda _resp: tail)
+    response = httpx.Response(500, text='{"error": "upstream command exited prematurely"}')
+    with pytest.raises(ProviderError) as raised:
+        _unprobed_client()._raise_for_status(response)
+    assert isinstance(raised.value, client_mod.ModelRefusedError) is refused

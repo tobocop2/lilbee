@@ -41,7 +41,7 @@ from lilbee.providers.base import (
 from lilbee.providers.fleet import count_gate as count_gate_mod
 from lilbee.providers.fleet import planning as planning_mod
 from lilbee.providers.fleet import provider as prov_mod
-from lilbee.providers.fleet.client import LlamaServerClient
+from lilbee.providers.fleet.client import LlamaServerClient, ModelRefusedError
 from lilbee.providers.fleet.count_gate import ChatCountGate
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.engines.llama import LlamaCppAdapter
@@ -54,7 +54,7 @@ from lilbee.providers.fleet.rerank_pair import RerankPair
 from lilbee.providers.fleet.swap_manager import EngineLifetime, EngineReadiness, MemberModels
 from lilbee.providers.roles import RerankMode, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
-from lilbee.providers.warm_progress import WarmLease
+from lilbee.providers.warm_progress import ModelAdvice, WarmLease, WarmPhase
 from lilbee.providers.windowing import _CHARACTERS, _message_tokens, fit_chat_window
 from lilbee.retrieval.query.compaction import compaction_due
 from lilbee.runtime.daemon_call import DaemonCall
@@ -11935,5 +11935,95 @@ def test_a_chat_load_failure_with_no_text_says_that_the_load_did_not_finish() ->
     try:
         provider._warm_errors[WorkerRole.CHAT] = ProviderError("")
         assert str(provider._chat_load_failure()) == "The chat model did not finish loading."
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "advice"),
+    [
+        (ProviderError, ProviderErrorKind.CAPACITY, ModelAdvice.SMALLER),
+        (ProviderError, ProviderErrorKind.ENGINE_MISSING, None),
+        (ProviderError, ProviderErrorKind.CONNECTION, None),
+        (ProviderError, ProviderErrorKind.UNKNOWN, None),
+        (ModelRefusedError, ProviderErrorKind.SERVER, ModelAdvice.PICK),
+    ],
+)
+@pytest.mark.parametrize("route", ["plan", "chat-load", "lazy"])
+def test_a_failed_warm_advises_a_model_change_only_when_one_can_help(
+    monkeypatch, route, error, kind, advice
+) -> None:
+    provider = FleetProvider()
+    try:
+        cause = error("it broke", kind=kind, public_message="it broke for a client")
+        if route == "plan":
+            provider._fail_warm_unless_ready(cause)
+        elif route == "lazy":
+            monkeypatch.setattr(provider, "role_ready", lambda _role: False)
+            provider._settle_lazy_warm(cause, [])
+        else:
+
+            def _dies(*_args) -> None:
+                raise cause
+
+            monkeypatch.setattr(provider, "_prewarm_chat_weights", lambda: None)
+            monkeypatch.setattr(prov_mod, "_warm_role", _dies)
+            provider._warm_chat_role([mock.MagicMock()])
+        snap = provider.warm_progress()
+        assert snap is not None
+        assert snap.phase is WarmPhase.ERROR
+        assert snap.advice is advice
+        assert "it broke" in full_text(snap.error)
+        assert "for a client" not in full_text(snap.error)
+        assert "it broke for a client" in str(snap.error)
+    finally:
+        provider.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("state", "advice"),
+    [
+        ({"_skipped_not_installed": {WorkerRole.CHAT: "org/m.gguf"}}, ModelAdvice.PICK),
+        ({"_refused_roles": {WorkerRole.CHAT: "window too small"}}, ModelAdvice.PICK),
+        ({"_engine_refusal": "the engines are in use"}, None),
+    ],
+    ids=["not-installed", "refused-role", "engine-refusal"],
+)
+def test_a_warm_that_never_placed_chat_advises_by_its_cause(monkeypatch, state, advice) -> None:
+    provider = FleetProvider()
+    try:
+        monkeypatch.setattr(prov_mod, "_chat_needs_local_engine", lambda: True)
+        for name, value in state.items():
+            monkeypatch.setattr(provider, name, value)
+        lease = WarmLease()
+        provider._warm_tracker.begin(lease, "org/m.gguf")
+        provider._finalize_warm_if_chat_never_ran()
+        snap = provider.warm_progress()
+        assert snap is not None
+        assert snap.phase is WarmPhase.ERROR
+        assert snap.advice is advice
+        (reason,) = state.values()
+        said = reason if isinstance(reason, str) else reason[WorkerRole.CHAT]
+        named = "m.gguf" if "_skipped_not_installed" in state else said
+        assert named in full_text(snap.error)
+        assert named in str(snap.error)
+    finally:
+        provider.shutdown()
+
+
+def test_a_warm_with_no_engine_says_why_to_the_owner_and_to_a_client(monkeypatch) -> None:
+    provider = FleetProvider()
+    try:
+        problem = ProviderError("no engine at /srv/llama", public_message="no engine")
+        monkeypatch.setattr(prov_mod, "_chat_needs_local_engine", lambda: True)
+        monkeypatch.setattr(provider, "_engine_problem", lambda: problem)
+        lease = WarmLease()
+        provider._warm_tracker.begin(lease, "org/m.gguf")
+        provider._finalize_warm_if_chat_never_ran()
+        snap = provider.warm_progress()
+        assert snap is not None
+        assert snap.advice is None
+        assert full_text(snap.error) == "no engine at /srv/llama"
+        assert str(snap.error) == "no engine"
     finally:
         provider.shutdown()

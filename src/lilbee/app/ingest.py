@@ -25,7 +25,7 @@ from lilbee.data.ingest.discovery import (
     walk_reaches,
 )
 from lilbee.data.ingest.ignore import IgnoreRules
-from lilbee.data.store import INGEST_FAILURES, REMOVED_REASON, HeldOut, HeldRecord
+from lilbee.data.store import INGEST_FAILURES, REMOVED_REASON, HeldOut, HeldRecord, Store
 from lilbee.data.store.locations import SourceLocations, root_location
 from lilbee.data.store.types import RemoveResult
 from lilbee.data.types import is_under
@@ -33,6 +33,8 @@ from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.runtime.lock import (
     LibraryRefusedError,
     refuse_where_a_sync_cannot_lock,
+    refusing_a_full_disk,
+    whole_change,
 )
 
 _ADD_CANCELLED = "Add cancelled."
@@ -281,7 +283,8 @@ def register_sources(paths: list[Path], *, force: bool = False) -> RegisterResul
         result = _classify(paths, roots, docs_resolved, force=force)
         return roots, (result, before, roots)
 
-    result, before, after = settings.mutate_value(config.data_root, "linked_roots", _mutate)
+    with refusing_a_full_disk(config.data_root):
+        result, before, after = settings.mutate_value(config.data_root, "linked_roots", _mutate)
     settings.take_registry(config, _labels_at(paths, after))
     if result.registered:
         _follow_registered(before, result)
@@ -289,7 +292,7 @@ def register_sources(paths: list[Path], *, force: bool = False) -> RegisterResul
     taken = [names.name(root_location(before[label])) for label in result.absorbed]
     if taken:
         show_current_paths_in_wiki()
-    unmark_sources_under(paths, spared=[*taken, *_kept_sources(result)])
+    unmark_sources_under(get_services().store, paths, spared=[*taken, *_kept_sources(result)])
     return result
 
 
@@ -322,7 +325,7 @@ def _kept_sources(result: RegisterResult) -> list[str]:
     return [label for label in active_config().linked_roots if label not in named]
 
 
-def unmark_sources_under(paths: list[Path], *, spared: Iterable[str] = ()) -> None:
+def unmark_sources_under(store: Store, paths: list[Path], *, spared: Iterable[str] = ()) -> None:
     """Hold out of a sync no more any source *paths* covers.
 
     A record at or below a key in *spared* stays, unless a path names a file
@@ -340,7 +343,6 @@ def unmark_sources_under(paths: list[Path], *, spared: Iterable[str] = ()) -> No
     to files through the live registry.
     """
     kept = list(spared)
-    store = get_services().store
     covered, inside = _held_covering(store.held_records(), paths)
     store.release_held(
         name for name in covered if name in inside or not any(is_under(name, key) for key in kept)
@@ -483,7 +485,10 @@ def unregister_roots(names: Iterable[str]) -> list[str]:
         # A file without a registry gets no empty one.
         return roots if removed else persisted, removed
 
-    result = settings.mutate_value(config.data_root, "linked_roots", _mutate, skip_unchanged=True)
+    with refusing_a_full_disk(config.data_root):
+        result = settings.mutate_value(
+            config.data_root, "linked_roots", _mutate, skip_unchanged=True
+        )
     settings.take_registry(config, ())
     return result
 
@@ -518,10 +523,12 @@ def remove_documents_durably(
     going = [label for label in (name.strip("/") for name in names) if label in linked]
     removable = removable_among(targets)
     holds = _removal_holds([name for name in targets if name in removable], going, failed)
-    result = store.remove_documents(targets, holds)
+    # A stop can end the services; every step of the change uses the store taken above.
+    with whole_change():
+        result = store.remove_documents(targets, holds)
+        roots = forget_roots(names, store)
+        forget_removed_from_wiki_index(list(result.removed), store)
     held = [name for name in result.not_found if name in failed]
-    roots = forget_roots(names)
-    forget_removed_from_wiki_index(list(result.removed))
     missing = [name for name in result.not_found if name not in failed]
     emptied = [name for name in missing if name.strip("/") in roots]
     return RemoveResult(
@@ -530,7 +537,7 @@ def remove_documents_durably(
     )
 
 
-def forget_roots(names: list[str]) -> list[str]:
+def forget_roots(names: list[str], store: Store) -> list[str]:
     """Un-register every root named in *names* and drop the held-out records under it.
 
     A source row a root keeps for a citation is stored by its shown name first.
@@ -544,8 +551,8 @@ def forget_roots(names: list[str]) -> list[str]:
     try:
         # Records resolve through the registry, so they go before un-registering.
         # A root that stays keeps its records, also when it names the folder of one that goes.
-        unmark_sources_under(named, spared=roots.keys() - set(labels))
-        get_services().store.name_by_label(labels)
+        unmark_sources_under(store, named, spared=roots.keys() - set(labels))
+        store.name_by_label(labels)
     finally:
         unregistered = unregister_roots(names)
     return unregistered
@@ -667,7 +674,7 @@ def forget_unfinished_roots(registration: RegisterResult, before: dict[str, str]
         return []
     swapped = [label for label in unfinished if label in registration.absorbed_into.get(label, [])]
     restore_absorbed(registration, unfinished, swapped)
-    forget_roots([label for label in unfinished if label not in swapped])
+    forget_roots([label for label in unfinished if label not in swapped], get_services().store)
     return unfinished
 
 
@@ -693,7 +700,8 @@ def restore_absorbed(registration: RegisterResult, parents: list[str], swapped: 
         return {**roots, **restored}, list(restored)
 
     config = active_config()
-    restored = settings.mutate_value(config.data_root, "linked_roots", _mutate)
+    with refusing_a_full_disk(config.data_root):
+        restored = settings.mutate_value(config.data_root, "linked_roots", _mutate)
     settings.take_registry(config, restored)
     show_current_paths_in_wiki()
 
@@ -758,12 +766,13 @@ def _removal_holds(
 
 def remove_sources_and_forget_in_wiki(names: list[str]) -> RemoveResult:
     """Remove indexed sources by name and drop them from the wiki's browse index."""
-    result = get_services().store.remove_documents(names)
-    forget_removed_from_wiki_index(list(result.removed))
+    store = get_services().store
+    result = store.remove_documents(names)
+    forget_removed_from_wiki_index(list(result.removed), store)
     return result
 
 
-def forget_removed_from_wiki_index(removed: list[str]) -> None:
+def forget_removed_from_wiki_index(removed: list[str], store: Store) -> None:
     """Drop removed documents from the wiki's browse index.
 
     Their removal records keep them out of later syncs, so no refresh would ever
@@ -771,10 +780,10 @@ def forget_removed_from_wiki_index(removed: list[str]) -> None:
     can no longer support. Best effort: the removal itself already succeeded.
     """
     if removed:
-        forget_missing_from_wiki_index()
+        forget_missing_from_wiki_index(store)
 
 
-def forget_missing_from_wiki_index() -> None:
+def forget_missing_from_wiki_index(store: Store) -> None:
     """Drop from the wiki's browse index each source it lists that holds no source row.
 
     For the parent of a fan-out that stopped: its workers remove sources and
@@ -786,7 +795,7 @@ def forget_missing_from_wiki_index() -> None:
     from lilbee.wiki.stubs import drop_removed_sources
 
     try:
-        drop_removed_sources(get_services().store, config)
+        drop_removed_sources(store, config)
     except Exception:
         log.warning("Failed to drop missing documents from the wiki index", exc_info=True)
 

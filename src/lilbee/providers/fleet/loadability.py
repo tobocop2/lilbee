@@ -7,8 +7,13 @@ import os
 import re
 import subprocess
 
+from huggingface_hub import get_hf_file_metadata, hf_hub_url
+from huggingface_hub.utils import build_hf_headers
+
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.hf_client import HfToken
+from lilbee.catalog.header_standin import CutShortHeaderError, fetch_header
+from lilbee.catalog.hf_client import HUB_READ_ERRORS, HfToken
+from lilbee.catalog.refs import split_shard_filenames
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet.binary import resolve_gguf_parser
 from lilbee.providers.fleet.proc import run_bounded
@@ -41,7 +46,11 @@ _ACCESS_FAILURE_MARKERS = (
     "no such file or directory",
     # A range read that fails in the connection names its request: EOF, a reset, a timeout.
     'Get "',
+    # A connection that fails in an answer body names the socket read, on every system.
+    "read tcp ",
 )
+# A file cut short and a body cut short both end in this, so the text alone says neither.
+_EARLY_END = "unexpected EOF"
 # A server that refuses a read after the file is open: the HTTP status and its reason.
 _HTTP_ERROR_RE = re.compile(r": [45]\d\d [A-Z]")
 _QUANT_TYPE_RE = re.compile(r"GGMLType\(\d+\)")
@@ -73,6 +82,19 @@ def _is_access_failure(detail: str) -> bool:
     if any(marker in detail for marker in _ACCESS_FAILURE_MARKERS):
         return True
     return _HTTP_ERROR_RE.search(detail) is not None
+
+
+def _file_is_cut_short(hf_repo: str, filename: str, token: HfToken) -> bool:
+    """True when the Hub serves the whole file and it holds no whole header."""
+    url = hf_hub_url(hf_repo, filename)
+    try:
+        size = get_hf_file_metadata(url, token=token).size
+        fetch_header(url, size or 0, headers=build_hf_headers(token=token))
+    except CutShortHeaderError:
+        return True
+    except HUB_READ_ERRORS as exc:
+        log.debug("No length check of %s/%s: %s", hf_repo, filename, type(exc).__name__)
+    return False
 
 
 def _named_quant(detail: str) -> str:
@@ -131,7 +153,11 @@ def assert_engine_can_load(hf_repo: str, filename: str, token: HfToken = None) -
         )
         return
     verdict = second[0].strip()
-    if _is_access_failure(verdict):
+    # The parser does not say which shard of a split model it read, so each one is judged.
+    broke = _EARLY_END in verdict and not any(
+        _file_is_cut_short(hf_repo, shard, token) for shard in split_shard_filenames(filename)
+    )
+    if broke or _is_access_failure(verdict):
         log.debug("Loadability probe lost %s/%s: %s", hf_repo, filename, redact_output(verdict))
         return
     raise UnsupportedQuantError(f"{hf_repo}/{filename}", redact_output(_named_quant(verdict)))

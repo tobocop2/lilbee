@@ -48,7 +48,7 @@ from lilbee.providers.roles import (
     RunsOn,
     WorkerRole,
 )
-from lilbee.providers.warm_progress import WarmPhase, WarmProgress, is_active_warm
+from lilbee.providers.warm_progress import ModelAdvice, WarmPhase, WarmProgress, is_active_warm
 
 log = logging.getLogger(__name__)
 
@@ -927,6 +927,13 @@ def chat_warm_in_flight() -> bool:
         return False
     provider = services.provider
     return is_active_warm(provider.warm_progress()) or provider.warm_pending()
+
+
+def chat_warm_advice() -> ModelAdvice | None:
+    """What a change of model can do about the failed chat warm, or None."""
+    services = peek_services()
+    snapshot = None if services is None else services.provider.warm_progress()
+    return None if snapshot is None else snapshot.advice
 
 
 def chat_warm_error() -> str | None:

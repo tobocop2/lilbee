@@ -22,6 +22,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.reactive import reactive
+from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Label, Static
 
@@ -409,6 +410,7 @@ class FleetBody(MountWhenAttached, Widget):
         self._gpu_note: Label | None = None
         self._pager: Horizontal | None = None
         self._refocus_id: str | None = None
+        self._host: Screen[object] | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
             _CMD_PREVIEW: self.action_preview,
             _CMD_APPLY: self.action_apply,
@@ -424,11 +426,16 @@ class FleetBody(MountWhenAttached, Widget):
         the focused control is kept and focus goes back to it when the change ends.
         """
         if applying:
+            self._host = self.screen
             focused = self.app.focused
             if focused is not None and self in focused.ancestors:
                 self._refocus_id = focused.id or _CMD_APPLY
-        restores_focus = not applying and self._refocus_id is not None
-        self.post_message(self.PlacementReloading(applying, restores_focus=restores_focus))
+        restores_focus = not applying and self.is_attached and self._refocus_id is not None
+        # The screen, not this body: a drawer closed during a change still ends its hold.
+        if self._host is not None:
+            self._host.post_message(
+                self.PlacementReloading(applying, restores_focus=restores_focus)
+            )
         with contextlib.suppress(NoMatches):
             self.query_one(_EDITOR_ID, Vertical).disabled = applying
         if applying:
@@ -568,7 +575,13 @@ class FleetBody(MountWhenAttached, Widget):
             log.debug("Failed to load placement", exc_info=True)
             call_from_thread(self, self._render_load_failure, str(exc))
             return
-        call_from_thread(self, self._render_saved, view)
+        call_from_thread(self, self._render_loaded, view)
+
+    def _render_loaded(self, view: PlacementView) -> None:
+        """Render a loaded view, unless a change is in flight."""
+        if self.applying:
+            return  # the change in flight draws the placement when it ends
+        self._render_saved(view)
 
     def _render_load_failure(self, reason: str) -> None:
         """Name the placement-load failure in the panel instead of probing forever."""
@@ -1013,6 +1026,8 @@ class FleetBody(MountWhenAttached, Widget):
 
     def _render_preview(self, view: PlacementView, draft: PlacementDraft) -> None:
         """Render the preview of *draft*, or preview again when the rows changed since."""
+        if self.applying:
+            return  # the change in flight draws the placement when it ends
         current = self._draft_or_notice()
         if current is None:
             return
@@ -1073,6 +1088,17 @@ class FleetBody(MountWhenAttached, Widget):
             call_from_thread(self, self._render_saved, view)
         except Exception as exc:
             error = error or str(exc)
+        # A closed drawer's body reaches no app from a thread; the screen that hosted it does.
+        host = self._host or self
         if error is not None:
-            call_from_thread(self, self.notify, error, severity="error")
-        call_from_thread(self, setattr, self, "applying", False)
+            call_from_thread(host, self.notify, error, severity="error")
+        call_from_thread(host, setattr, self, "applying", False)
+        if view is None:
+            call_from_thread(self, self._load_again)
+
+    def _load_again(self) -> None:
+        """Load the placement after a change that left no view to draw."""
+        # A closed drawer has nothing to draw into, and a newer change draws its own result.
+        if self.is_attached and not self.applying:
+            self._refresh_title(dirty=False)
+            self._load_worker()

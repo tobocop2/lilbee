@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 import zlib
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,8 @@ from lilbee.runtime.lock import (
     LibraryUnlockableError,
     LockingUnsupportedError,
 )
+from lilbee.wiki.persistence import persist_and_finalize
+from lilbee.wiki.shared import WIKI_BUILD_LOCK, PageTarget, WikiSubdir
 from tests._closing_run import closing_run
 from tests._held import held_hashes, held_kinds, held_reasons, hold_failed, hold_removed
 from tests.conftest import (
@@ -2067,3 +2070,79 @@ class TestADraftSurvivesAMoveOfItsSources:
         _generate(store, "entities", ["work/other.md"], _SECOND)
 
         assert len(_drafts()) == 2
+
+
+def test_a_removal_that_a_stop_reaches_after_its_first_write_runs_every_step(
+    library, tmp_path, monkeypatch, caplog
+):
+    cedar = _write(tmp_path / "src" / "cedar.txt", "Cedar is a tree.\n")
+    register_sources([cedar])
+    store = library.store
+    _seed(store, "cedar.txt")
+    monkeypatch.setattr(cfg, "wiki", True)
+    real = store.remove_documents
+    stopping = svc_mod._EngineLifecycle()
+    stopping.stop_requested = True
+
+    def then_stop(names, held=None):
+        result = real(names, held)
+        svc_mod.set_services(None)
+        monkeypatch.setattr(svc_mod, "_lifecycle", stopping)
+        return result
+
+    monkeypatch.setattr(store, "remove_documents", then_stop)
+
+    remove_documents_durably(["cedar.txt"])
+
+    shown = store.get_citations_for_wiki("wiki/entities/boeing.md")
+    assert [citation["source_filename"] for citation in shown] == ["cedar.txt"]
+    assert "Failed to drop" not in caplog.text
+    assert "cedar.txt" not in _registry()
+
+
+def test_a_wiki_page_and_a_removal_at_the_same_moment_both_end(library, tmp_path, monkeypatch):
+    """The page holds the wiki build lock while the removal is inside its change."""
+    cedar = _write(tmp_path / "src" / "cedar.txt", "Cedar is a tree.\n")
+    register_sources([cedar])
+    store = library.store
+    _seed(store, "cedar.txt")
+    monkeypatch.setattr(cfg, "wiki", True)
+    monkeypatch.setattr("lilbee.wiki.page.wiki_page_rows", lambda *args: None)
+    building, removing = threading.Event(), threading.Event()
+    real = store.remove_documents
+
+    def then_tell(names, held=None):
+        result = real(names, held)
+        removing.set()
+        return result
+
+    monkeypatch.setattr(store, "remove_documents", then_tell)
+    target = PageTarget(
+        wiki_root=cfg.data_root / cfg.wiki_dir,
+        subdir=WikiSubdir.CONCEPTS,
+        slug="brakes",
+        wiki_source=f"{cfg.wiki_dir}/{WikiSubdir.CONCEPTS}/brakes.md",
+        page_type="concept",
+        label="brakes",
+    )
+    ended: list[str] = []
+
+    def build() -> None:
+        with WIKI_BUILD_LOCK:
+            building.set()
+            removing.wait(10)
+            persist_and_finalize("# Brakes\n\nBody.\n", target, [], [], store, cfg)
+        ended.append("page")
+
+    def remove() -> None:
+        building.wait(10)
+        remove_documents_durably(["cedar.txt"])
+        ended.append("removal")
+
+    threads = [threading.Thread(target=work, daemon=True) for work in (build, remove)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert sorted(ended) == ["page", "removal"]

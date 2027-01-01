@@ -404,9 +404,12 @@ def _pinned_llama_pack() -> Path:
     return folder
 
 
+_FIX_PATH = "Correct or clear it."
+
+
 def _set_path_that_is_no_file(tmp_path: Path) -> str:
     cfg.llama_server_path = str(tmp_path / "absent")
-    return f"LILBEE_LLAMA_SERVER_PATH is not a file: {cfg.llama_server_path}"
+    return f"LILBEE_LLAMA_SERVER_PATH is not a file: {cfg.llama_server_path}. " + _FIX_PATH
 
 
 def test_a_broken_set_path_leaves_the_pinned_pack_alone(tmp_path: Path) -> None:
@@ -429,7 +432,8 @@ def _break_set_path(kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     """Set a llama-server path that cannot serve; return the reason every surface gives."""
     if kind == "unreadable":
         server = _unreadable_path(tmp_path, monkeypatch)
-        return f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied)."
+        reason = f"LILBEE_LLAMA_SERVER_PATH cannot be read: {server} (Permission denied)."
+        return f"{reason} {_FIX_PATH}"
     refusal = _set_path_that_is_no_file(tmp_path)
     # The command reads the config again, so the path goes in the environment too.
     monkeypatch.setenv("LILBEE_LLAMA_SERVER_PATH", cfg.llama_server_path)
@@ -485,8 +489,7 @@ def test_an_install_under_a_broken_set_path_and_a_wheel_asks_for_no_second_insta
     with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
         engine_service.install(EngineName.LLAMA.value)
     assert str(refused.value) == (
-        f"{refusal}. Correct or clear it. "
-        "Engine llama.cpp ships with lilbee. There is nothing to install."
+        f"{refusal} Engine llama.cpp ships with lilbee. There is nothing to install."
     )
 
 
@@ -509,12 +512,13 @@ def test_an_install_under_a_broken_set_path_is_refused_with_the_path(tmp_path: P
     refusal = _set_path_that_is_no_file(tmp_path)
     with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
         engine_service.install(EngineName.LLAMA.value)
-    assert str(refused.value) == f"{refusal}. Correct or clear it, then install llama.cpp again."
+    assert str(refused.value) == f"{refusal[:-1]}, then install llama.cpp again."
 
 
 def test_an_install_refusal_adds_no_second_period(monkeypatch: pytest.MonkeyPatch) -> None:
     cfg.llama_server_path = "llama-server"
-    monkeypatch.setattr(engine_service, "configured_server_refusal", lambda: "Cannot read it.")
+    refusal = "Cannot read it. Correct or clear it."
+    monkeypatch.setattr(engine_service, "configured_server_refusal", lambda: refusal)
     with pytest.raises(engine_service.EngineInstallRefusedError) as refused:
         engine_service.install(EngineName.LLAMA.value)
     assert str(refused.value) == (

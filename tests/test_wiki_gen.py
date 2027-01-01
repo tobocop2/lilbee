@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from filelock import FileLock
 
 from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
@@ -2328,7 +2329,7 @@ class TestSupersedesSources:
         target = TestWikiIndexing._target(subdir=WikiSubdir.CONCEPTS)
         target = replace(target, supersedes_sources=supersedes)
 
-        with patch("lilbee.wiki.page.index_wiki_page", return_value=1):
+        with patch("lilbee.wiki.page.wiki_page_rows", return_value=[]):
             persist_and_finalize(
                 "# Brakes\n\nBody.\n",
                 target,
@@ -2582,6 +2583,92 @@ class TestPersistAndFinalizeDrift:
         assert "Old published body" in published.read_text()
         _assert_no_store_writes(store)
         assert (stats.pages_drafted, stats.pages_published) == (1, 0)
+
+
+class TestPersistAndFinalizeEmbedFailure:
+    def test_a_page_that_cannot_be_embedded_writes_nothing(self):
+        from lilbee.wiki.persistence import persist_and_finalize
+
+        store = MagicMock(spec=Store)
+        target = TestWikiIndexing._target(subdir=WikiSubdir.CONCEPTS)
+        page = target.wiki_root / target.subdir / f"{target.slug}.md"
+
+        with (
+            patch("lilbee.wiki.page.get_services") as services,
+            pytest.raises(RuntimeError, match="engine stopped"),
+        ):
+            services.return_value.embedder.embed_batch.side_effect = RuntimeError("engine stopped")
+            persist_and_finalize(
+                "# Brakes\n\nBody.\n", target, [make_citation()], ["a.md"], store, cfg
+            )
+
+        assert not page.exists()
+        _assert_no_store_writes(store)
+
+
+class TestPersistAndFinalizeNoIndex:
+    def test_a_published_page_with_no_index_rows_keeps_the_rows_it_has(self):
+        from lilbee.wiki.persistence import persist_and_finalize
+
+        store = MagicMock(spec=Store)
+        target = TestWikiIndexing._target(subdir=WikiSubdir.CONCEPTS)
+
+        with patch("lilbee.wiki.page.wiki_page_rows", return_value=None):
+            page = persist_and_finalize(
+                "# Brakes\n\nBody.\n", target, [make_citation()], ["a.md"], store, cfg
+            )
+
+        assert page.exists()
+        store.replace_citations_for_wiki.assert_called_once()
+        store.replace_chunks.assert_not_called()
+
+
+class TestPersistAndFinalizeStop:
+    def test_a_stop_ends_the_wait_of_a_page_that_wrote_nothing(self):
+        from lilbee.runtime import lock
+        from lilbee.wiki.persistence import persist_and_finalize
+
+        store = MagicMock(spec=Store)
+        target = TestWikiIndexing._target(subdir=WikiSubdir.CONCEPTS)
+        page = target.wiki_root / target.subdir / f"{target.slug}.md"
+        cfg.lancedb_dir.mkdir(parents=True, exist_ok=True)
+        lock.give_up_unstarted_changes()
+
+        with (
+            patch("lilbee.wiki.page.wiki_page_rows", return_value=[]),
+            FileLock(cfg.lancedb_dir / ".lock"),
+            pytest.raises(lock.LibraryRefusedError, match="nothing was changed"),
+        ):
+            persist_and_finalize(
+                "# Brakes\n\nBody.\n", target, [make_citation()], ["a.md"], store, cfg
+            )
+
+        assert not page.exists()
+        _assert_no_store_writes(store)
+
+
+class TestPersistAndFinalizeLockScope:
+    def test_a_slow_embedding_holds_no_change_lock(self):
+        from lilbee.runtime import lock
+        from lilbee.wiki.persistence import persist_and_finalize
+
+        store = MagicMock(spec=Store)
+        target = TestWikiIndexing._target(subdir=WikiSubdir.CONCEPTS)
+        held: list[bool] = []
+
+        def rows(*args: object) -> list[dict]:
+            held.append(lock._write_mutex.locked())
+            return []
+
+        store.replace_citations_for_wiki.side_effect = lambda *args: held.append(
+            lock._write_mutex.locked()
+        )
+        with patch("lilbee.wiki.page.wiki_page_rows", rows):
+            persist_and_finalize(
+                "# Brakes\n\nBody.\n", target, [make_citation()], ["a.md"], store, cfg
+            )
+
+        assert held == [False, True]
 
 
 class TestPersistAndFinalizeDrafts:

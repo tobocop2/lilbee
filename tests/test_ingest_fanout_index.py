@@ -570,11 +570,11 @@ class TestEqualToOneProcess:
         refused = {".rst": discovery.ExclusionReason.VECTOR_GRAPHIC}
         monkeypatch.setattr(
             "lilbee.app.ingest.forget_removed_from_wiki_index",
-            lambda names: forgotten.append((active_config().data_root.name, list(names))),
+            lambda names, store: forgotten.append((active_config().data_root.name, list(names))),
         )
         monkeypatch.setattr(
             "lilbee.app.ingest.forget_missing_from_wiki_index",
-            lambda: reconciled.append(active_config().data_root.name),
+            lambda store: reconciled.append(active_config().data_root.name),
         )
 
         async def history(library):
@@ -1641,7 +1641,7 @@ class TestTheWikiIndex:
                     if parent == "is_killed":
                         # A killed parent runs nothing after its workers: it never reads the index.
                         patch.setattr(
-                            "lilbee.app.ingest.forget_missing_from_wiki_index", lambda: None
+                            "lilbee.app.ingest.forget_missing_from_wiki_index", lambda store: None
                         )
                     await self._stop_at_the_rename(library, patch)
                 assert "renamed.txt" in self._listed(library)

@@ -1994,20 +1994,16 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             return msg.CATALOG_GRID_LOAD_MORE.format(count=hf_count)
         if self._active_task_truncated():
             return msg.CATALOG_GRID_CUT_SHORT.format(count=hf_count)
-        return msg.CATALOG_GRID_ALL_LOADED.format(count=hf_count)
+        return msg.CATALOG_GRID_ALL_LOADED.format(count=hf_count) if hf_count else ""
 
     def _mount_grid_ctas(self, *, hf_count: int) -> None:
         try:
             container = self._grid_container
         except Exception:
             return
-        ctas: list[Static] = [
-            Static(
-                self._grid_scroll_hint_text(hf_count),
-                classes="grid-cta scroll-hint",
-                markup=False,
-            )
-        ]
+        ctas: list[Static] = []
+        if hint := self._grid_scroll_hint_text(hf_count):
+            ctas.append(Static(hint, classes="grid-cta scroll-hint", markup=False))
         search = self._get_search_text()
         if search:
             ctas.append(

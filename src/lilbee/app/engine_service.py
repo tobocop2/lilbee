@@ -21,6 +21,7 @@ from lilbee.app.engine_choice import (
     default_engine,
     engine_a_pick_saves,
     engine_for_format,
+    has_engine,
     listing_names,
     refusal_for,
     resolve_engines,
@@ -882,10 +883,21 @@ def format_engines(
 def engine_to_install(
     ref: str, role: WorkerRole, declared: DeclaredArch | None = None
 ) -> EngineOption | None:
-    """The engine to download before the model *ref* can run for *role*, or ``None``."""
-    if not routes_to_native_model(ref) or saved_engine(ref) is not None:
+    """The engine to download before the model *ref* can run for *role*, or ``None``.
+
+    A saved engine is never swapped for another: it is offered when nothing installed
+    runs the model.
+    """
+    if not routes_to_native_model(ref):
         return None
-    _engine, missing = format_engine(ref, role=role, declared=declared)
+    saved = saved_engine(ref)
+    if saved is None:
+        _engine, missing = format_engine(ref, role=role, declared=declared)
+    elif has_engine(cfg, ref, role):
+        return None
+    else:
+        options = engine_options(ref, role=role, declared=declared)
+        missing = next((o for o in options if o.name == saved), None)
     return missing if missing is not None and missing.offers_download else None
 
 
@@ -1281,7 +1293,7 @@ def _no_pack_reason(name: str) -> str:
     refusal = configured_server_refusal()
     if refusal is None:
         return ships
-    remedy = joined(without_period(refusal), ". Correct or clear it")
+    remedy = without_period(refusal)
     if wheel_supplies_server():
         return joined(remedy, f". {ships}")
     return joined(remedy, f", then install {name} again.")

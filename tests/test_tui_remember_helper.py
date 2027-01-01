@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 
 from lilbee.app import services as svc_mod
-from lilbee.app.memory import MEMORY_DISABLED_HINT
 from lilbee.cli.tui import messages as msg
 from lilbee.cli.tui.screens.chat_helpers import RememberOutcome, remember_from_input
 from lilbee.core.config import cfg
@@ -41,10 +40,12 @@ def _enabled():
     cfg.memory_enabled = snapshot
 
 
-def test_disabled_returns_hint():
+def test_disabled_returns_the_app_hint_only():
     cfg.memory_enabled = False
     outcome = remember_from_input("uses rust")
-    assert outcome == RememberOutcome(MEMORY_DISABLED_HINT, "warning")
+    assert outcome == RememberOutcome(msg.MEMORIES_DISABLED, "warning")
+    assert "MCP" not in outcome.message
+    assert "config.toml" not in outcome.message
 
 
 def test_fact_is_stored(mock_svc):

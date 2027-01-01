@@ -69,6 +69,7 @@ from lilbee.providers.fleet.client import (
     ChatDeadlineError,
     DeviceRefusedError,
     LlamaServerClient,
+    ModelRefusedError,
     StreamInterruptedError,
     StreamSilentError,
     is_connection_failure,
@@ -127,6 +128,7 @@ from lilbee.providers.roles import (
     configured_model_message,
 )
 from lilbee.providers.warm_progress import (
+    ModelAdvice,
     WarmLease,
     WarmPhase,
     WarmProgress,
@@ -806,6 +808,24 @@ class _PeerLoadingError(Exception):
     def __init__(self, short: planning.RoomShortfall, limit_s: float) -> None:
         super().__init__(_no_room_message(short))
         self.limit_s = limit_s
+
+
+def _model_advice(cause: BaseException | None) -> ModelAdvice | None:
+    """What a change of model can do about a load that *cause* ended."""
+    # A warm can end on any exception; only a provider's error names its kind.
+    if isinstance(cause, ModelRefusedError):
+        return ModelAdvice.PICK
+    if isinstance(cause, ProviderError) and cause.kind is ProviderErrorKind.CAPACITY:
+        return ModelAdvice.SMALLER
+    return None
+
+
+def _warm_failure(exc: BaseException) -> ProviderError:
+    """*exc* as a new error that holds no traceback and keeps what the advice reads."""
+    # A warm can end on any exception; only a provider's error names its kind.
+    kind = exc.kind if isinstance(exc, ProviderError) else ProviderErrorKind.UNKNOWN
+    error = ModelRefusedError if isinstance(exc, ModelRefusedError) else ProviderError
+    return error(str(exc), kind=kind, public_message=client_message_of(exc))
 
 
 def _no_room_message(short: planning.RoomShortfall) -> str:
@@ -4657,9 +4677,7 @@ class FleetProvider:
                 with self._lock:
                     # A switch ends the requests of the model before; the new one did not fail.
                     if _configured_model_for(role) == asked:
-                        self._warm_errors[role] = ProviderError(
-                            str(exc), public_message=client_message_of(exc)
-                        )
+                        self._warm_errors[role] = _warm_failure(exc)
             raise
 
     def _request_stopped(self, exc: BaseException) -> bool:
@@ -5101,7 +5119,9 @@ class FleetProvider:
         """
         snapshot = self._warm_tracker.snapshot()
         if snapshot is None or snapshot.phase is not WarmPhase.READY:
-            self._warm_tracker.fail(split_text(str(cause), client_message_of(cause)))
+            self._warm_tracker.fail(
+                split_text(str(cause), client_message_of(cause)), _model_advice(cause)
+            )
 
     def _finalize_warm_if_chat_never_ran(self) -> None:
         """Terminate the early STARTING stamp when no chat instance was placed.
@@ -5120,14 +5140,17 @@ class FleetProvider:
             return
         missing = self._skipped_not_installed.get(WorkerRole.CHAT)
         if missing is not None:
-            self._warm_tracker.fail(f"chat model {clean_display_name(missing)} is not installed")
+            self._warm_tracker.fail(
+                f"chat model {clean_display_name(missing)} is not installed", ModelAdvice.PICK
+            )
             return
         needs_engine = _chat_needs_local_engine()
-        unusable = (self._engine_refusal if needs_engine else None) or (
-            self._refused_roles.get(WorkerRole.CHAT)
-        )
-        if unusable is not None:
-            self._warm_tracker.fail(unusable)
+        if needs_engine and self._engine_refusal:
+            self._warm_tracker.fail(self._engine_refusal)
+            return
+        refused = self._refused_roles.get(WorkerRole.CHAT)
+        if refused is not None:
+            self._warm_tracker.fail(refused, ModelAdvice.PICK)
             return
         if needs_engine and (problem := self._engine_problem()) is not None:
             self._warm_tracker.fail(split_text(str(problem), client_words(problem)))
@@ -5240,9 +5263,7 @@ class FleetProvider:
                 # without anything having to remember it was bad.
                 client.mark_unhealthy()
                 # A new error holds no traceback, so no frame of the load stays alive.
-                self._warm_errors[role] = ProviderError(
-                    str(exc), public_message=client_message_of(exc)
-                )
+                self._warm_errors[role] = _warm_failure(exc)
                 log.warning(
                     "The %s model failed to load: %s",
                     role.value,
@@ -5297,7 +5318,10 @@ class FleetProvider:
                     self._warm_tracker.ready()
                 else:
                     failure = self._chat_load_failure()
-                    self._warm_tracker.fail(split_text(str(failure), failure.client_message))
+                    self._warm_tracker.fail(
+                        split_text(str(failure), failure.client_message),
+                        _model_advice(self._warm_errors.get(WorkerRole.CHAT)),
+                    )
             finally:
                 lease.release()
         return warmed
@@ -5327,7 +5351,9 @@ class FleetProvider:
     ) -> None:
         """Stamp the end of a warm that ran to its end, then read the replicas that answered."""
         if error is not None and not self.role_ready(WorkerRole.CHAT):
-            self._warm_tracker.fail(split_text(str(error), client_message_of(error)))
+            self._warm_tracker.fail(
+                split_text(str(error), client_message_of(error)), _model_advice(error)
+            )
             return
         if error is None and self._warm_tracker.failure() is not None:
             return  # an answer drops the failure, so no engine answered

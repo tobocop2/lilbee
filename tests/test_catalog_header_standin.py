@@ -17,7 +17,12 @@ import pytest
 
 from lilbee.catalog import header_standin
 from lilbee.catalog.header_probe import UnsoundHeaderError
-from lilbee.catalog.header_standin import ByteBudget, fetch_header, sparse_standin
+from lilbee.catalog.header_standin import (
+    ByteBudget,
+    CutShortHeaderError,
+    fetch_header,
+    sparse_standin,
+)
 
 _SIZE = 3 * 1024**3
 # A fake system answers for the disk, so the file can take its whole size there.
@@ -365,3 +370,10 @@ def test_other_systems_read_the_allocated_size_from_the_block_count(
     path = Mock(spec=Path)
     path.stat.return_value = types.SimpleNamespace(st_blocks=3)
     assert header_standin._allocated_bytes(path) == 3 * 512
+
+
+def test_fetch_refuses_a_file_that_ends_inside_its_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    short = _gguf()[:40]
+    _serve(monkeypatch, short)
+    with pytest.raises(CutShortHeaderError, match="ends inside its header"):
+        fetch_header(_URL, len(short))

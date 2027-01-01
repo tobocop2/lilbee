@@ -18,12 +18,12 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from lilbee.core.atomic_write import atomic_write_text
 from lilbee.core.config import Config
 from lilbee.core.file_replace import move_past_sharing_refusal
 from lilbee.core.text import make_slug
 from lilbee.data.ingest import file_hash
 from lilbee.data.store import CitationRecord, SearchChunk, SourceType, Store
+from lilbee.runtime.lock import refusing_a_full_disk
 from lilbee.wiki.citations import (
     ParsedCitation,
     footnote_marker_keys,
@@ -44,6 +44,7 @@ from lilbee.wiki.shared import (
     WIKI_CONTENT_SUBDIRS,
     PageTarget,
     WikiSubdir,
+    write_wiki_file,
 )
 from lilbee.wiki.stats import BuildStats
 
@@ -162,7 +163,8 @@ def archive_legacy_concept_pages(
         _unwrap_archived_links(wiki_root, archived_slugs)
 
     data_dir.mkdir(parents=True, exist_ok=True)
-    sentinel.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
+    with refusing_a_full_disk(data_dir):
+        sentinel.write_text(datetime.now(UTC).isoformat(), encoding="utf-8")
     if archived_slugs:
         log.info(
             "Legacy-concepts migration: archived %d concept pages, sentinel written at %s",
@@ -194,7 +196,7 @@ def _unwrap_archived_links(wiki_root: Path, archived_slugs: list[str]) -> None:
             for pattern, replacement in patterns:
                 rewritten = pattern.sub(replacement, rewritten)
             if rewritten != original:
-                atomic_write_text(md_path, rewritten)
+                write_wiki_file(md_path, rewritten)
 
 
 def finalize_section(

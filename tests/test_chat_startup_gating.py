@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import threading
+import time
 from typing import Any
 from unittest import mock
 
@@ -21,7 +22,7 @@ from lilbee.cli.tui.widgets.chat_input import ChatInput
 from lilbee.core.config import cfg
 from lilbee.core.remedy import engine_command
 from lilbee.providers.roles import WorkerRole
-from lilbee.providers.warm_progress import WarmPhase, WarmProgress
+from lilbee.providers.warm_progress import ModelAdvice, WarmPhase, WarmProgress
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import LilbeeAppHost
 from tests._toasts import posted_toasts
@@ -327,10 +328,19 @@ async def test_await_engine_cancelled_wait_stays_silent(_warming_services):
         widget.append_content.assert_not_called()
 
 
-async def test_await_engine_failure_lands_in_the_bubble(_warming_services):
-    """A failed load renders its reason and the model hint where the answer would be."""
+@pytest.mark.parametrize(
+    ("advice", "hint"),
+    [
+        (ModelAdvice.PICK, msg.ENGINE_FAILED_HINT),
+        (ModelAdvice.SMALLER, msg.ENGINE_SMALLER_MODEL_HINT),
+        (None, None),
+    ],
+    ids=["pick", "smaller", "no-model-change-helps"],
+)
+async def test_await_engine_failure_lands_in_the_bubble(_warming_services, advice, hint):
+    """A failed load renders its reason, and a model hint only where a change can help."""
     _warming_services.provider.warm_progress.return_value = WarmProgress(
-        phase=WarmPhase.ERROR, error="out of memory"
+        phase=WarmPhase.ERROR, error="it broke", advice=advice
     )
     app = _ChatHost()
     async with app.run_test(size=(100, 40)) as pilot:
@@ -342,31 +352,9 @@ async def test_await_engine_failure_lands_in_the_bubble(_warming_services):
             mock.patch("lilbee.app.placement.wait_chat_ready", return_value=False),
         ):
             assert await asyncio.to_thread(screen._await_chat_engine, _turn(widget)) is False
-        rendered = widget.append_content.call_args[0][0]
-        assert msg.ENGINE_LOAD_FAILED.format(error="out of memory") in rendered
-        assert msg.ENGINE_FAILED_HINT in rendered
-
-
-async def test_a_missing_dll_error_carries_no_model_hint(_warming_services):
-    """A new model does not fix a missing DLL, so the catalog hint stays off."""
-    from lilbee.providers.fleet.devices import DLL_MISSING_LEAD
-
-    error = f"{DLL_MISSING_LEAD} (status 0xC0000135)."
-    _warming_services.provider.warm_progress.return_value = WarmProgress(
-        phase=WarmPhase.ERROR, error=error
-    )
-    app = _ChatHost()
-    async with app.run_test(size=(100, 40)) as pilot:
-        await pilot.pause()
-        widget = mock.MagicMock()
-        with (
-            mock.patch("lilbee.app.placement.chat_engine_ready", return_value=False),
-            mock.patch("lilbee.app.placement.wait_chat_ready", return_value=False),
-        ):
-            assert await asyncio.to_thread(app.screen._await_chat_engine, _turn(widget)) is False
-        rendered = widget.append_content.call_args[0][0]
-        assert msg.ENGINE_LOAD_FAILED.format(error=error) in rendered
-        assert msg.ENGINE_FAILED_HINT not in rendered
+        failed = msg.ENGINE_LOAD_FAILED.format(error="it broke")
+        expected = failed if hint is None else f"{failed}\n{hint}"
+        widget.append_content.assert_called_once_with(expected)
 
 
 async def test_await_engine_stall_reports_not_ready(_warming_services):
@@ -497,3 +485,49 @@ async def test_a_failed_engine_load_shows_the_words_of_the_app(_warming_services
         rendered = widget.append_content.call_args[0][0]
         assert "Run /engine list." in rendered
         assert "lilbee engine list" not in rendered
+
+
+class _SlowToAnswer(set):
+    """A told-set whose membership test gives way, so that two checks can overlap."""
+
+    def __contains__(self, item: object) -> bool:
+        found = super().__contains__(item)
+        time.sleep(0.2)
+        return found
+
+
+async def test_two_waits_that_run_together_toast_the_free_memory_warning_once(
+    _warming_services, monkeypatch
+):
+    app = _ChatHost()
+    monkeypatch.setattr("lilbee.app.placement.chat_warm_in_flight", lambda: False)
+    both_read = threading.Barrier(2, timeout=30)
+
+    def _roles() -> tuple[LowMemoryRole, ...]:
+        both_read.wait()
+        return (_short(),)
+
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        screen._low_memory_told = _SlowToAnswer()
+        with mock.patch("lilbee.app.placement.low_memory_roles", side_effect=_roles):
+            await asyncio.gather(
+                asyncio.to_thread(screen._tell_low_memory),
+                asyncio.to_thread(screen._tell_low_memory),
+            )
+        await pilot.pause()
+        assert _warning_toasts() == [_LOW_NOTICE]
+
+
+async def test_two_roles_short_of_memory_at_once_are_both_toasted(_warming_services):
+    app = _ChatHost()
+    other = "Running the embed model c/d brings this plan to 26.0 GiB in system memory."
+    roles = (_short(), LowMemoryRole(WorkerRole.EMBED, "c/d", 26 << 30, 18 << 30, other))
+    async with app.run_test(size=(80, 24), notifications=True) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        with mock.patch("lilbee.app.placement.low_memory_roles", return_value=roles):
+            await asyncio.to_thread(screen._tell_low_memory)
+        await pilot.pause()
+        assert _warning_toasts() == [_LOW_NOTICE, other]

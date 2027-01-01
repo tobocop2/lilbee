@@ -261,12 +261,12 @@ def remember_from_input(raw: str) -> RememberOutcome:
     ``pref:`` marks the text as an always-recalled preference; anything else is
     stored as a fact.
     """
-    from lilbee.app.memory import MEMORY_DISABLED_HINT, memory_enabled, remember
+    from lilbee.app.memory import memory_enabled, remember
     from lilbee.app.services import get_services
     from lilbee.data.store import MemoryKind
 
     if not memory_enabled():
-        return RememberOutcome(MEMORY_DISABLED_HINT, "warning")
+        return RememberOutcome(msg.MEMORIES_DISABLED, "warning")
 
     text = raw.strip()
     kind = MemoryKind.FACT
@@ -294,9 +294,10 @@ def unregister_added_roots(labels: list[str]) -> None:
     user owns are never touched.
     """
     from lilbee.app.ingest import forget_roots
+    from lilbee.app.services import get_services
 
     if labels:
-        forget_roots(labels)
+        forget_roots(labels, get_services().store)
 
 
 def ingest_report(result: SyncResult) -> TaskReport:

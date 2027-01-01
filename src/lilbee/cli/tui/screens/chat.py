@@ -41,7 +41,7 @@ from textual.worker import NoActiveWorker
 from textual.worker import get_current_worker as _get_worker
 
 from lilbee._hub_load import hub_load
-from lilbee.app import placement
+from lilbee.app import engine_service, placement
 from lilbee.app.analyze import hide_tip
 from lilbee.app.ingest import (
     SYNC_REFUSALS,
@@ -111,6 +111,7 @@ from lilbee.cli.tui.widgets.fork_picker import ForkPicker, fork_points
 from lilbee.cli.tui.widgets.help_hint import HelpHint
 from lilbee.cli.tui.widgets.message import AssistantMessage, UserMessage
 from lilbee.cli.tui.widgets.model_bar import ChatModeToggle, ModelBar
+from lilbee.cli.tui.widgets.model_pick import apply_model_pick, offer_missing_engine
 from lilbee.cli.tui.widgets.slash_command_catalog import SlashCommandCatalog
 from lilbee.cli.tui.widgets.status_bar import ViewTabs
 from lilbee.cli.tui.widgets.task_bar import TaskBar
@@ -140,10 +141,9 @@ from lilbee.data.store import (
 )
 from lilbee.providers.added_servers import added_server_ref
 from lilbee.providers.base import is_header_safe
-from lilbee.providers.fleet.devices import DLL_MISSING_LEAD
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.server_registry import route_for
-from lilbee.providers.warm_progress import WarmPhase, WarmProgress
+from lilbee.providers.warm_progress import ModelAdvice, WarmPhase, WarmProgress
 from lilbee.retrieval.embedder import is_model_available
 from lilbee.retrieval.query import ChatMessage
 from lilbee.retrieval.query.compaction import (
@@ -181,6 +181,7 @@ from lilbee.sessions import (
 )
 
 if TYPE_CHECKING:
+    from lilbee.app.placement import LowMemoryRole
     from lilbee.catalog.models import DownloadProgress
     from lilbee.cli.tui.engine_commands import EngineCommandResult
     from lilbee.cli.tui.widgets.task_bar_controller import TaskBarController
@@ -239,6 +240,11 @@ class _TurnEnded(Message):
 _TURN_WORKER_GROUP = "chat_turn"
 _CONTEXT_USAGE_GROUP = "context_usage"
 _SYNC_FAILED_TOAST_SECONDS = 8.0
+# The hint under a failed load, for each change of model that can help.
+_MODEL_HINTS: dict[ModelAdvice | None, str] = {
+    ModelAdvice.PICK: msg.ENGINE_FAILED_HINT,
+    ModelAdvice.SMALLER: msg.ENGINE_SMALLER_MODEL_HINT,
+}
 # Names ``/delete`` lists when given no argument; the rest are counted.
 _DELETE_LISTED = 50
 
@@ -588,6 +594,7 @@ class ChatScreen(Screen[None]):
         # Which conversation _history holds; bumped under _history_lock whenever
         # it is replaced, so a turn's late fold can tell it no longer applies.
         self._conversation_generation = 0
+        self._placement_reloads = 0  # placement changes that hold submissions
         # The saved session this conversation persists to. None until the first
         # user turn creates one; reset to None on /clear so the next turn opens a
         # fresh session.
@@ -1772,7 +1779,6 @@ class ChatScreen(Screen[None]):
     def _cmd_model(self, args: str) -> None:
         if args:
             from lilbee.catalog.formatting import display_label_for_ref
-            from lilbee.cli.tui.widgets.model_pick import apply_model_pick
 
             def used() -> None:
                 self.app.title = msg.app_title(cfg.chat_model)
@@ -2158,6 +2164,7 @@ class ChatScreen(Screen[None]):
         self.notify(msg.FORK_DONE.format(title=strip_control_characters(fork.meta.title)))
         self._set_input("")
         self._enter_insert_mode()
+        self.offer_session_engine(fork)
 
     def _send_message(self, text: str) -> None:
         """Send a user message and stream the response, unless a turn is live."""
@@ -2298,11 +2305,40 @@ class ChatScreen(Screen[None]):
                 surface=SessionOrigin.TUI,
             )
 
-    def resume_session(self, session_id: str) -> None:
+    def resume_session(self, session_id: str) -> Session:
         """Load a saved session into the chat view, make it the active one, and focus the prompt."""
         session = self._load_session(session_id)
         self.focus_prompt()
         self.notify(msg.SESSIONS_RESUMED.format(title=strip_control_characters(session.meta.title)))
+        return session
+
+    def offer_session_engine(self, session: Session) -> None:
+        """Offer the engine that the restored model of *session* needs and lacks."""
+        model_ref = session.meta.model_ref
+        if not model_ref or model_ref != cfg.chat_model:
+            return
+        if not get_services().registry.is_installed(model_ref):
+            return
+        offer_missing_engine(
+            self.app,
+            "chat_model",
+            model_ref,
+            partial(self._keep_restored_engine, model_ref),
+            failure_hint=None,
+        )
+
+    @work(thread=True, exit_on_error=False)
+    def _keep_restored_engine(self, model_ref: str) -> None:
+        """Save the engine of the restored model and load it; the chat model is not written."""
+        try:
+            engine_service.save_pick(model_ref, WorkerRole.CHAT)
+        except engine_service.EngineNotSavedError as exc:
+            call_from_thread(self.app, self.app.notify, str(exc), severity="error")
+        except engine_service.EngineNotAppliedError as exc:
+            call_from_thread(self.app, self.app.notify, str(exc), severity="warning")
+        if (services := peek_services()) is not None:
+            services.reload_role(WorkerRole.CHAT)
+        call_from_thread(self.app, self.app.publish_settings, ["chat_model"])
 
     def _load_session(self, session_id: str) -> Session:
         """Replace the conversation with a saved session's transcript and summary."""
@@ -2460,6 +2496,7 @@ class ChatScreen(Screen[None]):
         """
         from lilbee.app.placement import (
             chat_engine_ready,
+            chat_warm_advice,
             chat_warm_error,
             request_engine_warm,
             size_unknown_notices,
@@ -2502,22 +2539,28 @@ class ChatScreen(Screen[None]):
         error = chat_warm_error()
         if error is None:
             text = msg.ENGINE_NOT_READY
-        elif DLL_MISSING_LEAD in error:
-            text = msg.ENGINE_LOAD_FAILED.format(error=error)
         else:
-            text = f"{msg.ENGINE_LOAD_FAILED.format(error=error)}\n{msg.ENGINE_FAILED_HINT}"
+            hint = _MODEL_HINTS.get(chat_warm_advice())
+            failed = msg.ENGINE_LOAD_FAILED.format(error=error)
+            text = failed if hint is None else f"{failed}\n{hint}"
         with contextlib.suppress(Exception):
             call_from_thread(self, widget.append_content, text)
         return False
 
     def _tell_low_memory(self) -> None:
-        """Toast each role and model short of memory once. Worker thread."""
+        """Read the roles short of memory and hand them to the UI thread. Worker thread."""
         from lilbee.app.placement import low_memory_roles
 
-        for short in low_memory_roles():
+        short = low_memory_roles()
+        if short:
+            call_from_thread(self, self._toast_low_memory, short)
+
+    def _toast_low_memory(self, short_roles: tuple[LowMemoryRole, ...]) -> None:
+        """Toast each role and model once. UI thread, so two waits cannot both toast one."""
+        for short in short_roles:
             if (short.role, short.model) not in self._low_memory_told:
                 self._low_memory_told.add((short.role, short.model))
-                call_from_thread(self, self.notify, short.notice, severity="warning")
+                self.notify(short.notice, severity="warning")
 
     def _show_warm_tip_once(self) -> None:
         """Toast the keep-warm tip on the session's first cold-engine wait. Worker thread."""
@@ -3113,7 +3156,8 @@ class ChatScreen(Screen[None]):
         When the drawer gives the focus back to its own control at the end, the
         input does not take it first.
         """
-        self.set_reactive(ChatScreen.reloading_placement, event.active)
+        self._placement_reloads += 1 if event.active else -1
+        self.set_reactive(ChatScreen.reloading_placement, self._placement_reloads > 0)
         self._apply_input_busy_state(refocus=not event.restores_focus)
 
     @work(thread=True, name=_MODEL_SWAP_WORKER, exit_on_error=False)

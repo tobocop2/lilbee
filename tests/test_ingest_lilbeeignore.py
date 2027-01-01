@@ -313,7 +313,7 @@ class TestReconcilesIndexAgainstPatterns:
 
         monkeypatch.setattr(pipeline, "get_services", lambda: type("S", (), {"store": _Store()})())
         monkeypatch.setattr(
-            "lilbee.app.ingest.forget_removed_from_wiki_index", lambda removed: None
+            "lilbee.app.ingest.forget_removed_from_wiki_index", lambda removed, store: None
         )
 
         removed = pipeline._forget_ignored(

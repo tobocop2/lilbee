@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".
+
+When you open a saved chat whose model needs an engine that is not installed, lilbee now asks to download it, and a pick of that model asks too. This also covers a model whose saved engine you removed: a download of that model from the catalog now asks for the engine first, and it does not download the model if you refuse. Before, lilbee set the model and offered nothing.
+
+With the Python library, a model that you set on a `Lilbee` instance now takes effect at its next call. A change that you make during a sync takes effect when the sync ends. Before, lilbee kept the earlier embedding model loaded, so a rebuild or a sync on that instance ended with an error until you made a new instance.
+
+A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
+
+The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.
+
+On a terminal 80 columns wide, the status line at the bottom is no longer cut in the middle of a word. A long model or task name ends in `…`, and the hint for Tasks shows only when the whole of it fits.
+
+The terminal app now shows the warning about low free memory once for each model. Before, it could show the same warning twice.
+
+Chat no longer stays held after you close the Fleet drawer while Apply or Auto rebuilds the fleet. Before, the chat box stayed disabled with `Reloading the engine · one moment…` after the rebuild ended. A drawer that you open again during the rebuild no longer frees chat early, and a change that fails after you close the drawer now shows its error.
+
+On the Fleet screen, a preview or a load that ends while Apply or Auto still rebuilds the fleet no longer draws over the screen. Before, the rows showed old or previewed values and the `rebuilding fleet…` status went away. A change that fails and cannot read the placement now loads the screen again instead of leaving that status there.
+
+A removal or a wiki build that you stop, for example with Ctrl+C or `kill`, now ends its write before lilbee exits. While another lilbee is writing, a removal that you stop, or a wiki build that you `kill`, gives up its wait at once. Before, the stop could cut a removal, and the next sync brought the removed files back. It could also leave a wiki page half written.
+
+When the disk is full, a command that changes the library now says so, names the folder and tells you what to do. Before, most of them ended with a traceback or a raw storage error.
+
+When the engine fails to load, the terminal app now suggests another model only if another model can help. A wrong `LILBEE_LLAMA_SERVER_PATH` now says how to repair it.
+
 A chat no longer stops answering until you start lilbee again. Before, this could happen when lilbee cleaned up an earlier answer that it had not read to its end while a new question was on its way. After that, each question waited without end. 0.6.900rc2 has this fault.
 
 A choice of an engine that cannot load a model is now refused, with the engines that can. Before, lilbee saved it and each search failed. A choice or a preferred engine that you saved before gives way to an engine that loads the model, or the role says why it has none. `lilbee status` shows that reason, and the name on a download is an engine that loads the model.

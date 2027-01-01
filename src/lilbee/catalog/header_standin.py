@@ -39,6 +39,10 @@ _SPARSE_PROBE_BYTES = 16 * 1024**2
 _ALLOCATION_SLACK_BYTES = 1024**2
 
 
+class CutShortHeaderError(UnsoundHeaderError):
+    """The whole served file ends before its header does."""
+
+
 class ByteBudget:
     """The bytes that header reads may still download, shared by threads."""
 
@@ -65,7 +69,8 @@ def fetch_header(
     Stops at the end of the header, the time limit or the end of *budget*. A web page in
     place of the file gives None. Raises
     ``UnsoundHeaderError`` at once for a header that cannot be sized, lies about *size*
-    or passes the byte limit.
+    or passes the byte limit, and ``CutShortHeaderError`` for a file that ends inside
+    its header.
     """
     if not 0 < size <= _MAX_FILE_BYTES:
         return None
@@ -104,7 +109,10 @@ def _read_header(chunks: Iterator[bytes], size: int, budget: ByteBudget | None) 
             if found is not None:
                 return found
             next_parse = len(blob) + _PARSE_STEP_BYTES
-    return complete_header(bytes(blob), size)
+    found = complete_header(bytes(blob), size)
+    if found is None and len(blob) >= size:
+        raise CutShortHeaderError("the file ends inside its header")
+    return found
 
 
 @contextmanager

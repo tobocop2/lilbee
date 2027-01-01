@@ -159,13 +159,19 @@ def _put_in_role(assignment: _Assignment) -> None:
     _swap(assignment, asked=False)
 
 
-def offer_missing_engine(app: LilbeeApp, key: str, ref: str, then: Callable[[], object]) -> bool:
+def offer_missing_engine(
+    app: LilbeeApp,
+    key: str,
+    ref: str,
+    then: Callable[[], object],
+    failure_hint: str | None = msg.ENGINE_PICK_NOT_SAVED,
+) -> bool:
     """Ask to download the engine that *ref* needs; True when asked, and *then* runs after it."""
     role = MODEL_FIELD_TO_ROLE.get(key)
     missing = None if role is None else engine_service.engine_to_install(ref, role)
     if missing is None:
         return False
-    confirm_and_install(app, missing, then, failure_hint=msg.ENGINE_PICK_NOT_SAVED)
+    confirm_and_install(app, missing, then, failure_hint=failure_hint)
     return True
 
 

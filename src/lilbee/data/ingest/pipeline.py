@@ -150,6 +150,7 @@ from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError, stop_w
 from lilbee.runtime.console import PlainConsole, ProgressDisplay, live_progress
 from lilbee.runtime.cpu import available_cpu_count, cpu_quota
 from lilbee.runtime.lock import (
+    LibraryRefusedError,
     LockTimeoutError,
     SyncTurnOwner,
     sync_running,
@@ -1500,7 +1501,7 @@ def _forget_in_wiki(removed: list[str]) -> None:
     # circular: lilbee.app.ingest imports this module for sync
     from lilbee.app.ingest import forget_removed_from_wiki_index
 
-    forget_removed_from_wiki_index(removed)
+    forget_removed_from_wiki_index(removed, get_services().store)
 
 
 def _show_current_paths_in_wiki() -> None:
@@ -1516,7 +1517,7 @@ def _forget_missing_in_wiki() -> None:
     # circular: lilbee.app.ingest imports this module for sync
     from lilbee.app.ingest import forget_missing_from_wiki_index
 
-    forget_missing_from_wiki_index()
+    forget_missing_from_wiki_index(get_services().store)
 
 
 def _sources_in_scope(store: Store, shard: ShardId | None) -> list[SourceRecord]:
@@ -3098,13 +3099,15 @@ def _flush_writes(
     are written by :func:`_flush_batch`. If that fails, every file in the batch
     is moved to ``failed`` since its source row did not land, and recorded in
     *retry_next* with the write as its cause, so the caller replans them next
-    sync instead of holding them out; the exception never escapes, so the
-    caller's sibling-cancel and held-out path always runs. The buffer is cleared either way.
+    sync instead of holding them out; only a ``LibraryRefusedError`` escapes, which ends
+    the run, because no later write can succeed. The buffer is cleared either way.
     """
     if not buffer:
         return None
     try:
         _flush_batch(buffer)
+    except LibraryRefusedError:
+        raise
     except Exception as exc:
         for r in buffer:
             log.warning("Failed to write %s: %s", r.name, exc)

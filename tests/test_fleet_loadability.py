@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import struct
 import subprocess
 import sys
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -433,3 +437,165 @@ def test_the_reason_in_a_refusal_hides_credentials(monkeypatch: pytest.MonkeyPat
     assert "hunter2pass" not in str(excinfo.value)
     assert "abc123tokenvalue" not in str(excinfo.value)
     assert "[redacted]" in str(excinfo.value)
+
+
+# Recorded from gguf-parser v0.32.1 against a local server.
+_BROKEN_BY_RESET = (
+    "failed to parse GGUF file: read magic: read tcp 127.0.0.1:49432->127.0.0.1:44731: "
+    "read: connection reset by peer"
+)
+_ENDED_EARLY = "failed to parse GGUF file: read magic: unexpected EOF"
+_CUT_SHORT_FILE = (
+    "failed to parse GGUF file: read tensor info 0: read name: read string length: "
+    "read uint64: unexpected EOF"
+)
+
+
+def _whole_gguf() -> bytes:
+    """A header with one tensor, followed by its four values."""
+    head = b"GGUF" + struct.pack("<IQQ", 3, 1, 0)
+    head += struct.pack("<Q", 1) + b"t" + struct.pack("<IQIQ", 1, 4, 0, 0)
+    return head + b"\0" * (-len(head) % 32) + b"\0" * 16
+
+
+@pytest.fixture
+def hub(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """A local server in place of the Hub.
+
+    ``body`` is each file that ``files`` does not name. ``cut`` ends a GET early. With a
+    ``token``, a request without it is refused.
+    """
+    state: dict[str, Any] = {
+        "body": _whole_gguf(),
+        "files": {},
+        "cut": False,
+        "status": 200,
+        "token": None,
+        "asked": [],
+        "named": [],
+    }
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            pass
+
+        def _body(self) -> bytes:
+            return state["files"].get(self.path.lstrip("/"), state["body"])
+
+        def _head(self) -> None:
+            state["asked"].append(self.command)
+            wanted = state["token"] and f"Bearer {state['token']}"
+            allowed = wanted is None or self.headers.get("Authorization") == wanted
+            self.send_response(state["status"] if allowed else 401)
+            self.send_header("Content-Length", str(len(self._body())))
+            self.end_headers()
+
+        def do_HEAD(self) -> None:
+            self._head()
+
+        def do_GET(self) -> None:
+            self._head()
+            body = self._body()
+            self.wfile.write(body[: len(body) // 4] if state["cut"] else body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def _url(repo: str, filename: str, **_kwargs: object) -> str:
+        state["named"].append((repo, filename))
+        return f"{root}/{filename}"
+
+    # raising=False lets the same tests run on a tree that reads no size from the Hub.
+    monkeypatch.setattr(loadability, "hf_hub_url", _url, raising=False)
+    # The suite runs the Hub library offline, which would end the size read before it is sent.
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+class TestBrokenAnswerBody:
+    def test_a_reset_is_no_verdict_and_needs_one_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls = _returns(monkeypatch, _BROKEN_BY_RESET, 1)
+        assert assert_engine_can_load(_REPO, _FILE) is None
+        assert len(calls) == 1
+
+    def test_an_early_end_of_a_whole_file_is_no_verdict(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        _returns(monkeypatch, _ENDED_EARLY, 1)
+        assert assert_engine_can_load(_REPO, _FILE) is None
+        assert hub["asked"] == ["HEAD", "GET"]
+
+    def test_an_early_end_on_a_connection_that_stays_broken_is_no_verdict(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        hub["cut"] = True
+        _returns(monkeypatch, _ENDED_EARLY, 1)
+        assert assert_engine_can_load(_REPO, _FILE) is None
+        assert hub["asked"] == ["HEAD", "GET"]
+
+    def test_an_early_end_when_the_hub_gives_no_size_is_no_verdict(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        hub["status"] = 500
+        _returns(monkeypatch, _ENDED_EARLY, 1)
+        assert assert_engine_can_load(_REPO, _FILE) is None
+        assert set(hub["asked"]) == {"HEAD"}
+
+    def test_an_early_end_of_a_header_that_lilbee_cannot_size_is_no_verdict(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        hub["body"] = b"GGUF" + struct.pack("<I", 99) + _whole_gguf()[8:]
+        _returns(monkeypatch, _ENDED_EARLY, 1)
+        assert assert_engine_can_load(_REPO, _FILE) is None
+        assert hub["asked"] == ["HEAD", "GET"]
+
+    def test_a_file_that_is_really_short_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        hub["body"] = _whole_gguf()[:40]
+        _returns(monkeypatch, _CUT_SHORT_FILE, 1)
+        with pytest.raises(UnsupportedQuantError, match="unexpected EOF"):
+            assert_engine_can_load(_REPO, _FILE)
+
+    def test_the_length_check_reads_the_file_that_was_asked_for(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        _returns(monkeypatch, _ENDED_EARLY, 1)
+        assert assert_engine_can_load(_REPO, _FILE) is None
+        assert hub["named"] == [(_REPO, _FILE)]
+
+    def test_a_short_file_of_a_gated_repository_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        hub["token"] = "hf_secret"
+        hub["body"] = _whole_gguf()[:40]
+        _returns(monkeypatch, _CUT_SHORT_FILE, 1)
+        with pytest.raises(UnsupportedQuantError, match="unexpected EOF"):
+            assert_engine_can_load(_REPO, _FILE, token="hf_secret")
+        assert hub["asked"] == ["HEAD", "GET"]
+
+
+_SHARDS = ["big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]
+
+
+class TestSplitModelWithAnEarlyEnd:
+    @pytest.mark.parametrize("short", _SHARDS)
+    def test_a_really_short_shard_is_refused(
+        self, short: str, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        hub["files"] = {short: _whole_gguf()[:40]}
+        _returns(monkeypatch, _CUT_SHORT_FILE, 1)
+        with pytest.raises(UnsupportedQuantError, match="unexpected EOF"):
+            assert_engine_can_load(_REPO, _SHARDS[0])
+
+    def test_whole_shards_are_each_read_and_give_no_verdict(
+        self, monkeypatch: pytest.MonkeyPatch, hub: dict[str, Any]
+    ) -> None:
+        _returns(monkeypatch, _ENDED_EARLY, 1)
+        assert assert_engine_can_load(_REPO, _SHARDS[0]) is None
+        assert hub["named"] == [(_REPO, shard) for shard in _SHARDS]

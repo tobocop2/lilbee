@@ -62,7 +62,7 @@ from lilbee.crawler.models import NO_LOGIN, CrawlLogin
 from lilbee.crawler.url_filter import without_userinfo
 from lilbee.data.store import SourceType
 from lilbee.providers.base import ProviderError
-from lilbee.runtime.asyncio_loop import run_interruptible
+from lilbee.runtime.asyncio_loop import run_interruptible, run_waking_on_signals
 from lilbee.runtime.cancellation import (
     CancelSignal,
     SignalFlag,
@@ -1041,7 +1041,10 @@ def remove(
         removable = len(removable_among(targets))
         typer.confirm(f"Remove {removable} document(s)? Source files on disk are kept.", abort=True)
 
-    result = remove_documents_durably(names, targets=targets)
+    # Off the main thread, so a stop ends only the wait and the exit waits for the removal.
+    result = run_waking_on_signals(
+        functools.partial(remove_documents_durably, names, targets=targets)
+    )
 
     if cfg.json_mode:
         payload: dict = {"command": "remove", "removed": result.removed}
