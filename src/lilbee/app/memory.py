@@ -23,7 +23,7 @@ from lilbee.data.store import (
     MemoryRow,
     MemorySource,
     answer_owner,
-    owned_predicate,
+    listed_predicate,
     recall_predicate,
 )
 from lilbee.providers.base import aux_options
@@ -95,7 +95,7 @@ def recall(query: str, owner: str = LOCAL_OWNER, *, top_k: int | None = None) ->
 
     For the human this includes memories an agent shared (so shared agent
     knowledge informs answers); for an agent it includes the human's shared
-    facts. The management list (:func:`list_memories`) stays narrower.
+    facts.
     """
     services = get_services()
     services.store.ensure_servable()
@@ -108,20 +108,25 @@ def recall(query: str, owner: str = LOCAL_OWNER, *, top_k: int | None = None) ->
 
 
 def list_memories(owner: str = LOCAL_OWNER) -> list[MemoryRow]:
-    """List the memories *owner* owns and can manage (any kind), newest first.
+    """List the memories *owner* can remove (any kind), newest first.
 
-    Strictly owner-scoped (unlike :func:`recall`): the management surface shows
-    only rows the caller can delete or re-flag, so it never lists agent-shared
-    memories the human cannot act on.
+    The person's list is the selection that builds their prompt, so it holds the
+    memories agents share. The list of an agent over MCP holds only its own.
     """
-    return get_services().store.get_memories(owner_predicate=owned_predicate(owner))
+    return get_services().store.get_memories(owner_predicate=listed_predicate(owner))
+
+
+def listed_memory(memory_id: str) -> MemoryRow | None:
+    """The memory with *memory_id* in the person's list, or None."""
+    return next((row for row in list_memories() if row.id == memory_id), None)
 
 
 def forget(memory_id: str, *, owner: str = LOCAL_OWNER) -> bool:
-    """Delete *owner*'s memory by id; returns True when it existed and was owned.
+    """Delete a memory *owner* lists, by id; returns True when it was removed.
 
     Defaults to the local human's namespace (TUI/CLI/REST/Python API); MCP passes
-    the calling agent's owner so an agent can only delete its own memories.
+    the calling agent's owner, so over MCP an agent deletes only its own. A program
+    with the server token acts as the person.
     """
     return get_services().store.delete_memory(memory_id, owner=owner)
 

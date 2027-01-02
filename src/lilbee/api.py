@@ -359,14 +359,14 @@ class Lilbee:
             )
 
     def memories(self) -> list[MemoryRow]:
-        """List all stored memories, newest first."""
-        from lilbee.data.store import local_owner_predicate
+        """List your memories and the ones agents share with you, newest first."""
+        from lilbee.data.store import listed_predicate
 
         with config_scope(self._config), services_scope(self._services):
-            return self._services.store.get_memories(owner_predicate=local_owner_predicate())
+            return self._services.store.get_memories(owner_predicate=listed_predicate(LOCAL_OWNER))
 
     def forget(self, memory_id: str) -> bool:
-        """Delete a local memory by id; True when it existed and was removed."""
+        """Delete a memory that :meth:`memories` lists; True when it was removed."""
         with config_scope(self._config), services_scope(self._services):
             return self._services.store.delete_memory(memory_id, owner=LOCAL_OWNER)
 

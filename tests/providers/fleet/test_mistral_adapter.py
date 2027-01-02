@@ -39,6 +39,7 @@ from lilbee.providers.fleet.engines.base import (
     EngineName,
     LaunchRequest,
     SplitRefusedError,
+    role_meta,
 )
 from lilbee.providers.fleet.engines.choice import (
     NoPublishedPackError,
@@ -284,8 +285,6 @@ def test_chat_and_vision_serve_on_the_cpu_with_the_cpu_build(
         PORT_SLOT,
         "text",
         "--cpu",
-        "--max-model-len",
-        "4096",
         "-m",
         str(tmp_path / "model"),
     ]
@@ -314,8 +313,11 @@ def test_chat_passes_the_planned_context_of_each_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    folder = _vision_folder(tmp_path, {"architectures": [_QWEN_TEXT], _WINDOW: 8192})
     spec = MISTRAL.role_spec(WorkerRole.CHAT, None, None)
-    argv = MISTRAL.launch_argv(spec, request(tmp_path, ctx_per_slot=2048, slots=4))
+    argv = MISTRAL.launch_argv(
+        spec, request(tmp_path, model_path=folder, ctx_per_slot=2048, slots=4)
+    )
     assert argv[argv.index("--max-model-len") + 1] == "2048"
     assert argv.index("--max-model-len") > argv.index("text")
 
@@ -758,6 +760,73 @@ def test_a_vision_folder_with_an_unreadable_architecture_gets_no_context_flag(
     spec = MISTRAL.role_spec(WorkerRole.VISION, None, None)
     argv = MISTRAL.launch_argv(spec, request(tmp_path, model_path=folder))
     assert "--max-model-len" not in argv
+
+
+_QWEN_TEXT = "Qwen3_5ForCausalLM"
+
+
+def _chat_folder_launch(tmp_path: Path, config: dict[str, Any]) -> list[str]:
+    folder = _vision_folder(tmp_path, config)
+    spec = MISTRAL.role_spec(WorkerRole.CHAT, None, None)
+    return MISTRAL.launch_argv(spec, request(tmp_path, model_path=folder))
+
+
+@pytest.mark.parametrize(("window", "flag"), [(262144, "4096"), (4096, "4096"), (512, "512")])
+def test_the_text_context_flag_never_exceeds_the_window_of_the_model(
+    window: int, flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    config = {"architectures": [_QWEN_TEXT], _WINDOW: window}
+    assert _flag(_chat_folder_launch(tmp_path, config)) == flag
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"architectures": ["LlamaForCausalLM"], _WINDOW: 8192},
+        {"architectures": ["Qwen2ForCausalLM"], _WINDOW: 32768},
+        {"architectures": [_QWEN], "text_config": {_WINDOW: 8192}},
+        {"architectures": [_QWEN_TEXT]},
+        {_WINDOW: 8192},
+    ],
+)
+def test_a_chat_folder_whose_loader_refuses_the_flag_gets_none(
+    config: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    assert _flag(_chat_folder_launch(tmp_path, config)) is None
+
+
+@pytest.mark.parametrize(
+    ("config", "pin", "meta"),
+    [
+        ({_WINDOW: 2048}, None, {"context_length": "2048"}),
+        ({"text_config": {_WINDOW: 4096}}, None, {"context_length": "4096"}),
+        ({_WINDOW: 32768}, 100_000, {"context_length": "32768"}),
+        ({_WINDOW: 32768}, 16000, None),
+        ({_WINDOW: 8192}, None, None),
+        ({"text_config": {_WINDOW: 262144}}, None, None),
+        ({"architectures": ["LlamaForCausalLM"]}, None, None),
+    ],
+)
+def test_the_chat_window_is_reported_only_when_it_lowers_the_context(
+    config: dict[str, Any],
+    pin: int | None,
+    meta: dict[str, str] | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cfg, "num_ctx", pin)
+    folder = _vision_folder(tmp_path, config)
+    assert role_meta(MISTRAL, WorkerRole.CHAT, folder) == meta
+
+
+def test_a_gguf_chat_model_and_a_vision_model_declare_no_window(tmp_path: Path) -> None:
+    folder = _vision_folder(tmp_path, {_WINDOW: 2048})
+    gguf = folder / "m.gguf"
+    gguf.write_bytes(b"GGUF")
+    assert role_meta(MISTRAL, WorkerRole.CHAT, gguf) is None
+    assert role_meta(MISTRAL, WorkerRole.VISION, folder) is None
 
 
 def _no_read() -> list[NvidiaCard]:

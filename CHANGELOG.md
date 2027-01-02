@@ -42,6 +42,12 @@ A SafeTensors, OpenVINO or XDNA model now runs on an installed engine that can l
 
 The name of a model from HuggingFace now shows no HTML tag and no image in either of the two kinds of Markdown reader that lilbee checks it with.
 
+A download by repository name no longer installs a vision projector or a DSpark drafter as a model. A repository that holds only such files is now refused. A file of this kind that an earlier version installed stays on your disk until you remove it. An installed projector is no longer offered or accepted as a chat model. A projector beside its own model works as before.
+
+Setting a model from Ollama, LM Studio or a hosted service now works when you type its name in another letter case, or with a space for a dash, and only one such name is listed. lilbee saves the name as it is listed, and setting the name that is already saved changes nothing. If your library was built under the old spelling and you switch to the listed one, lilbee asks for a rebuild.
+
+A model download that fails before it starts now says why: no connection, downloads switched off, the HTTP status that HuggingFace gave, or a proxy or sign-in page that changes its answers. Before, it mostly said that the file did not exist.
+
 When you add a folder that holds your lilbee library, lilbee now leaves its own files out of the index: the data folder, the engine folders, the `logs` and `shards` folders, `config.toml`, `state.toml` and `sync.turn.owner.json`. The letter case in which you typed their paths does not matter. Files of these that an earlier version indexed stay in the index. To take them out, run `lilbee rebuild`, or `lilbee remove` with their names.
 
 When an agent calls `ask` over MCP, the answer uses the memories of that agent and the ones you marked shared, and a memory that lilbee saves from it belongs to the agent.
@@ -49,6 +55,10 @@ When an agent calls `ask` over MCP, the answer uses the memories of that agent a
 An agent that gives no agent id can use the memory tools again. Before, `memory_remember`, `memory_recall`, `memory_list` and `memory_forget` ended with an error over MCP unless you set `LILBEE_AGENT_ID` or the agent sent `agent_id`. lilbee now files those memories under the name of the MCP client.
 
 Agents whose names differ in a sign, an accent or a letter of another alphabet no longer share new memories. Names made of words of English letters and digits still share them when they differ only in upper and lower case, or in the space, dot, hyphen or underscore between two words. Agents that give no name now have one set of memories together. They keep it between requests, and each of them can read and delete all of it. Each agent still finds its memories from an earlier version, and so does every other agent that shared them before. When an agent updates such a memory, lilbee stores the new one and keeps the old one too. To delete the old one, use `memory_forget`.
+
+SafeTensors text models now start as chat models on mistral.rs. Before, most of them failed with `max_model_len=... is not supported by this model loader`, on a CPU and on a GPU. A model that loads only as multimodal, such as Gemma 3, Gemma 4, Qwen VL or Llava, still does not start as a chat model there. lilbee now passes the context window only to a loader that takes it. It also reads the window from the `config.json` of the model, so a model with a small window is no longer planned with a larger one.
+
+The lists of memories are now complete. A memory that an agent stored as shared goes into your prompt, but `/memories`, `lilbee memory list` and `/api/memories` did not show it. They now show each one with the name of the agent, and you can delete it there. `lilbee memory list` also shows the whole id of each memory, which `lilbee memory remove` needs. In the HTTP API, each row of `/api/memories` now has an `owner` field, and `PATCH /api/memories/{id}` answers 409 when you try to change the sharing of a memory of an agent.
 
 A memory that you or an agent changes is no longer lost when lilbee cannot store the change, for example on a full disk, or stops at that moment. Before, lilbee deleted the old memory first.
 

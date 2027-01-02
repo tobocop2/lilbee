@@ -19,7 +19,7 @@ def is_safety_stripped(tags: Iterable[str]) -> bool:
 
 # A speculative-decoding helper (a drafter) drafts tokens for another model and cannot answer alone.
 _DRAFTER_GGUF_ARCHS = frozenset({"dflash", "dflash-draft", "eagle3", "gemma4_mtp"})
-_DRAFTER_GGUF_ARCH_SUFFIX = "-assistant"
+_DRAFTER_GGUF_ARCH_SUFFIXES = ("-assistant", "_draft")
 _HELPER_CLASS_PARTS = ("draft", "speculator", "eagle3")
 _HELPER_CLASS_SUFFIX = "assistantforcausallm"
 _HELPER_MODEL_TYPE_SUFFIX = "_assistant"
@@ -29,7 +29,7 @@ _NAME_SEPARATORS = re.compile(r"[-_.]+")
 
 def is_drafter_arch(architecture: str) -> bool:
     """True when a GGUF header's architecture is that of a drafter."""
-    return architecture in _DRAFTER_GGUF_ARCHS or architecture.endswith(_DRAFTER_GGUF_ARCH_SUFFIX)
+    return architecture in _DRAFTER_GGUF_ARCHS or architecture.endswith(_DRAFTER_GGUF_ARCH_SUFFIXES)
 
 
 def is_drafter_file(header: GgufHeader, filename: str) -> bool:
@@ -45,11 +45,11 @@ def is_drafter_file(header: GgufHeader, filename: str) -> bool:
     return split is None and 0 < header.tensor_count < header.block_count
 
 
-def drafter_refusal(ref: str) -> str:
-    """The reason an installed drafter takes no role."""
+def helper_refusal(ref: str) -> str:
+    """The reason an installed drafter or projector takes no role."""
     return (
-        f"Model '{ref}' is a drafter: it only speeds up another model and cannot "
-        "answer alone. Pick a full model."
+        f"Model '{ref}' is a helper file: it only speeds up another model or reads "
+        "images for it, and cannot answer alone. Pick a full model."
     )
 
 

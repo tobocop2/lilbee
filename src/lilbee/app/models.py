@@ -20,7 +20,7 @@ from lilbee.app.model_description import (
 from lilbee.app.model_facts import ModelFacts, model_facts
 from lilbee.app.services import get_services
 from lilbee.catalog.card_text import clean_line
-from lilbee.catalog.content import drafter_refusal
+from lilbee.catalog.content import helper_refusal
 from lilbee.catalog.refs import canonical_ref, is_bare_hf_repo, model_format, repo_key
 from lilbee.catalog.types import (
     DescriptionState,
@@ -740,7 +740,7 @@ def adopt_pulled_model(ref: str) -> RoleAdoption:
         return RoleAdoption()
     ref = installed.ref
     if installed.task is None:
-        return RoleAdoption(notice=drafter_refusal(ref))
+        return RoleAdoption(notice=helper_refusal(ref))
     field = empty_model_field(ModelTask(installed.task))
     if field is None:
         return RoleAdoption()

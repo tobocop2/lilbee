@@ -78,6 +78,7 @@ from lilbee.providers.model_ref import (
     listing_contains,
     matching_listed_ref,
     parse_model_ref,
+    sole_listed_ref,
 )
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
@@ -266,7 +267,7 @@ def _resolve_on_server(model: str, server: LocalServerSpec) -> str | None:
     names = get_services().provider.list_models(server=server)
     # A listed name can itself start with the prefix, so each one gets it.
     refs = {server.qualify(server.normalize_name(name)) for name in names}
-    return matching_listed_ref(model, refs)
+    return matching_listed_ref(model, refs) or sole_listed_ref(parse_model_ref(model), refs)
 
 
 def _resolve_native_or_hosted(model: str) -> str | None:
@@ -277,7 +278,21 @@ def _resolve_native_or_hosted(model: str) -> str | None:
         or _resolve_via_available_repo(model, available)
         or _resolve_via_parse(model, available)
         or _resolve_via_provider_key(model)
+        or _resolve_other_spelling(model, available)
     )
+
+
+def _resolve_other_spelling(model: str, available: set[str]) -> str | None:
+    """The listed form of a remote ref that only one listed name spells in another way."""
+    try:
+        parsed = parse_model_ref(model)
+    except ValueError:
+        return None
+    if not parsed.is_remote:
+        return None
+    prefix = model.partition("/")[0] + "/"
+    refs = {name if name.startswith(prefix) else prefix + name for name in available}
+    return sole_listed_ref(parsed, refs)
 
 
 def _resolve_via_provider_key(model: str) -> str | None:
@@ -334,13 +349,16 @@ def _require_model_for_task(model: str, expected: ModelTask, *, allow_empty: boo
     """
     if allow_empty and not model.strip():
         return ""
-    normalized = _require_model_available(model, TASK_ROLE[expected])
-    return validate_model_task_assignment(
-        _TASK_TO_FIELD[expected],
-        normalized,
+    field = _TASK_TO_FIELD[expected]
+    normalized = validate_model_task_assignment(
+        field,
+        _require_model_available(model, TASK_ROLE[expected]),
         allow_bypass=False,
         hf_client_for=lambda: get_services().hf_client,
     )
+    stored = str(getattr(cfg, field))
+    # A set of the stored name keeps its spelling, which the index records.
+    return stored if canonical_ref(model) == stored else normalized
 
 
 async def set_chat_model(model: str) -> SetModelResponse:

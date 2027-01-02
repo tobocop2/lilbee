@@ -160,7 +160,7 @@ class ModelManifest:
     hf_repo: str
     gguf_filename: str
     size_bytes: int  # primary (first-shard) blob size; validated against the blob on disk
-    task: ModelTask | None  # None: the GGUF header is a drafter's
+    task: ModelTask | None  # None: the GGUF header is a helper file's
     downloaded_at: str  # ISO 8601
     blob: str | None = None  # SHA-256 hex of the blob in the HF cache; None pre-install
     # A split GGUF has further shard blobs beyond ``blob``. ``total_size_bytes``
@@ -1069,7 +1069,8 @@ class ModelRegistry:
         path = self._manifest_backing_file(manifest)
         if path is None:
             return manifest
-        if is_drafter_file(local_header(path), path.name):
+        header = local_header(path)
+        if not header.is_model or is_drafter_file(header, path.name):
             manifest.task = None
             return manifest
         meta = gguf_meta.read_gguf_metadata(path, install=False) or {}

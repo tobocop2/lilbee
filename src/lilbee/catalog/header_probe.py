@@ -43,9 +43,10 @@ GGUF_ARCH_KEY = "general.architecture"
 GGUF_TYPE_KEY = "general.type"
 
 # ``general.type`` values that name something other than loadable model weights.
-# A file that omits the key predates it and counts as a model, so the check only
-# rejects a file whose header says outright that it is not one.
+# A file that omits the key counts as a model unless it is a projector by architecture.
 NON_MODEL_GGUF_TYPES = frozenset({"mmproj", "adapter", "imatrix"})
+# The architecture llama.cpp writes for a projector; many state no ``general.type`` that says so.
+_PROJECTOR_GGUF_ARCH = "clip"
 
 _PROBE_TIMEOUT_S = 10.0
 
@@ -67,7 +68,8 @@ class GgufHeader:
     @property
     def is_model(self) -> bool:
         """True unless the header says the file holds no model weights."""
-        return self.file_type not in NON_MODEL_GGUF_TYPES
+        projector = self.architecture == _PROJECTOR_GGUF_ARCH
+        return not projector and self.file_type not in NON_MODEL_GGUF_TYPES
 
 
 def hub_address_problem() -> str:

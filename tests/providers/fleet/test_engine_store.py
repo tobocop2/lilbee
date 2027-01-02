@@ -3701,3 +3701,68 @@ def test_an_install_without_room_for_the_unpacked_files_is_refused_first(
     assert str(refused.value).startswith("Not enough disk space for engine fx 1 (cpu): needs ")
     assert unpacked == []
     assert_no_build_or_copy(store.root)
+
+
+def _old_partial(store: EngineStore) -> Path:
+    """The kept download of an older pack in the slot of the next install."""
+    held = store.root / PARTIAL_DIR / "fx-cpu" / "0123456789abcdef"
+    held.mkdir(parents=True)
+    (held / "fx.tar.gz").write_bytes(b"old")
+    return held
+
+
+def _act_install(store: EngineStore, wheel: tuple[Path, str]) -> None:
+    path, sha = wheel
+    assert store.install_from_archive(pin(sha), path).is_dir()
+
+
+def _act_download(store: EngineStore, wheel: tuple[Path, str]) -> None:
+    path, sha = wheel
+    old = _old_partial(store)
+    assert store.ensure(pin(sha), lambda _lock, _held: path).is_dir()
+    assert not old.exists()
+
+
+def _act_sweep(store: EngineStore, wheel: tuple[Path, str]) -> None:
+    (store.root / ".download-held").mkdir(parents=True)
+    assert [p.name for p in store.sweep()] == [".download-held"]
+
+
+@pytest.mark.parametrize("act", [_act_install, _act_download, _act_sweep])
+def test_on_windows_the_store_leaves_a_lock_file_to_its_release(
+    act: Callable[[EngineStore, tuple[Path, str]], None],
+    store: EngineStore,
+    wheel: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Windows refuses to remove a file that another process has open."""
+    real = Path.unlink
+
+    def unlink(path: Path, missing_ok: bool = False) -> None:
+        if path.suffix == ".lock":
+            raise PermissionError(errno.EACCES, "in use by another process", str(path))
+        real(path, missing_ok=missing_ok)
+
+    windows = mock.Mock(platform="win32", version_info=sys.version_info)
+    monkeypatch.setattr(engine_store, "sys", windows)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    act(store, wheel)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX removes an open file")
+def test_an_open_lock_file_of_an_old_download_does_not_fail_the_install(
+    store: EngineStore, wheel: tuple[Path, str]
+) -> None:
+    old = _old_partial(store)
+    held_open = Path(f"{engine_store._partial_lock(store.root, old)}.lock")
+    held_open.parent.mkdir(parents=True, exist_ok=True)
+    with held_open.open("w", encoding="utf-8"):
+        path, sha = wheel
+        assert store.ensure(pin(sha), lambda _lock, _held: path).is_dir()
+    assert not old.exists()
+
+
+def test_removing_a_lock_file_that_is_gone_does_nothing(tmp_path: Path) -> None:
+    engine_store._unlink_lock_file(tmp_path / "fx")
+
+    assert list(tmp_path.iterdir()) == []

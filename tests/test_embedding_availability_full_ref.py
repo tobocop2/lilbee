@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui.screens.chat import ChatScreen
 from lilbee.cli.tui.widgets.model_bar import ChatModeToggle
 from lilbee.core.config import cfg
@@ -134,6 +135,7 @@ class TestEmbedderSite:
         [
             ("ollama/Nomic-Embed:v1", "nomic-embed:v1"),
             ("ollama/nomic embed:v1", "nomic-embed:v1"),
+            ("lm_studio/text-embedding-nomic-embed", "text-embedding-Nomic-Embed"),
         ],
     )
     def test_a_case_or_space_difference_still_reads_as_available(
@@ -141,6 +143,14 @@ class TestEmbedderSite:
     ) -> None:
         provider.list_models.return_value = [listed]
         assert is_model_available(stored, provider) is True
+
+    @pytest.mark.parametrize("name", ["shared:1b", "OnlyStudio"])
+    def test_a_name_with_no_server_prefix_is_not_available(
+        self, provider: MagicMock, name: str
+    ) -> None:
+        provider.list_models.return_value = [name]
+
+        assert is_model_available(name, provider) is False
 
     @pytest.mark.parametrize(
         ("ref", "held"),
@@ -245,9 +255,8 @@ class TestServerSelectionSite:
     @pytest.mark.parametrize(
         ("selected", "listed"),
         [
-            ("ollama/nomic embed:v1", "nomic-embed:v1"),
             ("ollama/acme", "acme/nomic-embed:v1"),
-            ("lm_studio/Nomic-Embed", "nomic-embed"),
+            ("lm_studio/Nomic-Embed", "nomic-embed-2"),
         ],
     )
     def test_a_name_the_server_does_not_hold_is_refused(
@@ -264,6 +273,7 @@ class TestServerSelectionSite:
             ("ollama/TEAM-MODEL:V1", "ollama/Team-Model:V1"),
             ("lm_studio/TEAM-MODEL:V1", "lm_studio/TEAM-MODEL:V1"),
             ("lm_studio/OnlyStudio", "lm_studio/OnlyStudio"),
+            ("lm_studio/Team-Model:V1", "lm_studio/TEAM-MODEL:V1"),
         ],
     )
     def test_the_spelling_comes_from_the_server_of_the_ref(
@@ -275,7 +285,7 @@ class TestServerSelectionSite:
 
     @pytest.mark.parametrize(
         "selected",
-        ["ollama/onlystudio", "ollama/OnlyStudio", "lm_studio/Team-Model:V1"],
+        ["ollama/onlystudio", "ollama/OnlyStudio"],
     )
     def test_a_name_that_only_the_other_server_holds_is_refused(
         self, monkeypatch: pytest.MonkeyPatch, two_servers: MagicMock, selected: str
@@ -298,3 +308,86 @@ class TestServerSelectionSite:
         self._services(monkeypatch, LOCAL_ONLY)
         with pytest.raises(ValueError, match=r"Model 'ollama/embed:v1' is not available"):
             handlers._require_model_available(REMOTE)
+
+    @pytest.mark.parametrize(
+        ("selected", "listed", "stored"),
+        [
+            (
+                "lm_studio/text-embedding-nomic-embed",
+                ["text-embedding-Nomic-Embed"],
+                "lm_studio/text-embedding-Nomic-Embed",
+            ),
+            ("lm_studio/only studio", ["Only-Studio"], "lm_studio/Only-Studio"),
+            ("ollama/nomic embed:v1", ["nomic-embed:v1"], "ollama/nomic-embed:v1"),
+            ("ollama/nomic embed", ["nomic-embed"], "ollama/nomic-embed:latest"),
+            ("lm_studio/Embed", ["embed", "Embed"], "lm_studio/Embed"),
+        ],
+    )
+    def test_one_listed_name_in_another_spelling_is_accepted_as_listed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        selected: str,
+        listed: list[str],
+        stored: str,
+    ) -> None:
+        self._services(monkeypatch, listed)
+
+        assert handlers._require_model_available(selected) == stored
+
+    def test_two_listed_names_in_other_spellings_are_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._services(monkeypatch, ["embed", "Embed"])
+
+        with pytest.raises(ValueError, match="is not available"):
+            handlers._require_model_available("lm_studio/EMBED")
+
+    @pytest.mark.parametrize(
+        ("key", "stored"), [("", "openai/gpt-4o"), ("sk-test", "openai/GPT-4o")]
+    )
+    def test_a_hosted_name_takes_the_listed_spelling_only_without_a_key(
+        self, monkeypatch: pytest.MonkeyPatch, key: str, stored: str
+    ) -> None:
+        monkeypatch.setattr(cfg, "openai_api_key", key)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        self._services(monkeypatch, ["gpt-4o"])
+
+        assert handlers._require_model_available("openai/GPT-4o") == stored
+
+    @pytest.mark.parametrize(
+        ("typed", "listed", "stored"),
+        [
+            ("lm_studio/OpenAI/GPT-OSS-20B", "openai/gpt-oss-20b", "lm_studio/openai/gpt-oss-20b"),
+            (
+                "openrouter/Meta-Llama/Llama-3",
+                "meta-llama/llama-3",
+                "openrouter/meta-llama/llama-3",
+            ),
+            ("openai/GPT-4o", "openai/gpt-4o", "openai/gpt-4o"),
+        ],
+    )
+    def test_a_name_with_a_slash_in_another_spelling_is_accepted_as_listed(
+        self, monkeypatch: pytest.MonkeyPatch, typed: str, listed: str, stored: str
+    ) -> None:
+        for field in ("openai_api_key", "openrouter_api_key"):
+            monkeypatch.setattr(cfg, field, "")
+        for variable in ("OPENAI_API_KEY", "OPENROUTER_API_KEY"):
+            monkeypatch.delenv(variable, raising=False)
+        self._services(monkeypatch, [listed])
+
+        assert handlers._require_model_available(typed) == stored
+
+    @pytest.mark.parametrize(
+        ("selected", "written"),
+        [
+            ("lm_studio/text-embedding-nomic-embed", "lm_studio/text-embedding-nomic-embed"),
+            ("lm_studio/TEXT-embedding-nomic-embed", "lm_studio/text-embedding-Nomic-Embed"),
+        ],
+    )
+    def test_a_set_of_the_stored_name_keeps_its_spelling(
+        self, monkeypatch: pytest.MonkeyPatch, selected: str, written: str
+    ) -> None:
+        monkeypatch.setattr(cfg, "embedding_model", "lm_studio/text-embedding-nomic-embed")
+        self._services(monkeypatch, ["text-embedding-Nomic-Embed"])
+
+        assert handlers._require_model_for_task(selected, ModelTask.EMBEDDING) == written

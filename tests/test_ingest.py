@@ -3436,6 +3436,47 @@ class TestFanoutReadsTheCorpusHeldRecords:
         assert "Could not hold 1 failed file(s) out of the next sync" in caplog.text
 
 
+@mock.patch(
+    "lilbee.data.extract.xberg.aextract_document",
+    new_callable=mock.AsyncMock,
+    return_value=_make_xberg_result(),
+)
+class TestAServerEmbedderSetInAnotherCase:
+    async def test_the_library_answers_searches_and_takes_a_new_file(
+        self, mock_extract_file, isolated_env, monkeypatch
+    ):
+        """A library built while the server listed the stored spelling needs no rebuild."""
+        from lilbee.data.ingest import sync
+        from lilbee.data.store import Store
+        from lilbee.providers.base import ChatResult, FinishReason
+        from lilbee.retrieval.embedder import Embedder
+        from tests.conftest import make_mock_services
+
+        configured = "lm_studio/text-embedding-nomic-embed"
+        monkeypatch.setattr(cfg, "embedding_model", configured)
+        provider = make_mock_services().provider
+        provider.list_models.return_value = ["text-embedding-nomic-embed"]
+        provider.embed_token_cap.return_value = None
+        provider.embed.side_effect = lambda texts, **_: [[0.1] * cfg.embedding_dim for _ in texts]
+        provider.chat.return_value = ChatResult(
+            text="The kiwi is green.", tool_calls=(), finish_reason=FinishReason.STOP
+        )
+        services = make_mock_services(
+            provider=provider, store=Store(cfg), embedder=Embedder(cfg, provider)
+        )
+        svc_mod.set_services(services)
+        (isolated_env / "kiwi.txt").write_text("The kiwi is green.", encoding="utf-8")
+        assert (await sync()).added == ["kiwi.txt"]
+
+        provider.list_models.return_value = ["text-embedding-Nomic-Embed"]
+        (isolated_env / "mango.txt").write_text("The mango is sweet.", encoding="utf-8")
+
+        assert (await sync()).added == ["mango.txt"]
+        assert services.searcher.search("kiwi")
+        assert "The kiwi is green." in services.searcher.ask_raw("what is a kiwi?").answer
+        assert cfg.embedding_model == configured
+
+
 class TestStatusExposesTheIndexEmbedder:
     """A client can tell a stale index from the configured model before the
     first search refuses it."""

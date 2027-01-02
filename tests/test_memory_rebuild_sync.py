@@ -13,7 +13,7 @@ from lilbee.data.store import (
     MemoryRow,
     MemorySource,
     Store,
-    local_owner_predicate,
+    owned_predicate,
 )
 from tests.conftest import make_mock_services
 
@@ -49,7 +49,7 @@ async def test_force_rebuild_preserves_and_reembeds_memory(tmp_path):
             )
         )
         await sync(force_rebuild=True, quiet=True)
-        memories = store.get_memories(owner_predicate=local_owner_predicate())
+        memories = store.get_memories(owner_predicate=owned_predicate(LOCAL_OWNER))
         assert [m.text for m in memories] == ["kept"]
         assert memories[0].vector == new_vector.tolist()
         embedder.embed_batch.assert_called_once_with(["kept"])

@@ -7,7 +7,7 @@ lilbee.config or lilbee.models to avoid circular imports.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -214,6 +214,14 @@ def _folded(name: str) -> str:
     return name.lower().replace(" ", "-")
 
 
+def _name_rule(ref: ProviderModelRef, *, fold: bool) -> Callable[[str], str]:
+    """The form in which the server of *ref* compares a bare model name."""
+    spec = local_server_for_key(ref.provider)
+    own_key = spec.name_key if spec else str
+    key = _folded if fold else str
+    return lambda name: key(own_key(name))
+
+
 def listing_contains(ref: ProviderModelRef, listed: Iterable[str], *, fold: bool) -> bool:
     """True when *listed* holds the model *ref* names, matched by its full reference.
 
@@ -227,9 +235,19 @@ def listing_contains(ref: ProviderModelRef, listed: Iterable[str], *, fold: bool
         return True
     if not ref.is_remote:
         return False
-    spec = local_server_for_key(ref.provider)
-    own_key = spec.name_key if spec else str
-    return key(own_key(ref.name)) in {key(own_key(entry)) for entry in entries}
+    rule = _name_rule(ref, fold=fold)
+    return rule(ref.name) in {rule(entry) for entry in entries}
+
+
+def sole_listed_ref(ref: ProviderModelRef, refs: Iterable[str]) -> str | None:
+    """The one of *refs* that names the model of *ref* in any spelling.
+
+    *refs* carry the prefix of *ref*. None when no name matches, or when more than one does.
+    """
+    prefix = ref.raw.partition("/")[0] + "/"
+    rule = _name_rule(ref, fold=True)
+    found = {held for held in refs if rule(held.removeprefix(prefix)) == rule(ref.name)}
+    return found.pop() if len(found) == 1 else None
 
 
 def matching_listed_ref(ref: str, refs: Collection[str]) -> str | None:
