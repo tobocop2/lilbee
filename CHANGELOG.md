@@ -14,6 +14,8 @@ Only you can change the two system prompts of lilbee now, `rag_system_prompt` an
 
 Agents now have their own key to the lilbee server. It opens the lilbee tools at `/mcp`, the models at `/v1` and the health check, and each other route answers it with 403. Your key, which `lilbee token` prints, opens everything as before. `lilbee launch` and `lilbee agent-config` hand agents their own key, and `lilbee token --agent` prints it. After the update, stop a running server and start it again. Paste a config block that you saved by hand again after that.
 
+When lilbee does not serve a chat model because its context window is too small, the log no longer also says that the model will still load.
+
 Sync is much faster with a fast embedder, for example on a GPU. Before, each request to a model read the installed engines from disk several times, which took about half of a sync. 0.6.900rc1 to rc3 have this fault.
 
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".

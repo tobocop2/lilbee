@@ -5961,7 +5961,6 @@ def _planned_launches(
         unified_budget=admission_budget,
         capacity=capacity,
     )
-    _log_placement_findings(placement, model_refs)
     _log_roles_left_unpinned(placement, by_index, engines)
     for inp in inputs:
         if not inp.size_known:
@@ -5983,6 +5982,9 @@ def _planned_launches(
     unlaunched = {**placement.role_refusals, **canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(full_text(reason))
+    # A refused role does not load, so it is not also said to load with a shortfall.
+    tight = {r: n for r, n in placement.tight_roles.items() if r not in unlaunched}
+    _log_placement_findings(replace(placement, tight_roles=tight), model_refs)
     launched = {launch.role for launch in launches}
     _warn_spilled_roles(placement, launched, model_refs, engines, devices)
     cpu = _cpu_roles(spec)

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import KvCacheType
 from lilbee.providers.fleet import devices as devices_module
@@ -842,8 +843,10 @@ class TestEngineIdentityIsItsName:
                 engines={WorkerRole.CHAT: chat, WorkerRole.EMBED: embed}
             )
         assert {launch.role for launch in plan.launches} == {WorkerRole.EMBED}
+        # Placed tight, then refused for its window, so it is not said to load.
+        assert "token context" in full_text(plan.refused_roles[WorkerRole.CHAT])
         assert "does not fit" not in _warnings(caplog)
-        assert f"Memory is tight for the chat model {cfg.chat_model}:" in _warnings(caplog)
+        assert "Memory is tight" not in _warnings(caplog)
 
 
 class TestOneEngineKeepsTheBaseRule:
@@ -855,8 +858,9 @@ class TestOneEngineKeepsTheBaseRule:
         with caplog.at_level(logging.WARNING, logger=_PLANNING_LOG):
             plan = planning.plan_all_launches(engines=engines_for_all_roles(chat))
         assert {launch.role for launch in plan.launches} == {WorkerRole.EMBED}
+        assert "token context" in full_text(plan.refused_roles[WorkerRole.CHAT])
         assert "does not fit" not in _warnings(caplog)
-        assert f"Memory is tight for the chat model {cfg.chat_model}:" in _warnings(caplog)
+        assert "Memory is tight for the chat model" not in _warnings(caplog)
         assert "(engine-a)" not in _warnings(caplog)
 
     def test_one_engine_on_unified_memory_names_no_engine_when_a_role_does_not_fit(

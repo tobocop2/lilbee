@@ -1,0 +1,97 @@
+"""The plan, the launch and the view of one chat model give one answer on its cards."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from lilbee.core.config import cfg
+from lilbee.providers.fleet import planning
+from lilbee.providers.fleet.devices import FleetDevice
+from lilbee.providers.fleet.engines.base import MemoryEstimate
+from lilbee.providers.roles import WorkerRole
+from tests._fleet_engines import CardEngine, Role, prepare_host
+
+GIB = 1 << 30
+# The cache of one token: 3 GiB at the target window of 24576 tokens.
+_TOKEN_BYTES = 128 * 1024
+_TARGET = 24576
+
+
+class _WindowEngine(CardEngine):
+    """A card engine whose footprint grows with the window, as a real cache does."""
+
+    fits = False
+
+    def estimate_memory(self, request) -> MemoryEstimate:
+        size = self._sizes[request.model_path.name] + request.ctx * request.slots * _TOKEN_BYTES
+        ratio = request.tensor_split or (1,)
+        shares = tuple(size * part // sum(ratio) for part in ratio)
+        return MemoryEstimate(
+            kind=self.memory_kind,
+            device_bytes=size,
+            host_bytes=0,
+            shared_bytes=size,
+            per_device=shares,
+            per_device_shared=shares,
+        )
+
+    def model_meta(self, path: Path):
+        return {"architecture": "fakearch", "context_length": "32768"}
+
+    def supports_fit_target(self, binary: Path) -> bool:
+        return self.fits
+
+
+@pytest.fixture(autouse=True)
+def _no_plan_snapshot() -> Iterator[None]:
+    planning.clear_plan_probe()
+    yield
+    planning.clear_plan_probe()
+
+
+def _card(total_gib: float, free_gib: float | None = None, index: int = 0) -> FleetDevice:
+    free = total_gib if free_gib is None else free_gib
+    return FleetDevice("CUDA", index, f"gpu{index}", int(total_gib * GIB), int(free * GIB))
+
+
+def _engine(
+    monkeypatch, tmp_path: Path, chat_gib: float, *cards: FleetDevice, fits: bool = False
+) -> _WindowEngine:
+    roles = (Role(WorkerRole.CHAT, chat_gib),)
+    prepare_host(monkeypatch, tmp_path, roles, 128 * GIB)
+    monkeypatch.setattr(cfg, "gpu_memory_fraction", 0.75)
+    monkeypatch.setattr(cfg, "chat_n_ctx_target", _TARGET)
+    engine = _WindowEngine("window", tmp_path / "server", roles, list(cards), spans=True)
+    engine.fits = fits
+    return engine
+
+
+def _plan(engine: _WindowEngine) -> planning.FleetPlan:
+    return planning.plan_all_launches(engines=dict.fromkeys(WorkerRole, engine))
+
+
+def _view(engine: _WindowEngine) -> planning.ResolvedPlacement:
+    return planning.resolve_placement_plan(
+        None, engines=dict.fromkeys(WorkerRole, engine), fall_back_to_auto=True
+    )
+
+
+def _chat(plan: planning.FleetPlan):
+    return next(launch for launch in plan.launches if launch.role is WorkerRole.CHAT)
+
+
+def _tight_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "Memory is tight" in r.getMessage()]
+
+
+def test_a_refused_chat_is_not_also_said_to_load(monkeypatch, tmp_path, caplog) -> None:
+    engine = _engine(monkeypatch, tmp_path, 23.5, _card(24))
+    with caplog.at_level(logging.WARNING):
+        plan = _plan(engine)
+    assert "will not be served" in plan.refused_roles[WorkerRole.CHAT]
+    assert _tight_lines(caplog) == []
+
