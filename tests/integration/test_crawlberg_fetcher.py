@@ -271,9 +271,10 @@ LATE_DELAY_MS = 100
 LATER_DELAY_MS = 600
 LATER_WAIT_MS = 1000
 LATEST_DELAY_MS = 6000
-# A page timeout and a wait that alone outlasts two page timeouts.
-LONG_WAIT_TIMEOUT_S = 3
-LONG_WAIT_MS = 6300
+# A wait that alone outlasts two page timeouts. A load past the page timeout skips the wait,
+# so the timeout leaves room for a slow runner.
+LONG_WAIT_TIMEOUT_S = 10
+LONG_WAIT_MS = 20_300
 HIDDEN_NEXT_PAGE = "/hidden/next"
 COOKIE_START = "/cookie/"
 COOKIE_NEED = "/cookie/need"
@@ -1614,6 +1615,7 @@ class TestBrowserLaunch:
         cfg.crawl_browser_extra_wait_ms = Config().crawl_browser_extra_wait_ms
         _assert_late_text(self._crawl(site.url(LATE_PAGE), depth=1), 2, kept=True)
 
+    @pytest.mark.timeout(120)  # the wait alone is 20 s
     def test_a_wait_near_the_fetch_deadline_still_saves_the_page(self, site):
         cfg.crawl_timeout = LONG_WAIT_TIMEOUT_S
         cfg.crawl_browser_extra_wait_ms = LONG_WAIT_MS
