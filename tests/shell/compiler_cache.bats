@@ -75,6 +75,16 @@ in_build() {  # line...
   [ "$status" -eq 7 ]
 }
 
+@test "a failed download warns and the build goes on without the cache" {
+  export SCCACHE_DIR="${BATS_TEST_TMPDIR}/cache"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "curl $*" >> "${CALLS}"' 'exit 22' > "${BIN}/curl"
+  in_build use_compiler_cache 'echo "built with ${RUSTC_WRAPPER:-no wrapper} ${CMAKE_C_COMPILER_LAUNCHER:-no launcher}"'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::cannot download sccache"* ]]
+  [[ "$output" == *"built with no wrapper no launcher"* ]]
+  ! grep -qE '^(sha256sum|tar|sccache) ' "${CALLS}"
+}
+
 @test "a download that fails its digest stops the build" {
   export SCCACHE_DIR="${BATS_TEST_TMPDIR}/cache"
   printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "${BIN}/sha256sum"

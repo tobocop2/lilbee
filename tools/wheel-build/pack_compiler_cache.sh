@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The compiler cache of the Linux pack builds, which SCCACHE_DIR turns on. Source this file.
 #
-# sccache keys each object on the preprocessed source, the arguments and the compiler binary, so an object of another
-# commit, backend or build image is not reused. Its preprocessor cache mode skips the preprocessor and misses a header
-# that appears earlier on the include path, so it is off.
+# sccache reuses an object when the source it hashes, the arguments and the compiler are equal, also across commits
+# and build images. Its preprocessor cache mode skips the preprocessor and misses a header that appears earlier on the
+# include path, so it is off.
 
 SCCACHE_VERSION=0.23.0
 SCCACHE_SHA256=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb
@@ -22,12 +22,15 @@ cached_docker_run() {
 }
 
 # In a build container, put sccache in front of every compiler of CMake and Cargo. It prints its counts at the exit of
-# the build and leaves the cache to OWNER.
+# the build and leaves the cache to OWNER. A failed download leaves the build without the cache.
 use_compiler_cache() {
   [ -n "${SCCACHE_DIR:-}" ] || return 0
   local name="sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl"
-  curl --retry 5 --retry-all-errors -fsSL -o "/tmp/${name}.tar.gz" \
-    "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${name}.tar.gz"
+  if ! curl --retry 5 --retry-all-errors -fsSL -o "/tmp/${name}.tar.gz" \
+    "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${name}.tar.gz"; then
+    echo "::warning::cannot download sccache ${SCCACHE_VERSION}: the build runs without the compiler cache"
+    return 0
+  fi
   echo "${SCCACHE_SHA256}  /tmp/${name}.tar.gz" | sha256sum -c -
   tar -xzf "/tmp/${name}.tar.gz" -C /tmp
   export PATH="/tmp/${name}:${PATH}"
