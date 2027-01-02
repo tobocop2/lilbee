@@ -12,6 +12,7 @@ from lilbee.app.services import get_services
 from lilbee.app.titles import stored_web_titles
 from lilbee.core.client_text import for_client
 from lilbee.data.store import DOCUMENTS_PAGE_DEFAULT, failed_pages
+from lilbee.server.handlers.threads import to_thread_unbroken
 from lilbee.server.models import (
     DocumentInfo,
     DocumentListResponse,
@@ -78,7 +79,8 @@ async def delete_documents(names: list[str]) -> DocumentRemoveResponse:
     # Deletes store rows and takes the wiki build mutex to drop the removed
     # documents from the browse index, so it cannot run on the event loop: a
     # build in flight holds that mutex for the length of the whole run.
-    result = await asyncio.to_thread(remove_documents_durably, names)
+    # A stop of the server cancels the request; the answer still says what was removed.
+    result = await to_thread_unbroken(partial(remove_documents_durably, names), keep_cancel=False)
     return DocumentRemoveResponse(removed=result.removed, not_found=result.not_found)
 
 

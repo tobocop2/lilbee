@@ -41,6 +41,11 @@ log = logging.getLogger(__name__)
 
 # Default timeout (seconds) for acquiring the write lock
 LOCK_TIMEOUT = 30.0
+# Seconds an exit with a deadline of its own waits for the library writes still in work.
+EXIT_WRITE_LIMIT_S = 60.0
+_WRITE_CUT = "A library write did not end in %.0f s, so lilbee exits now. Run the command again."
+# Seconds an exit waits for the warning of a cut write to be written.
+_CUT_WARNING_WAIT_S = 1.0
 # Grace (seconds) for a dying predecessor to release the server lock during a
 # restart handoff before a new `lilbee serve` gives up. This budgets the PROMPT
 # path only: a predecessor whose llama-swaps honor SIGTERM releases well inside
@@ -191,17 +196,21 @@ class _WriteMutex:
         """True while the mutex is held."""
         return self._lock.locked()
 
-    def close(self) -> None:
+    def close(self, deadline: float | None = None) -> bool:
         """Let no other write begin, then wait for the one that another live thread has in work.
 
         A signal that raised in a writer can leave the mutex held with no live writer.
+        False when that write is still in work at *deadline*, a ``time.monotonic`` value.
         """
         self._closed = True
         while not self._leaked and not self._lock.acquire(timeout=_WRITER_CHECK_S):
             writer = self._writer
             if writer is None:
-                return
+                return True
             self._leaked = writer is threading.current_thread() or not writer.is_alive()
+            if not self._leaked and _past(deadline):
+                return False
+        return True
 
 
 # In-process write mutex: serializes writers within the same process
@@ -233,13 +242,19 @@ class _Changes:
             self._threads.discard(threading.current_thread())
             self._ended.notify_all()
 
-    def close(self) -> None:
-        """Let no other change begin, then wait for those of the other live threads."""
+    def close(self, deadline: float | None = None) -> bool:
+        """Let no other change begin, then wait for those of the other live threads.
+
+        False when one is still in work at *deadline*, a ``time.monotonic`` value.
+        """
         with self._ended:
             self._closed = True
             current = threading.current_thread()
             while any(t is not current and t.is_alive() for t in self._threads):
+                if _past(deadline):
+                    return False
                 self._ended.wait(_WRITER_CHECK_S)
+            return True
 
 
 class _ThreadChange(threading.local):
@@ -255,6 +270,10 @@ class _ThreadChange(threading.local):
 _changes = _Changes()
 _thread_change = _ThreadChange()
 _CRAWL_PAGES_LOCK_NAME = "crawl_pages.lock"
+
+
+def _past(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
 
 
 def _lock_path(lancedb_dir: Path | None) -> Path:
@@ -889,15 +908,32 @@ def _take_file(flock: FileLock, seconds: float) -> bool:
     return True
 
 
-def finish_writes_for_exit() -> None:
+def finish_writes_for_exit(timeout: float | None = None) -> bool:
     """Wait for each library write that a live thread has in work, and let no other begin.
 
     It is for a process that ends next: the locks stay closed. The crawl lock and the
-    changes close first, because their holders can still take the write lock.
+    changes close first, because their holders can still take the write lock. False when
+    a write is still in work after *timeout* seconds; None waits without a limit.
     """
-    _crawl_pages_mutex.close()
-    _changes.close()
-    _write_mutex.close()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    # A list, so each one closes also after an earlier one ran out of time.
+    ended = [
+        _crawl_pages_mutex.close(deadline),
+        _changes.close(deadline),
+        _write_mutex.close(deadline),
+    ]
+    return all(ended)
+
+
+def finish_writes_at_a_deadline() -> None:
+    """``finish_writes_for_exit`` for an exit that must end: a write past the limit is cut."""
+    if not finish_writes_for_exit(EXIT_WRITE_LIMIT_S):
+        # A full stderr that nobody reads blocks the log call, and the exit must not wait on it.
+        warn = threading.Thread(
+            target=log.warning, args=(_WRITE_CUT, EXIT_WRITE_LIMIT_S), daemon=True
+        )
+        warn.start()
+        warn.join(_CUT_WARNING_WAIT_S)
 
 
 @contextmanager

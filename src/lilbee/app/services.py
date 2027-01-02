@@ -44,6 +44,7 @@ from lilbee.runtime.asyncio_loop import hold_exit, watch_main_runs
 from lilbee.runtime.cancellation import INTERRUPTED_EXIT_STATUS
 from lilbee.runtime.exit_removals import exit_removals
 from lilbee.runtime.lock import (
+    finish_writes_at_a_deadline,
     finish_writes_for_exit,
     give_up_unstarted_changes,
     wait_for_changes_again,
@@ -1301,6 +1302,8 @@ def exit_if_opens_remain(status: int) -> None:
     if wait_for_opens(0.0):
         return
     reset_services_on_exit()
+    with _interrupt_force_quits():
+        finish_writes_at_a_deadline()
     _exit_now(status, _OPEN_EXIT_NOTE)
 
 
