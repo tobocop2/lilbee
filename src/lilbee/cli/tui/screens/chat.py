@@ -65,12 +65,13 @@ from lilbee.app.settings_map import SETTINGS_MAP, SettingDef
 from lilbee.app.themes import DARK_THEMES
 from lilbee.app.version import get_version
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.app import LilbeeApp, TypeAheadKey, apply_active_model
+from lilbee.cli.tui.app import LilbeeApp, TypeAheadKey, apply_active_model, with_listed_ref
 from lilbee.cli.tui.command_registry import (
     ANALYZE_OFF_ARG,
     ANALYZE_REPORT_ARG,
     runs_while_streaming,
 )
+from lilbee.cli.tui.engine_install_flow import download_reloads
 from lilbee.cli.tui.log_routing import tui_log_path
 from lilbee.cli.tui.screens.analyze_report import open_report, start_analysis
 from lilbee.cli.tui.screens.chat_helpers import (
@@ -474,9 +475,6 @@ class ChatScreen(Screen[None]):
     # submit handler and disables the input so the user can't fire a prompt into a
     # half-loaded fleet; cleared when the swap worker finishes (or fails).
     swapping_model: reactive[bool] = reactive(False)
-    # True while a placement apply/clear reloads the fleet (from the Fleet drawer);
-    # holds chat submissions so they don't race the reload.
-    reloading_placement: reactive[bool] = reactive(False)
     # The first engine load of the session: loading holds prompts (commands still run),
     # failed shows the failure until the next prompt restarts the engine. Never set again
     # after the first load, so an idle unload or a remote model leaves the box alone.
@@ -594,7 +592,6 @@ class ChatScreen(Screen[None]):
         # Which conversation _history holds; bumped under _history_lock whenever
         # it is replaced, so a turn's late fold can tell it no longer applies.
         self._conversation_generation = 0
-        self._placement_reloads = 0  # placement changes that hold submissions
         # The saved session this conversation persists to. None until the first
         # user turn creates one; reset to None on /clear so the next turn opens a
         # fresh session.
@@ -700,6 +697,7 @@ class ChatScreen(Screen[None]):
         # the app on the catalog and the user navigated here without a model.
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
         self.watch(self.app, "embedding_is_ready", self._on_embedding_ready_changed, init=True)
+        self.watch(self.app, "fleet_changing", self._on_fleet_changing, init=True)
         self._begin_first_engine_load()
 
     def _begin_first_engine_load(self) -> None:
@@ -1010,7 +1008,7 @@ class ChatScreen(Screen[None]):
         if self.swapping_model:
             self.notify(msg.CHAT_MODEL_SWITCHING, severity="warning", timeout=3)
             return True
-        if self.reloading_placement:
+        if self.app.fleet_changing:
             self.notify(msg.FLEET_RELOADING, severity="warning", timeout=3)
             return True
         if self.streaming and not runs_while_streaming(self._slash_name(text)):
@@ -1229,6 +1227,8 @@ class ChatScreen(Screen[None]):
         """Toast each source the add skipped, and a warning when nothing reached the corpus."""
         for name in reg_result.name_taken:
             call_from_thread(self, self.notify, msg.CMD_ADD_NAME_TAKEN.format(name=name))
+        for reason in reg_result.refused:
+            call_from_thread(self, self.notify, reason, severity="warning", markup=False)
         if reg_result.tracked:
             call_from_thread(
                 self, self.notify, msg.CMD_ADD_TRACKED.format(names=", ".join(reg_result.tracked))
@@ -2025,6 +2025,9 @@ class ChatScreen(Screen[None]):
 
     def _save_and_echo(self, key: str, defn: SettingDef, parsed: object) -> None:
         """Save *parsed*, then echo it. A failed write toasts in set_setting and echoes nothing."""
+        with_listed_ref(self.app, key, parsed, partial(self._write_and_echo, key, defn))
+
+    def _write_and_echo(self, key: str, defn: SettingDef, parsed: object) -> None:
         if not self.app.set_setting(key, parsed):
             return
         shown = _set_echo(key, parsed, secret=defn.secret, show_stored=defn.type in (bool, list))
@@ -2319,12 +2322,16 @@ class ChatScreen(Screen[None]):
             return
         if not get_services().registry.is_installed(model_ref):
             return
+        # Such a download applies its engine to this model when it ends.
+        if download_reloads(self.app, model_ref):
+            return
         offer_missing_engine(
             self.app,
             "chat_model",
             model_ref,
             partial(self._keep_restored_engine, model_ref),
             failure_hint=None,
+            reloads=model_ref,
         )
 
     @work(thread=True, exit_on_error=False)
@@ -2363,6 +2370,11 @@ class ChatScreen(Screen[None]):
         self._chat_log.scroll_end(animate=False)
         return session
 
+    def _restore_chat_model(self, model_ref: str) -> None:
+        """Set the checked chat model of a reopened conversation."""
+        if apply_active_model(self.app, "chat_model", model_ref) is not None:
+            self.app.model_picks.set_at_once("chat_model")
+
     def _restore_session_model(self, model_ref: str) -> None:
         """Switch to the session's chat model if it is still installed.
 
@@ -2374,8 +2386,7 @@ class ChatScreen(Screen[None]):
         if not model_ref or model_ref == cfg.chat_model:
             return
         if get_services().registry.is_installed(model_ref) or _served_by_added_server(model_ref):
-            if apply_active_model(self.app, "chat_model", model_ref) is not None:
-                self.app.model_picks.set_at_once("chat_model")
+            with_listed_ref(self.app, "chat_model", model_ref, self._restore_chat_model)
         else:
             self.notify(
                 msg.SESSIONS_MODEL_UNAVAILABLE.format(model=model_ref, current=cfg.chat_model),
@@ -3118,7 +3129,7 @@ class ChatScreen(Screen[None]):
         longer mounted.
         """
         no_model = not self.app.chat_is_ready
-        busy = self.swapping_model or self.reloading_placement
+        busy = self.swapping_model or self.app.fleet_changing
         with contextlib.suppress(NoMatches):
             inp = self._chat_input
             inp.disabled = busy
@@ -3130,7 +3141,7 @@ class ChatScreen(Screen[None]):
                 inp.placeholder = msg.CHAT_INPUT_SWITCHING.format(
                     name=display_label_for_ref(cfg.chat_model)
                 )
-            elif self.reloading_placement:
+            elif self.app.fleet_changing:
                 inp.placeholder = msg.CHAT_INPUT_RELOADING
             elif self.engine_load is _EngineLoad.LOADING:
                 inp.placeholder = msg.CHAT_INPUT_ENGINE_LOADING
@@ -3144,21 +3155,17 @@ class ChatScreen(Screen[None]):
     def watch_swapping_model(self, swapping: bool) -> None:
         self._apply_input_busy_state()
 
-    def watch_reloading_placement(self, reloading: bool) -> None:
-        self._apply_input_busy_state()
-
     def watch_engine_load(self, load: _EngineLoad) -> None:
         self._apply_input_busy_state()
 
-    def on_fleet_body_placement_reloading(self, event: FleetBody.PlacementReloading) -> None:
-        """Hold chat submissions while the Fleet drawer reloads the fleet.
+    def _on_fleet_changing(self, changing: bool) -> None:
+        """Hold chat submissions while a placement change rebuilds the fleet.
 
-        When the drawer gives the focus back to its own control at the end, the
-        input does not take it first.
+        A Fleet drawer that gives the focus back to its own control keeps the
+        input from taking it first.
         """
-        self._placement_reloads += 1 if event.active else -1
-        self.set_reactive(ChatScreen.reloading_placement, self._placement_reloads > 0)
-        self._apply_input_busy_state(refocus=not event.restores_focus)
+        restores = any(body.restores_focus for body in self.query(FleetBody))
+        self._apply_input_busy_state(refocus=not restores)
 
     @work(thread=True, name=_MODEL_SWAP_WORKER, exit_on_error=False)
     def _reload_chat_model_worker(self) -> None:

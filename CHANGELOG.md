@@ -2,13 +2,49 @@
 
 ## Unreleased
 
+When a vision model repeats a short line on a scanned page, such as an empty table row, lilbee now stops the reply at the 50th identical line in a row and keeps the text before it. A short line has fewer than 8 characters. Before, the reply ran to the output token limit and the page was lost. Longer lines still stop at the 8th. A page that has 50 identical short lines in a row loses the text from the 50th line on. When lilbee cuts a page, it logs a warning that names the file and the page.
+
+With the default settings, a sync now works out the chunk size once, not twice, for each text, Markdown and PDF file. This saves some lookups on the disk. The time a sync takes does not change.
+
+A restart of a model server no longer happens twice when the old server answers too late. This could happen when the new server got the network port of the old one.
+
+lilbee keeps its own files, such as its data folder and `config.toml`, out of your library. When you add one, it tells you that the file belongs to lilbee.
+
+Only you can change the two system prompts of lilbee now, `rag_system_prompt` and `general_system_prompt`. An agent can read them, and it cannot set or reset them over MCP. You set them in the app, with `lilbee settings set`, in `config.toml` or over the HTTP API.
+
+Agents now have their own key to the lilbee server. It opens the lilbee tools at `/mcp`, the models at `/v1` and the health check, and each other route answers it with 403. Your key, which `lilbee token` prints, opens everything as before. `lilbee launch` and `lilbee agent-config` hand agents their own key, and `lilbee token --agent` prints it. After the update, stop a running server and start it again. Paste a config block that you saved by hand again after that.
+
+While lilbee runs its models and another program holds graphics memory, the Fleet screen now shows the same memory warning that the start of the models logs. Before, the screen showed a smaller shortfall or none.
+
+When lilbee starts its models, and on the Fleet screen while they run, it no longer says "Memory is tight" for a chat model that fits your graphics card at the context window that it starts with. When memory is short, the figure now counts that window.
+
+When a chat model is larger than your graphics cards, lilbee now records for each card no more than the card holds, and shares the record by card size.
+
+When lilbee does not serve a chat model because its context window is too small, the log no longer also says that the model will still load.
+
+Chat is now held for each change that you make in the Fleet tab or in the Fleet drawer over any view. Before, only a change in the drawer over Chat held it, and a question that you sent during another change met a fleet that was being rebuilt. The Fleet screen also refuses a second change while one runs, keeps the `rebuilding fleet…` status until the end, and then shows the new placement.
+
 Sync is much faster with a fast embedder, for example on a GPU. Before, each request to a model read the installed engines from disk several times, which took about half of a sync. 0.6.900rc1 to rc3 have this fault.
+
+A saved chat with an answer that the Markdown reader cannot parse now opens, and shows that answer as plain text. Before, the terminal app closed.
+
+A question about an engine download now stays on top until you answer it. The keys for the sessions and Fleet drawers, the command palette and sync wait for the answer. A chat that you open again during a download that applies the engine to its model no longer asks a second time.
+
+A quit right after you send a message now ends the app cleanly. Before, it could end with a mount error.
 
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".
 
 When you open a saved chat whose model needs an engine that is not installed, lilbee now asks to download it, and a pick of that model asks too. This also covers a model whose saved engine you removed: a download of that model from the catalog now asks for the engine first, and it does not download the model if you refuse. Before, lilbee set the model and offered nothing.
 
 With the Python library, a model that you set on a `Lilbee` instance now takes effect at its next call. A change that you make during a sync takes effect when the sync ends. Before, lilbee kept the earlier embedding model loaded, so a rebuild or a sync on that instance ended with an error until you made a new instance.
+
+With `HTTP_PROXY` or `ALL_PROXY` set, chat and embedding requests to Ollama or LM Studio at `localhost` or a loopback address no longer go through the proxy. A server on another computer still uses it.
+
+A search or a question on a library that you cannot write to now works when no engine runs. There, `memory add`, `chat` and `serve` say that the library cannot be written, and `engine stop` still stops the shared engine. Before, these commands ended with a traceback or a permission error.
+
+An error that stops `lilbee` or `lilbee chat` from starting now stays on the screen. Before, the start animation could erase it.
+
+The help of `mcp_sessions_enabled` and the guide now say that all MCP agents share the saved sessions. The guide also says that memory recall over MCP returns facts and no preferences.
 
 A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
 
@@ -54,6 +90,10 @@ The name of a model from HuggingFace now shows no HTML tag and no image in eithe
 
 A download by repository name no longer installs a vision projector or a DSpark drafter as a model. A repository that holds only such files is now refused. A file of this kind that an earlier version installed stays on your disk until you remove it. An installed projector is no longer offered or accepted as a chat model. A projector beside its own model works as before.
 
+When the embedding model that you set from another server is not available, lilbee now says so. `status`, the health check, the status screen, search, and a sync that has files to read name the model and a step that works, and `lilbee use-embedder` takes a server model. Two spellings of one Ollama model no longer ask for a rebuild.
+
+Setting a model from another server now asks that server, whichever way you set it while lilbee runs. A model that you set together with its API key is saved as you typed it, and a value in the environment or in `config.toml` asks nothing. An agent over MCP and `/set` in the app now refuse a name that a local or added server does not list, and a hosted model whose API key is not set, as the HTTP API already did. A hosted model with a working key, and a model from a server that you added, no longer count as missing.
+
 Setting a model from Ollama, LM Studio or a hosted service now works when you type its name in another letter case, or with a space for a dash, and only one such name is listed. lilbee saves the name as it is listed, and setting the name that is already saved changes nothing. If your library was built under the old spelling and you switch to the listed one, lilbee asks for a rebuild.
 
 A model download that fails before it starts now says why: no connection, downloads switched off, the HTTP status that HuggingFace gave, or a proxy or sign-in page that changes its answers. Before, it mostly said that the file did not exist.
@@ -66,7 +106,7 @@ An agent that gives no agent id can use the memory tools again. Before, `memory_
 
 Agents whose names differ in a sign, an accent or a letter of another alphabet no longer share new memories. Names made of words of English letters and digits still share them when they differ only in upper and lower case, or in the space, dot, hyphen or underscore between two words. Agents that give no name now have one set of memories together. They keep it between requests, and each of them can read and delete all of it. Each agent still finds its memories from an earlier version, and so does every other agent that shared them before. When an agent updates such a memory, lilbee stores the new one and keeps the old one too. To delete the old one, use `memory_forget`.
 
-SafeTensors text models now start as chat models on mistral.rs. Before, most of them failed with `max_model_len=... is not supported by this model loader`, on a CPU and on a GPU. A model that loads only as multimodal, such as Gemma 3, Gemma 4, Qwen VL or Llava, still does not start as a chat model there. lilbee now passes the context window only to a loader that takes it. It also reads the window from the `config.json` of the model, so a model with a small window is no longer planned with a larger one.
+SafeTensors text models now start as chat models on mistral.rs. Before, most of them failed with `max_model_len=... is not supported by this model loader`, on a CPU and on a GPU. Models that load only as multimodal, such as Gemma 3, Gemma 4, Qwen VL or Llava, no longer fail with `Unsupported Hugging Face Transformers -CausalLM model class`, because the engine now picks their loader. lilbee now passes the context window only to a loader that takes it. It also reads the window from the `config.json` of the model, so a model with a small window is no longer planned with a larger one.
 
 The lists of memories are now complete. A memory that an agent stored as shared goes into your prompt, but `/memories`, `lilbee memory list` and `/api/memories` did not show it. They now show each one with the name of the agent, and you can delete it there. `lilbee memory list` also shows the whole id of each memory, which `lilbee memory remove` needs. In the HTTP API, each row of `/api/memories` now has an `owner` field, and `PATCH /api/memories/{id}` answers 409 when you try to change the sharing of a memory of an agent.
 

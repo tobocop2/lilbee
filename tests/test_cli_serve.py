@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 from conftest import clean_env
 from lilbee.cli import app
-from lilbee.cli.launchers.server import _TERMINATE_GRACE_S
+from lilbee.cli.launchers.server import _TERMINATE_GRACE_S, OLDER_SERVER
 from lilbee.core.config import cfg
 from lilbee.server.auth import server_json_path
 
@@ -104,6 +104,27 @@ class TestTokenCommand:
         data = json.loads(result.output)
         assert "error" in data
         assert "Could not read server.json" in data["error"]
+
+    @pytest.mark.parametrize(("flags", "key"), [([], "person-key"), (["--agent"], "agent-key")])
+    def test_each_caller_has_its_own_key(self, flags, key):
+        keys = {"token": "person-key", "agent_token": "agent-key"}
+        server_json_path().write_text(json.dumps(keys), encoding="utf-8")
+
+        plain = runner.invoke(app, ["token", *flags])
+        as_json = runner.invoke(app, ["--json", "token", *flags])
+
+        assert (plain.exit_code, plain.output) == (0, f"{key}\n")
+        assert json.loads(as_json.output) == {"token": key}
+
+    def test_an_older_server_has_no_key_for_agents(self):
+        server_json_path().write_text(json.dumps({"token": "person-key"}), encoding="utf-8")
+
+        plain = runner.invoke(app, ["token", "--agent"])
+        as_json = runner.invoke(app, ["--json", "token", "--agent"])
+
+        assert (plain.exit_code, plain.output) == (1, f"{OLDER_SERVER}\n")
+        assert as_json.exit_code == 1
+        assert json.loads(as_json.output) == {"error": OLDER_SERVER}
 
     def test_missing_token_key_returns_empty(self):
         path = server_json_path()

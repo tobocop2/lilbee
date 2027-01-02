@@ -1086,6 +1086,10 @@ def _sleep_unless(stop: CancelSignal, seconds: float) -> None:
 _CLIENT_SERIALS = itertools.count(1)
 
 
+# The request extension that holds the serial of the client that sent the request.
+_SENDER_EXTENSION = "lilbee_sender"
+
+
 class LlamaServerClient:
     """Calls one llama-server's OpenAI surface. Tracks in-flight requests so the
     fleet router can pick the least-busy replica."""
@@ -1154,6 +1158,8 @@ class LlamaServerClient:
             ),
             trust_env=False,
         )
+        hooks = self._http.event_hooks
+        self._http.event_hooks = {**hooks, "request": [*hooks["request"], self._stamp]}
         self._timeout = timeout
         # Set by close: an abortable chat ends once its client closes.
         self._closing = threading.Event()
@@ -1237,8 +1243,18 @@ class LlamaServerClient:
         return self._profile
 
     def sent(self, request: httpx.Request) -> bool:
-        """Whether *request* went to this client's server."""
-        return str(request.url).startswith(f"{self._base}/")
+        """Whether this client sent *request*.
+
+        A URL does not name a client: a new server can get the port of the server it replaces.
+        """
+        return request.extensions.get(_SENDER_EXTENSION) == self.serial
+
+    def _stamp(self, request: httpx.Request) -> None:
+        """Mark *request* as sent by this client; httpx calls this for each redirect too."""
+        request.extensions[_SENDER_EXTENSION] = self.serial
+
+    async def _stamp_async(self, request: httpx.Request) -> None:
+        self._stamp(request)
 
     @property
     def healthy(self) -> bool:
@@ -1675,6 +1691,7 @@ class LlamaServerClient:
             verify=_LOOPBACK_SSL_CONTEXT,
             transport=self._async_transport,
             trust_env=False,
+            event_hooks={"request": [self._stamp_async]},
         )
 
     async def _post_until_closed(self, path: str, body: Mapping[str, Any]) -> None:

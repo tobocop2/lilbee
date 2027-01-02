@@ -22,6 +22,7 @@ from lilbee.core.config import (
     SOURCES_TABLE,
     active_config,
 )
+from lilbee.core.config.defaults import STORE_DIR_NAME
 from lilbee.data.ingest.discovery import discover_dir, file_hash
 
 from .core import Store
@@ -42,7 +43,6 @@ SOURCE_TYPE = "source_type"
 UPDATED_AT = "updated_at"
 UNWRITTEN_HASH = ""
 IDENTITY_FIELDS = ("embedding_model", "embedding_dim", "schema_version", CHUNK_SETTINGS_COLUMN)
-STORE_DIR_NAME = "lancedb"
 WORK_DIR_FORMAT = ".{name}.merge"
 BATCH_ROWS = 10_000
 MISSING_SHOWN = 5

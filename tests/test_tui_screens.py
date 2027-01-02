@@ -71,6 +71,7 @@ from lilbee.wiki.stats import BuildStats
 from tests import _tui_screen_fixtures as _fixtures
 from tests._async_wait import (
     comes,
+    laid_out,
     wait_for_pull_check,
     wait_for_turn_end,
     wait_for_widget,
@@ -2622,18 +2623,14 @@ async def test_apply_model_change_ignores_reentry_while_swapping():
 
 
 async def test_placement_reload_holds_submit_then_releases():
-    """While the Fleet drawer reloads placement, a chat submit is held (not a 429),
-    and it's released once the reload finishes."""
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
+    """While a placement change rebuilds the fleet, a chat submit is held (not a 429),
+    and it's released once the change ends."""
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as _pilot:
         screen = app.screen
-        screen.on_fleet_body_placement_reloading(FleetBody.PlacementReloading(True))
-        assert screen.reloading_placement is True
+        app.fleet_changing = True
         assert screen._reject_submit_when_busy() is True  # held, not sent to a warming fleet
-        screen.on_fleet_body_placement_reloading(FleetBody.PlacementReloading(False))
-        assert screen.reloading_placement is False
+        app.fleet_changing = False
         assert screen._reject_submit_when_busy() is False  # released once the reload finished
 
 
@@ -3312,8 +3309,19 @@ async def _start_turn(pilot, screen):
 
 async def _grow_answer(pilot, widget, paragraphs: int):
     """Render *paragraphs* more of the answer, as a stream's flushes do."""
+    from textual.containers import VerticalScroll
+
+    log = widget.screen.query_one("#chat-log", VerticalScroll)
+    before = log.virtual_size.height
     widget._last_md_update = 0.0
     widget.append_content("\n\n".join(f"line {i}" for i in range(paragraphs)))
+
+    def shown() -> bool:
+        # The draw parses on a thread and mounts in batches, and the screen lays out later still.
+        drawn = widget._drawing is None and not widget._draw_wanted
+        return drawn and log.virtual_size.height >= before + paragraphs
+
+    assert await wait_until(pilot, shown, timeout=30), (before, log.virtual_size.height)
     await _settle(pilot)
 
 
@@ -8634,6 +8642,15 @@ async def test_chat_action_complete_next():
             assert inp.value == "/help"
 
 
+async def _prompt_focused(pilot, screen) -> None:
+    """Wait for the screen's own first focus, which lands only after its first layout."""
+    prompt = screen.query_one("#chat-input")
+    await laid_out(pilot, prompt)
+    assert await wait_until(pilot, lambda: pilot.app.focused is prompt, timeout=10), (
+        "the prompt never got focus"
+    )
+
+
 async def test_chat_action_complete_next_noop_when_input_unfocused():
     """Ctrl+N must not move focus when the input is not focused."""
     from lilbee.cli.tui.widgets.model_bar import ModelPickerButton
@@ -8642,8 +8659,8 @@ async def test_chat_action_complete_next_noop_when_input_unfocused():
     cfg.embedding_model = TEST_EMBED_REF
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause()
         screen = app.screen
+        await _prompt_focused(pilot, screen)
         chat_btn = screen.query_one("#model-pick-chat", ModelPickerButton)
         chat_btn.focus()
         assert await wait_until(pilot, lambda: app.focused is chat_btn), (
@@ -8920,9 +8937,11 @@ async def test_chat_tab_cycles_through_all_four_model_buttons():
     cfg.embedding_model = TEST_EMBED_REF
     app = ChatTestApp()
     async with app.run_test(size=(160, 40)) as pilot:
-        await pilot.pause()
         screen = app.screen
-        screen.query_one("#model-pick-chat", ModelPickerButton).focus()
+        await _prompt_focused(pilot, screen)
+        first = await laid_out(pilot, screen.query_one("#model-pick-chat", ModelPickerButton))
+        first.focus()
+        assert await wait_until(pilot, lambda: app.focused is first, timeout=10)
         for next_id in ("model-pick-embed", "model-pick-vision", "model-pick-rerank"):
             target = screen.query_one(f"#{next_id}", ModelPickerButton)
             await pilot.press("tab")
@@ -9767,7 +9786,10 @@ class TestWikiSearchFillsTheSidebar:
 
             screen = app.screen
             tree = screen.query_one("#wiki-page-list", Tree)
-            assert {m.WIKI_INDEX_LABEL, m.WIKI_LOG_LABEL} <= set(_laid_out_leaves(tree))
+            shortcuts = {m.WIKI_INDEX_LABEL, m.WIKI_LOG_LABEL}
+            # The tree has no lines in view until the screen lays it out.
+            await wait_until(pilot, lambda: shortcuts <= set(_laid_out_leaves(tree)), timeout=10)
+            assert shortcuts <= set(_laid_out_leaves(tree))
 
             await _apply_wiki_filter(screen, pilot, "brake", "summaries/clutch-overview")
             labels = _laid_out_leaves(tree)
@@ -9797,8 +9819,15 @@ class TestWikiSearchFillsTheSidebar:
 
             screen = app.screen
             tree = screen.query_one("#wiki-page-list", Tree)
+            # A tree refuses a scroll until it has its height and its scrollbar.
+            assert await wait_until(
+                pilot,
+                lambda: tree.allow_vertical_scroll and tree.max_scroll_y >= 120,
+                timeout=10,
+            )
             tree.scroll_to(y=120, animate=False)
-            await pilot.pause()
+            # The tree applies the scroll only after its next refresh.
+            await wait_until(pilot, lambda: tree.scroll_offset.y > 0, timeout=10)
             assert tree.scroll_offset.y > 0
 
             # "Page 1" keeps 1, 10-19 and 100-199: still taller than the sidebar.
@@ -15635,8 +15664,10 @@ async def test_i_returns_to_insert_even_when_the_pill_has_focus():
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = app.screen
+        await _prompt_focused(pilot, screen)
         screen.action_enter_normal_mode()
         await pilot.pause()
+        await laid_out(pilot, screen.query(ModelPickerButton).first())
         screen.query(ModelPickerButton).first().focus()
         assert await wait_until(
             pilot, lambda: app.focused is screen.query(ModelPickerButton).first()
@@ -15712,11 +15743,11 @@ async def test_input_reason_says_reloading_during_a_placement_change():
     app = ChatTestApp()
     async with app.run_test(size=(120, 40)) as pilot:
         screen = app.screen
-        screen.reloading_placement = True
+        app.fleet_changing = True
         await pilot.pause()
         assert screen._chat_input.disabled is True
         assert screen._chat_input.placeholder == msg.CHAT_INPUT_RELOADING
-        screen.reloading_placement = False
+        app.fleet_changing = False
         await pilot.pause()
         assert screen._chat_input.placeholder == msg.CHAT_INPUT_PLACEHOLDER_DEFAULT
 

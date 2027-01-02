@@ -1,4 +1,4 @@
-"""Which callers can set a setting that names a path, a program or an address."""
+"""Which callers can set a path, a program, an address or a system prompt."""
 
 from __future__ import annotations
 
@@ -36,6 +36,8 @@ CLIENT_VALUES: dict[str, str] = {
     "lm_studio_base_url": ADDRESS,
     "release_check_url": ADDRESS,
     "crawl_login_host": "other.example",
+    "rag_system_prompt": "Answer in French.",
+    "general_system_prompt": "Answer in French.",
 }
 # Set at the computer that runs lilbee: the CLI, the TUI, the environment and config.toml.
 HOST_VALUES: dict[str, Any] = {
@@ -47,7 +49,7 @@ GUARDED_VALUES = {**CLIENT_VALUES, **HOST_VALUES}
 # `lilbee add` and `lilbee remove` maintain linked_roots; no surface lists it.
 UNLISTED = "linked_roots"
 
-# Writable settings that take free text or a list and name no path, program or address.
+# Writable settings that take free text or a list and that an agent can set.
 PLAIN_SETTINGS = frozenset(
     {
         "anthropic_api_key",
@@ -60,7 +62,6 @@ PLAIN_SETTINGS = frozenset(
         "deepseek_api_key",
         "force_ocr_pages",
         "gemini_api_key",
-        "general_system_prompt",
         "gpu_devices",
         "hf_token",
         "lilbee_name",
@@ -70,7 +71,6 @@ PLAIN_SETTINGS = frozenset(
         "openai_api_key",
         "openrouter_api_key",
         "placement",
-        "rag_system_prompt",
         "reranker_prompt",
         "theme",
         "wiki_entity_batch_prompt",

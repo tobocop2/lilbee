@@ -61,6 +61,7 @@ from lilbee.providers.base import (
     prompt_token_budget,
     reply_of,
 )
+from lilbee.providers.cut_pages import note_cut_page
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import FLAG_MMPROJ
 from lilbee.providers.fleet.binary import engine_pin, installed_llama_server
@@ -167,6 +168,7 @@ from lilbee.runtime.engine_lock import (
     request_keep_warm,
     withdraw_keep_warm,
 )
+from lilbee.runtime.lock import WRITE_REFUSED_ERRNOS, library_not_writable
 
 log = logging.getLogger(__name__)
 
@@ -275,9 +277,11 @@ _VISION_GATEWAY_RETRIES = 18
 _VISION_REPEAT_PENALTY = 1.1
 _VISION_REPEAT_LAST_N = 64
 # A page that repeats one line this many times in a row has looped (a blank ruled page
-# repeats one empty table row to the token cap); shorter lines are never counted.
+# repeats one empty table row to the token cap). A short line needs more copies, because
+# a real column of values repeats one.
 _VISION_REPEAT_LINES = 8
-_VISION_REPEAT_LINE_MIN_CHARS = 8
+_VISION_REPEAT_SHORT_LINES = 50
+_VISION_REPEAT_SHORT_LINE_CHARS = 8
 # How often a waiter blocked on full replicas re-polls their health: an
 # unhealthy replica re-admits itself by cool-down expiry, which notifies nobody.
 _DISPATCH_HEALTH_RECHECK_S = 0.5
@@ -1592,15 +1596,18 @@ def _vision_call(
         "repeat_last_n": _VISION_REPEAT_LAST_N,
     }
     deadline_s = timeout if timeout and timeout > 0 else None
+    guard = RepeatedLineGuard(
+        run_length=_VISION_REPEAT_LINES,
+        short_run_length=_VISION_REPEAT_SHORT_LINES,
+        short_line_chars=_VISION_REPEAT_SHORT_LINE_CHARS,
+    )
     try:
         result = client.chat_abortable(
             messages,
             options=options,
             deadline_s=deadline_s,
             cancel=cancel,
-            repeat_guard=RepeatedLineGuard(
-                run_length=_VISION_REPEAT_LINES, min_chars=_VISION_REPEAT_LINE_MIN_CHARS
-            ),
+            repeat_guard=guard,
         )
     except ChatDeadlineError:
         raise for_client(
@@ -1613,7 +1620,10 @@ def _vision_call(
         # on the transport error that cut it, as one cut before a frame does.
         cause = exc.__cause__
         raise (cause if isinstance(cause, httpx.TransportError) else exc) from None
-    return ocr_page_text(result)
+    text = ocr_page_text(result)
+    if guard.cut_at is not None:
+        note_cut_page(text)
+    return text
 
 
 def _ocr_dispatch(
@@ -1849,6 +1859,11 @@ def _demanded_chat_ctx(
     target = planning.pinned_or_target_chat_ctx()
     split = any(len(launch.est_vram_by_device) > 1 for launch in chat_launches)
     return target if split else min(target, planned)
+
+
+def _stopped_in_library(exc: OSError, private: Path) -> bool:
+    """Whether *exc* names a file in the data folder that holds the *private* engine dir."""
+    return exc.filename is not None and Path(exc.filename).is_relative_to(private.parent)
 
 
 def _can_build_engine(wanted: set[tuple[WorkerRole, str]], engine: EngineAdapter) -> bool:
@@ -2177,6 +2192,12 @@ class FleetProvider:
 
         return EngineBook(active_config()).adapters()
 
+    def _engine_for(self, role: WorkerRole) -> EngineAdapter:
+        """The adapter of *role* now, from the engine book; raises when no engine loads it."""
+        from lilbee.app.engine_choice import EngineBook
+
+        return EngineBook(active_config()).for_role(role).adapter
+
     def _engine_of(self, launch: InstanceLaunch) -> EngineAdapter:
         """The engine *launch* was planned with; the book answers only for a record with none.
 
@@ -2460,10 +2481,28 @@ class FleetProvider:
                 ENGINE_DIR_ENV,
             )
         # The machine slot is out; use this config root's private engine dir.
-        return (
-            self._acquire_in_dir(private, pin, demand, overflow_dir=None, wait_until=wait_until)
-            or False
-        )
+        try:
+            return (
+                self._acquire_in_dir(private, pin, demand, overflow_dir=None, wait_until=wait_until)
+                or False
+            )
+        except OSError as exc:
+            if not _stopped_in_library(exc, private) or exc.errno not in WRITE_REFUSED_ERRNOS:
+                raise
+            raise library_not_writable(
+                active_config().lancedb_dir, exc, name_the_file=True
+            ) from exc
+
+    def _bind_private(self, private: Path, pin: str, demand: _EngineDemand) -> bool | None:
+        """Bind a fleet in the private dir; a library that cannot be written holds none."""
+        try:
+            with build_lock(private):
+                return self._bind_held_dir(private, pin, demand)
+        except OSError as exc:
+            if not _stopped_in_library(exc, private):
+                raise
+            log.debug("Not looking for a private engine in %s: %s", private, exc)
+            return False
 
     def _acquire_in_dir(
         self,
@@ -2564,16 +2603,13 @@ class FleetProvider:
                 if may_wait and _owner_owes_the_file(states):
                     return _SlotOwed(states)
                 return self._serve_beside_live(engine_dir, overflow_dir, pin, demand, states)
-            if overflow_dir is not None:
-                # Lock order: the slot's build lock, then the private dir's. No
-                # path takes the slot's build lock while it holds a private one.
-                with build_lock(overflow_dir):
-                    bound_private = self._bind_held_dir(overflow_dir, pin, demand)
-                if bound_private:
-                    # No live user holds the slot, so its engine is stopped, as
-                    # before a build, and its weights do not stay beside the private fleet.
-                    _clear_engine_dir(engine_dir)
-                    return True
+            # Lock order: the slot's build lock, then the private dir's. No
+            # path takes the slot's build lock while it holds a private one.
+            if overflow_dir is not None and self._bind_private(overflow_dir, pin, demand):
+                # No live user holds the slot, so its engine is stopped, as
+                # before a build, and its weights do not stay beside the private fleet.
+                _clear_engine_dir(engine_dir)
+                return True
             if not _can_build_engine(wanted, self._host_engine()):
                 return False
             # No live user holds this dir now: reap dead leftovers and stop any
@@ -3680,8 +3716,8 @@ class FleetProvider:
                 return min(known) if known else None
             return launches[0].token_cap
         try:
-            engine = self._engines()[WorkerRole.EMBED]
-        except (ProviderError, KeyError):
+            engine = self._engine_for(WorkerRole.EMBED)
+        except ProviderError:
             return None
         if engine.request_profile(WorkerRole.EMBED).input_limit_path is not None:
             return None
@@ -3690,8 +3726,8 @@ class FleetProvider:
     def embed_train_window(self) -> int | None:
         """The embedding model's window from its metadata; None when it cannot be read."""
         try:
-            engine = self._engines()[WorkerRole.EMBED]
-        except (ProviderError, KeyError):
+            engine = self._engine_for(WorkerRole.EMBED)
+        except ProviderError:
             return None
         return planning.embed_model_window(active_config().embedding_model, engine=engine)
 

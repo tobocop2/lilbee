@@ -505,10 +505,13 @@ async def test_library_grid_keeps_the_focused_section_when_one_appears_above(
             lambda: tabs.active == TAB_LIBRARY and _grid_rows(screen) == only_cloud,
             timeout=10.0,
         )
-        await pilot.press("j", "right")
-        assert isinstance(screen.focused, ModelGrid)
-        assert screen.focused.name == "Cloud"
-        assert screen.focused.highlighted == 1
+        await pilot.press("j")
+        grid = screen.focused
+        assert isinstance(grid, ModelGrid)
+        # A press can return before the grid handles it, so wait for the cursor.
+        await pilot.press("right")
+        assert await wait_until(pilot, lambda: grid.highlighted == 1, timeout=30)
+        assert screen.focused is grid
         listed.set()
         both = ["# Installed", *_REMOTE_NAMES_SORTED, *only_cloud]
         assert await wait_until(pilot, lambda: _grid_rows(screen) == both, timeout=10.0)

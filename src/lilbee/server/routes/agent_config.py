@@ -26,7 +26,7 @@ async def agent_config_index_route() -> AgentConfigIndexResponse:
 
 @get("/api/agent-config/{client:str}", opt={NO_LIBRARY_KEY: True})
 async def agent_config_route(client: FromPath[str], request: Request) -> AgentConfigResponse:
-    """One client's paste-ready config, carrying this server's URL and current token."""
+    """One client's paste-ready config, carrying this server's URL and key for agents."""
     try:
         parsed = parse_agent_client(client)
     except ValueError as exc:

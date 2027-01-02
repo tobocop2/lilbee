@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import httpx
 
 from gen_engine_pins import pack_version, read_pins
+from github_api import github_headers
 
 _ROOT = Path(__file__).resolve().parents[1]
 _PACKS_REPO = "tobocop2/lilbee-engine-packs"
@@ -28,9 +28,7 @@ PACKS: dict[str, tuple[str, str]] = {
 
 def published_assets() -> set[str]:
     """The name of every asset of every published release of the packs repository."""
-    headers = {"User-Agent": "lilbee"}
-    if token := os.environ.get("GH_TOKEN"):
-        headers["Authorization"] = f"Bearer {token}"
+    headers = github_headers()
     url = f"https://api.github.com/repos/{_PACKS_REPO}/releases?per_page=100"
     names: set[str] = set()
     while url:

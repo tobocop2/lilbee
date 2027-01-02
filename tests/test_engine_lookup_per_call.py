@@ -26,6 +26,7 @@ from lilbee.providers.fleet.engines.base import EngineName
 from lilbee.providers.fleet.engines.choice import ADAPTERS, NoEngineError
 from lilbee.providers.fleet.engines.host_gate import PASS, HostGate
 from lilbee.providers.fleet.host_caps import HostCaps
+from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.retrieval import canary_probe
@@ -112,6 +113,14 @@ def _by_status() -> object:
     return serving.role_serving(WorkerRole.EMBED, cfg.embedding_model)
 
 
+def _by_embed_window() -> object:
+    return FleetProvider().embed_train_window()
+
+
+def _by_embed_cap() -> object:
+    return FleetProvider().embed_token_cap()
+
+
 @contextlib.contextmanager
 def _folder_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[Counter[str]]:
     """Count the folder listings under the engines folder, by folder."""
@@ -152,7 +161,10 @@ def test_an_embed_call_reads_each_folder_once_with_a_second_engine(
     assert max(reads.values()) == 1
 
 
-@pytest.mark.parametrize("ask", [_by_request, _by_book, _by_state, _by_canary, _by_status])
+@pytest.mark.parametrize(
+    "ask",
+    [_by_request, _by_book, _by_state, _by_canary, _by_status, _by_embed_window, _by_embed_cap],
+)
 def test_one_role_reads_no_model_of_another_role(
     monkeypatch: pytest.MonkeyPatch, second: _SecondEngine, ask: Callable[[], object]
 ) -> None:

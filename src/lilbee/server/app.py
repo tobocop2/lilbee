@@ -46,7 +46,13 @@ from lilbee.runtime.lock import LibraryRefusedError
 from lilbee.runtime.progress import LibraryUpgradeEvent
 from lilbee.server.anthropic_api.errors import anthropic_error_body, anthropic_error_type
 from lilbee.server.anthropic_api.routes import anthropic_router
-from lilbee.server.auth import BEARER_SCHEME, AuthMiddleware, GuardSchemaPlugin, session_manager
+from lilbee.server.auth import (
+    BEARER_SCHEME,
+    AuthMiddleware,
+    GuardSchemaPlugin,
+    refuse_agents,
+    session_manager,
+)
 from lilbee.server.chat_completions_api.errors import (
     CompletionsErrorCode,
     completions_error_body,
@@ -532,6 +538,7 @@ def create_app() -> Litestar:
         logging_config=None,
         type_encoders=TYPE_ENCODERS,
         middleware=[DefineMiddleware(AuthMiddleware), _LibraryOpenWait(), _ConfigFileReload()],
+        guards=[refuse_agents],
         exception_handlers={
             HTTPException: _json_error_response,
             ValidationException: _validation_error_response,

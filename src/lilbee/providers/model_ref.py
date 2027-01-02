@@ -250,6 +250,16 @@ def sole_listed_ref(ref: ProviderModelRef, refs: Iterable[str]) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
+def same_server_model(ref: str, other: str) -> bool:
+    """Whether two refs are spellings of one model of the same local server."""
+    prefix, _, name = ref.partition("/")
+    other_prefix, _, other_name = other.partition("/")
+    spec = local_server_for_key(prefix)
+    if spec is None or other_prefix != prefix or routes_to_native_model(ref):
+        return False
+    return spec.name_key(name) == spec.name_key(other_name)
+
+
 def matching_listed_ref(ref: str, refs: Collection[str]) -> str | None:
     """The one of *refs* that names the model of *ref*, the exact string first.
 

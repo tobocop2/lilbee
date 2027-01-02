@@ -138,7 +138,7 @@ async def test_the_keys_of_the_embedding_step_lead_from_the_chat_box_to_the_embe
         (
             "gone/model",
             "'gone/model' is not available: ",
-            "pull it, or set a different embedding_model.",
+            "pull it, or add its server again, or set a different embedding_model.",
         ),
     ],
 )

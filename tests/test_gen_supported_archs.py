@@ -24,8 +24,9 @@ def _load(path: Path) -> ModuleType:
 
 @pytest.fixture(scope="module")
 def tool() -> ModuleType:
-    # The tool imports the pin reader from the tools folder, as a script run does.
+    # The tool imports its helpers from the tools folder, as a script run does.
     _load(TOOL.with_name("gen_engine_pins.py"))
+    _load(TOOL.with_name("github_api.py"))
     return _load(TOOL)
 
 
@@ -174,3 +175,45 @@ def test_a_history_that_cannot_be_counted_stops_the_generator(
     _answers(tool, monkeypatch, "")
     with pytest.raises(SystemExit, match="cannot count"):
         tool.base_build("owner/llama.cpp", "memory-20000101-000000", "def456")
+
+
+@pytest.mark.parametrize(("token", "sent"), [("secret", "Bearer secret"), ("", None)])
+def test_each_api_request_carries_the_token_of_the_environment(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch, token: str, sent: str | None
+) -> None:
+    seen: dict[str, str | None] = {}
+
+    def get(url: str, *, headers: dict[str, str], **_kwargs: object) -> httpx.Response:
+        seen[url] = headers.get("Authorization")
+        request = httpx.Request("GET", url)
+        if "/compare/" in url:
+            body = {"merge_base_commit": {"sha": "abc123"}}
+            return httpx.Response(200, json=body, request=request)
+        if "/commits/" in url:
+            return httpx.Response(200, json={"sha": "def456"}, request=request)
+        link = '<https://api.github.com/x?page=7>; rel="last"'
+        return httpx.Response(200, json=[], headers={"Link": link}, request=request)
+
+    monkeypatch.setattr(tool.httpx, "get", get)
+    monkeypatch.setenv("GH_TOKEN", token)
+    commit = tool.pinned_commit("owner/llama.cpp", "memory-20000101-000000")
+    tool.base_build("owner/llama.cpp", "memory-20000101-000000", commit)
+    assert len(seen) == 3
+    assert set(seen.values()) == {sent}
+
+
+def test_the_source_archive_request_carries_no_token(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[dict[str, str]] = []
+
+    def get(url: str, *, headers: dict[str, str], **_kwargs: object) -> httpx.Response:
+        seen.append(headers)
+        return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(tool.httpx, "get", get)
+    monkeypatch.setenv("GH_TOKEN", "secret")
+    with pytest.raises(httpx.HTTPStatusError):
+        tool.fetch("owner/repo", "v1")
+    assert len(seen) == 1
+    assert "Authorization" not in seen[0]

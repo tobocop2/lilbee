@@ -405,8 +405,8 @@ A turn saved before `source_refs` existed returns its content as saved, its
 
 Agents get the same tools over MCP, but they are off by default: most agent
 hosts already track their own history, and the tools cost context on every
-request. Turn on `mcp_sessions_enabled` if you want an agent keeping its own
-saved conversations. Agent sessions stay separate from yours: they never
+request. Turn on `mcp_sessions_enabled` if you want agents keeping saved
+conversations. All MCP agents share these sessions. They stay separate from yours: they never
 appear in your session list, and agents cannot list or read yours. The one
 bridge is explicit: an agent can take over a session whose id you hand it
 (`claim=true`, which moves it to the agent's space), and
@@ -583,9 +583,9 @@ agents that [share memories](#agent-memory). A private agent memory never goes i
 your prompt. One that the agent stores as shared does.
 The [HTTP API](#http-server) cannot tell a program from you. An answer from
 `/api/ask` or `/api/chat` uses your memories, and `/api/memories` lists them, for
-each program that has the server token. That list also holds the memories that
-agents stored as shared, and such a program can delete them. An agent that
-`lilbee launch` starts has the server token.
+each program that has [your key](#http-server). That list also holds the memories
+that agents stored as shared, and such a program can delete them. An agent that
+`lilbee launch` starts has the key for agents, which does not open these routes.
 
 **Auto-extraction (optional, off by default).** With `memory_auto_extract`
 on, the TUI runs a small background pass after each answer that saves durable
@@ -657,7 +657,7 @@ The first `npx` start downloads the lilbee binary, and the first `uvx` start ins
 ### Client config blocks
 
 `lilbee agent-config <client>` prints a paste-ready config for one client,
-filled in with the running server's address and session token:
+filled in with the running server's address and its key for agents:
 
 ```bash
 lilbee agent-config claude     # Claude Code mcpServers block
@@ -688,10 +688,10 @@ whether each one's CLI is installed on this machine:
 
 `GET /api/agent-config/<client>` returns that client's document. JSON clients
 get it in `config`, hermes gets its rendered YAML in `content`, and claude also
-carries the subprocess form in `stdio_config`. Both routes need the session
-token like every other route. Fetch the document when you need it rather than
-saving it: the token is minted fresh on every server start, so a copy written
-to disk stops working after a restart.
+carries the subprocess form in `stdio_config`. Both routes need
+[your key](#http-server), and the document carries the key for agents. Fetch the
+document when you need it rather than saving it: both keys are made fresh on every
+server start, so a copy written to disk stops working after a restart.
 
 ```bash
 curl -H "Authorization: Bearer $(jq -r .token <data-dir>/server.json)" \
@@ -725,11 +725,12 @@ scoped to the name of that agent and private by default: an agent with another
 name won't see them (the exceptions are below), and they don't go into your
 prompt. A memory that an agent stores with `shared=true` does go into your
 prompt, and other agents still don't see it over MCP. Over MCP an agent lists
-and removes only its own. A program with the server token, which includes an
+and removes only its own. A program with [your key](#http-server), but not an
 agent that `lilbee launch` starts, can list and remove what you can. An agent
-can recall its own memories plus any of yours you've marked shared.
+can recall its own facts plus any facts of yours you've marked shared. Recall
+returns no preferences. `lilbee_memory_list` shows the agent's own preferences.
 `lilbee_ask` answers with the
-same memories, and a memory that `memory_auto_extract` saves from that answer
+agent's own facts and preferences and with yours that you've marked shared, and a memory that `memory_auto_extract` saves from that answer
 belongs to the agent.
 
 Each agent's memories are namespaced by an owner like `agent:opencode`.
@@ -1008,11 +1009,12 @@ Before you write a pattern, check what sync already excludes on its own:
 `LILBEE_IGNORE_DIRS` adds more directory names, comma-separated. It only
 adds names. There is no way to take a built-in name off the list.
 
-If a folder you add holds your library, lilbee also leaves its own files out of the
-index: the data folder, the engine folders, the `logs` and `shards` folders,
-`config.toml`, `state.toml` and `sync.turn.owner.json`. Files of these that an earlier
-version indexed stay in the index until you run `lilbee rebuild`, or `lilbee remove`
-with their names.
+lilbee never indexes its own files: the data folder, the engine folders, the `logs`
+and `shards` folders, `config.toml`, `state.toml` and `sync.turn.owner.json`. If you
+add one of them, or a link to one, lilbee refuses it. If you add a folder that holds a
+library, lilbee leaves these files out. This also applies to the other lilbee
+libraries on your computer. The next sync removes files of these that an earlier
+version indexed.
 
 ```bash
 LILBEE_IGNORE_DIRS=generated,fixtures lilbee sync
@@ -1454,9 +1456,19 @@ to its log and exits with status 1. Fix the cause with `lilbee settings`, then s
 the server again. A stop signal during the build ends the server with the status of
 that signal, as at any other time.
 
-Every route needs the session token, reads included, `GET /api/health` among
-them; the daemon writes the token to `server.json` (mode `0600` on macOS and
-Linux) next to the port file, and `lilbee agent-config` hands it to local clients.
+Every route needs a key, reads included, `GET /api/health` among them. The daemon
+makes two at each start and writes them to `server.json` (mode `0600` on macOS and
+Linux) next to the port file:
+
+- **Your key** opens every route. `lilbee token` prints it.
+- **The key for agents** opens the lilbee tools at `/mcp`, the models at `/v1` and
+  `GET /api/health`. Each other route answers it with 403. `lilbee launch` and
+  `lilbee agent-config` hand it out, and `lilbee token --agent` prints it.
+
+An agent that has only its own key cannot act as you. The key does not stop an agent
+that can read your files or run programs as you, because it can read your key in
+`server.json`. Run such an agent in a sandbox or as another user.
+
 The surface covers search (with SSE streaming variants for `ask` and `chat`),
 document lifecycle, crawling, model management, memory
 (`GET`/`POST`/`PATCH`/`DELETE /api/memories`, when memory is enabled),
@@ -1491,6 +1503,8 @@ debug log only. The API reports partly read files in these places:
 - `GET /api/documents`: each document carries `ocr_page_failures`.
 
 `POST /api/sync` with `{"retry_skipped": true}` reads the partly read files again.
+
+If the embedding model of another server is not available, `GET /api/health` and `GET /api/status` carry an `embedder_unavailable` entry in `warnings`, and health reports `embed_ready` as `false`. Health does not wait for a server that hangs. It reports this after the server is two seconds late.
 
 ### Running as a service
 
@@ -1614,7 +1628,8 @@ CLI can change it. It is generated from lilbee's own configuration fields, so it
 never drifts from the code.
 
 An agent cannot change a setting that names a folder, a program or an address, such as
-`documents_dir`, `llama_server_path` or `ollama_base_url`. You change those yourself.
+`documents_dir`, `llama_server_path` or `ollama_base_url`, or the system prompts
+`rag_system_prompt` and `general_system_prompt`. You change those yourself.
 [Who can change a setting](settings.md#who-can-change-a-setting) lists them. An app that uses
 the HTTP API, such as the Obsidian plugin, cannot change `llama_server_path`,
 `crawl_browser_extra_args` and `linked_roots`. Set the first two on the computer that runs

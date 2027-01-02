@@ -35,6 +35,7 @@ from lilbee.cli.app import (
     refuse_bad_option,
 )
 from lilbee.cli.helpers import is_interactive_terminal, json_output, print_prefixed
+from lilbee.cli.launchers.server import OLDER_SERVER
 from lilbee.cli.tui import messages as msg
 from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
@@ -658,11 +659,12 @@ def self_check_extras_cmd() -> None:
 
 
 def token(
+    agent: bool = typer.Option(False, "--agent", help="Print the key for agents instead."),
     data_dir: Path | None = data_dir_option,
     use_global: bool = global_option,
 ) -> None:
     """Print the auth token for a running server."""
-    from lilbee.server.auth import server_json_path
+    from lilbee.server.auth import KeyField, server_json_path
 
     apply_overrides(data_dir=data_dir, use_global=use_global)
     path = server_json_path()
@@ -674,7 +676,7 @@ def token(
         raise SystemExit(1)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        tok = data.get("token", "")
+        tok = data.get(KeyField.AGENT if agent else KeyField.PERSON, "")
     # UnicodeDecodeError is a ValueError, not a JSONDecodeError.
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         if cfg.json_mode:
@@ -688,6 +690,12 @@ def token(
                 soft_wrap=True,
             )
         raise SystemExit(1) from None
+    if agent and not tok:
+        if cfg.json_mode:
+            json_output({"error": OLDER_SERVER})
+        else:
+            console.print(OLDER_SERVER, soft_wrap=True)
+        raise SystemExit(1)
     if cfg.json_mode:
         json_output({"token": tok})
         return

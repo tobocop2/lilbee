@@ -25,7 +25,7 @@ from lilbee.app.models import (
     show_model_data,
 )
 from lilbee.app.services import ServicesStoppingError, get_services
-from lilbee.app.settings import apply_settings_update
+from lilbee.app.settings import ListedRef, apply_settings_update
 from lilbee.catalog import (
     CatalogResult,
     ModelFamily,
@@ -38,9 +38,7 @@ from lilbee.catalog import (
 )
 from lilbee.catalog.refs import (
     canonical_ref,
-    first_file_ref,
     installed_keys,
-    is_bare_hf_repo,
     model_format,
     repo_key,
 )
@@ -55,9 +53,10 @@ from lilbee.catalog.types import (
     ModelTask,
     read_failure_text,
 )
-from lilbee.core.client_text import client_text, client_words, for_client
+from lilbee.core.client_text import client_text, client_words
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import SettingCaller
+from lilbee.modelhub.model_availability import require_available_model
 from lilbee.modelhub.model_manager import (
     ModelNotFoundError,
     classify_all_remote_models,
@@ -65,21 +64,9 @@ from lilbee.modelhub.model_manager import (
 )
 from lilbee.modelhub.model_manager.types import RemoteModel
 from lilbee.modelhub.role_validator import MODEL_FIELD_TO_TASK, validate_model_task_assignment
-from lilbee.providers.added_servers import added_server_ref, server_refusal
 from lilbee.providers.fleet.engines.choice import NoEngineError
-from lilbee.providers.key_check import provider_key_status
-from lilbee.providers.local_servers import (
-    LocalServerSpec,
-    local_server_for_key,
-    local_server_for_label,
-)
-from lilbee.providers.model_ref import (
-    format_remote_ref,
-    listing_contains,
-    matching_listed_ref,
-    parse_model_ref,
-    sole_listed_ref,
-)
+from lilbee.providers.local_servers import local_server_for_label
+from lilbee.providers.model_ref import format_remote_ref
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
 from lilbee.runtime.cancellation import TaskCancelledError
@@ -227,109 +214,14 @@ async def _set_model(
 ) -> SetModelResponse:
     """Persist a model field through the shared write boundary."""
     result = await asyncio.to_thread(
-        apply_settings_update, {field: model}, caller=SettingCaller.CLIENT
+        apply_settings_update, {field: ListedRef(model)}, caller=SettingCaller.CLIENT
     )
     return SetModelResponse(model=model, warnings=list(result.warnings))
 
 
-def _resolve_via_available_repo(model: str, available: set[str]) -> str | None:
-    """Resolve a bare ``hf_repo`` to whichever quant of it *available* lists.
-
-    The first quant by name, so the pick is deterministic when several are installed.
-    """
-    return first_file_ref(model, available) if is_bare_hf_repo(model) else None
-
-
-def _resolve_via_parse(model: str, available: set[str]) -> str | None:
-    """Resolve a hosted ref against *available*.
-
-    The backend lists hosted models under bare names while selections carry the
-    routing prefix. When the bare name is visible, return the prefixed ref so it
-    keeps provider routing instead of falling through to the native check.
-    """
-    try:
-        parsed = parse_model_ref(model)
-    except ValueError:
-        return None
-    return model if listing_contains(parsed, available, fold=False) else None
-
-
-def _local_server_of(model: str) -> LocalServerSpec | None:
-    """The local server that *model* names, or None for any other model."""
-    try:
-        return local_server_for_key(parse_model_ref(model).provider)
-    except ValueError:
-        return None
-
-
-def _resolve_on_server(model: str, server: LocalServerSpec) -> str | None:
-    """The ref of *model* as *server* spells it, or None when it lists no such name."""
-    names = get_services().provider.list_models(server=server)
-    # A listed name can itself start with the prefix, so each one gets it.
-    refs = {server.qualify(server.normalize_name(name)) for name in names}
-    return matching_listed_ref(model, refs) or sole_listed_ref(parse_model_ref(model), refs)
-
-
-def _resolve_native_or_hosted(model: str) -> str | None:
-    """The installed or hosted form of *model*, or None when nothing holds it."""
-    available = set(get_services().provider.list_models())
-    return (
-        matching_listed_ref(model, available)
-        or _resolve_via_available_repo(model, available)
-        or _resolve_via_parse(model, available)
-        or _resolve_via_provider_key(model)
-        or _resolve_other_spelling(model, available)
-    )
-
-
-def _resolve_other_spelling(model: str, available: set[str]) -> str | None:
-    """The listed form of a remote ref that only one listed name spells in another way."""
-    try:
-        parsed = parse_model_ref(model)
-    except ValueError:
-        return None
-    if not parsed.is_remote:
-        return None
-    prefix = model.partition("/")[0] + "/"
-    refs = {name if name.startswith(prefix) else prefix + name for name in available}
-    return sole_listed_ref(parsed, refs)
-
-
-def _resolve_via_provider_key(model: str) -> str | None:
-    """Accept an API-provider-prefixed ref when that provider's key is set and not rejected.
-
-    Frontier models surface through ``discover_api_models``, not the default
-    ``list_models()``, so they never appear in *available*. With a usable key,
-    the SDK routes the ref (and validates the model name at call time).
-    """
-    try:
-        parsed = parse_model_ref(model)
-    except ValueError:
-        return None
-    if parsed.is_api and provider_key_status(parsed.provider) is KeyStatus.READY:
-        return model
-    return None
-
-
 def _require_model_available(model: str, role: WorkerRole = WorkerRole.CHAT) -> str:
     """Return the installed-and-routable form of *model*, or raise."""
-    not_available = for_client(
-        ValueError(f"Model '{model}' is not available. Pull it first or check the name.")
-    )
-    if not model:
-        raise not_available
-    model = canonical_ref(model)
-    server_ref = added_server_ref(model)
-    if server_ref is not None:
-        reason = server_refusal(server_ref, role)
-        if reason is not None:
-            raise for_client(ValueError(f"Model '{model}' is not available: {reason}."))
-        return model
-    server = _local_server_of(model)
-    hit = _resolve_on_server(model, server) if server else _resolve_native_or_hosted(model)
-    if hit is None:
-        raise not_available
-    return hit
+    return require_available_model(model, role, get_services().provider)
 
 
 def _build_task_to_field() -> dict[ModelTask, str]:
@@ -379,7 +271,9 @@ async def set_embedding_model(model: str) -> SetModelResponse:
     """
     normalized = await asyncio.to_thread(_require_model_for_task, model, ModelTask.EMBEDDING)
     result = await asyncio.to_thread(
-        apply_settings_update, {"embedding_model": normalized}, caller=SettingCaller.CLIENT
+        apply_settings_update,
+        {"embedding_model": ListedRef(normalized)},
+        caller=SettingCaller.CLIENT,
     )
     return SetModelResponse(
         model=normalized,

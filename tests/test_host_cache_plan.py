@@ -316,7 +316,7 @@ class TestPlanWideRoom:
             instances=tuple(InstancePlan(r, (), target=RoleTarget.CPU) for r in roles),
             unplaceable_roles=(),
         )
-        launches, refused = planning_mod._launches_and_refusals(
+        launches, refused, _ = planning_mod._launches_and_refusals(
             placement,
             [ModelPlacementInput(r, _HELD) for r in roles],
             {r: "ref" for r in roles},

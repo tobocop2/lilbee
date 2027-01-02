@@ -96,6 +96,8 @@ class Task:
     # Identity of the work; ``enqueue`` refuses a second pending task with the
     # same key. None opts out.
     dedupe_key: str | None = None
+    # The model that this task reloads when it ends well.
+    reloads_model: str | None = None
     status: TaskStatus = TaskStatus.QUEUED
     progress: float = 0.0
     detail: str = ""
@@ -233,6 +235,7 @@ class TaskQueue:
         *,
         indeterminate: bool = False,
         dedupe_key: str | None = None,
+        reloads_model: str | None = None,
     ) -> str:
         """Add a task to the per-type queue. Returns a task_id.
 
@@ -249,6 +252,7 @@ class TaskQueue:
             fn=fn,
             indeterminate=indeterminate,
             dedupe_key=dedupe_key,
+            reloads_model=reloads_model,
         )
         with self._lock:
             if dedupe_key is not None:

@@ -56,6 +56,8 @@ ENGINE_IDLE_TTL_MINUTES_DEFAULT = 5
 CONFIG_FILE_NAME = "config.toml"
 # The folder in the data root that holds the logs of the server, the CLI and the TUI.
 LOG_DIR_NAME = "logs"
+# The folder in the data folder that holds the index.
+STORE_DIR_NAME = "lancedb"
 ENV_PREFIX = "LILBEE_"
 SKIP_TOML_ENV = "LILBEE_SKIP_TOML_CONFIG"
 

@@ -37,6 +37,7 @@ from lilbee.providers.roles import WorkerRole
 from lilbee.runtime import engine_lock as engine_lock_mod
 from lilbee.runtime.cancellation import TaskCancelledError
 from lilbee.runtime.engine_lock import build_lock
+from tests import _fake_engine_server as fake_engine
 from tests._async_wait import poll_until
 from tests._fake_engine_server import FakeEngine
 from tests._fleet_engines import engines_for_all_roles
@@ -1144,22 +1145,49 @@ def test_two_chats_after_a_failed_start_share_one_start(
     assert len(starts) == 2
 
 
+def _replacements_take_the_freed_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fake engine that starts takes the port of the serving engine that stopped last."""
+    freed: list[int] = []
+    stop = fake_engine.FakeEngine.stop
+
+    class _OnFreedPort(fake_engine._EngineHTTPServer):
+        def __init__(self, address: tuple[str, int], handler: type) -> None:
+            super().__init__((address[0], freed.pop()) if freed else address, handler)
+
+    def stop_and_free(engine: fake_engine.FakeEngine) -> None:
+        serving = not engine.stopped.is_set() and engine.requests
+        stop(engine)
+        if serving:
+            freed.append(engine._server.server_address[1])
+
+    monkeypatch.setattr(fake_engine, "_EngineHTTPServer", _OnFreedPort)
+    monkeypatch.setattr(fake_engine.FakeEngine, "stop", stop_and_free)
+
+
+@pytest.mark.parametrize("same_port", [False, True], ids=["new-port", "reused-port"])
 def test_a_late_timeout_from_a_replaced_server_restarts_nothing(
     mlx_engine_fleet: tuple[FleetProvider, list[_EngineSwap]],
+    monkeypatch: pytest.MonkeyPatch,
+    same_port: bool,
 ) -> None:
     provider, swaps = mlx_engine_fleet
+    if same_port:
+        _replacements_take_the_freed_port(monkeypatch)
     old = provider._swap_for(WorkerRole.CHAT)
-    provider._clients[WorkerRole.CHAT][0]._http.timeout = httpx.Timeout(_DRAIN_LIMIT_S)
+    old_http = provider._clients[WorkerRole.CHAT][0]._http
+    old_http.timeout = httpx.Timeout(_DRAIN_LIMIT_S)
+    sent: list[httpx.Request] = []
+    old_http.event_hooks = {"request": [*old_http.event_hooks["request"], sent.append]}
     with pytest.raises(ProviderError, match="not responding"):
         provider.chat(_QUESTION)
     _join_fleet_threads()
     fresh = provider._swap_for(WorkerRole.CHAT)
     assert fresh is not old
-
-    sent = httpx.Request("POST", f"{old.engine.url}/v1/chat/completions")
+    assert (fresh.engine.url == old.engine.url) is same_port
+    chat_request = next(r for r in sent if r.url.path.endswith("/chat/completions"))
 
     def late_timeout() -> None:
-        raise httpx.ReadTimeout("late", request=sent)
+        raise httpx.ReadTimeout("late", request=chat_request)
 
     with pytest.raises(ProviderError, match="not responding"):
         provider._with_rediscover(late_timeout, role=WorkerRole.CHAT)

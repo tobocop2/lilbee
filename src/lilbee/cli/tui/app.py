@@ -6,8 +6,10 @@ import contextlib
 import logging
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
+from functools import partial
 from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -42,7 +44,9 @@ from lilbee.app.services import (
 from lilbee.app.settings import (
     SettingsUpdateResult,
     apply_settings_update,
+    asks_a_server,
     config_write_failure_message,
+    listed_model_refs,
     reset_settings,
     setting_sources,
 )
@@ -81,6 +85,7 @@ from lilbee.runtime.daemon_call import DaemonCall
 from lilbee.runtime.progress import EventType, LibraryUpgradeEvent, ProgressEvent, UpgradePhase
 
 if TYPE_CHECKING:
+    from lilbee.app.placement import PlacementView
     from lilbee.cli.tui.screens.analyze_report import FinishedAnalysis
     from lilbee.cli.tui.screens.chat import ChatScreen
     from lilbee.cli.tui.screens.settings import SettingsScreen
@@ -90,6 +95,10 @@ log = logging.getLogger(__name__)
 
 _DEFAULT_THEME = "rose-pine"  # muted, low-glare; easier on the eyes than the warmer themes
 _CHAT_SCREEN_NAME = "chat"
+# The app's priority bindings also run over a dialog. Each of these drops or covers its question.
+_DIALOG_BLOCKED_ACTIONS = frozenset(
+    {"command_palette", "nav_next", "nav_prev", "run_sync", "toggle_fleet", "toggle_sessions"}
+)
 # Keys that do nothing useful over the startup gate, so the footer does not offer them.
 _GATE_BLOCKED_ACTIONS = frozenset(
     {
@@ -335,6 +344,10 @@ class LilbeeApp(App[None]):
     chat_is_ready: reactive[bool] = reactive(True)
     embedding_is_ready: reactive[bool] = reactive(True)
 
+    # True while a placement change rebuilds the fleet. The app runs the change, so a screen
+    # or a drawer that closes does not lose its end.
+    fleet_changing: reactive[bool] = reactive(False)
+
     def __init__(self, *, initial_view: str | None = None) -> None:
         # Both terminal questions are answered once, here: resolve_term_program can
         # shell out to tmux, and get_line_filters runs per widget per repaint. The
@@ -391,7 +404,11 @@ class LilbeeApp(App[None]):
         self.task_bar = TaskBarController(self)
         # One order for the model bar and Settings: both pick models for the same roles.
         self.model_picks = PickOrder()
+        # Writes of each model setting, so a late server answer cannot undo a newer one.
+        self.ref_writes: Counter[str] = Counter()
         self.last_analysis: FinishedAnalysis | None = None
+        # The placement the last change ended with; None when it could not be read.
+        self.fleet_change_view: PlacementView | None = None
 
     def notify(
         self,
@@ -884,6 +901,7 @@ class LilbeeApp(App[None]):
         except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
             self.notify(msg.MODEL_ASSIGN_REJECTED.format(error=exc), severity="error")
             return None
+        self.ref_writes[key] += 1
         self.notify_warnings(result.warnings)
         self.publish_settings([key])
         return result
@@ -920,6 +938,7 @@ class LilbeeApp(App[None]):
             return False
         self.notify_warnings(result.warnings)
         if key in MODEL_ROLE_FIELDS:
+            self.ref_writes[key] += 1
             self.model_picks.set_at_once(key)
         self.publish_settings([key])
         if ask_rebuild and result.reindex_required:
@@ -1256,19 +1275,21 @@ class LilbeeApp(App[None]):
         # under the gate, which then skips its handover. A key typed at the gate
         # is kept for the prompt before any binding sees it, so this guard stops
         # the other ways to run the action there.
-        if (action in _GATE_BLOCKED_ACTIONS and self._gate_is_showing()) or (
-            action in ("open_tasks", "open_catalog", "open_chat")
-            and isinstance(self.focused, (Input, TextArea))
+        if (
+            (action in _GATE_BLOCKED_ACTIONS and self._gate_is_showing())
+            or (
+                action in ("open_tasks", "open_catalog", "open_chat")
+                and isinstance(self.focused, (Input, TextArea))
+            )
+            or (action in _DIALOG_BLOCKED_ACTIONS and self.screen.is_modal)
         ):
             return False
         if action == "jump_view" and len(parameters) > 1:
             return self.size.width >= _JUMP_HINT_MIN_WIDTH
-        # Nothing to jump to when Chat is already the active view. [ and ] are
-        # priority bindings, which run before a modal screen's own handling, so
-        # over a dialog they would switch views and close it with no answer. While
-        # chat loads no view opens.
+        # Nothing to jump to when Chat is already the active view. While chat loads
+        # no view opens.
         if (action == "open_chat" and self.active_view == msg.DEFAULT_VIEW) or (
-            action in ("nav_prev", "nav_next") and (self.screen.is_modal or self._chat_is_loading())
+            action in ("nav_prev", "nav_next") and self._chat_is_loading()
         ):
             return False
         # False, not None: Textual drops a False binding from the row entirely
@@ -1314,6 +1335,18 @@ class LilbeeApp(App[None]):
     def action_open_chat(self) -> None:
         """Jump to Chat (c key), the counterpart to t / m for the busiest view."""
         self.switch_view(msg.DEFAULT_VIEW)
+
+    def start_fleet_change(self, change: Callable[[], None]) -> None:
+        """Run *change* in a thread; it ends the change through :meth:`end_fleet_change`."""
+        self.fleet_changing = True
+        self.run_worker(change, thread=True, exit_on_error=False, group="fleet_change")
+
+    def end_fleet_change(self, view: PlacementView | None, error: str | None) -> None:
+        """Free what the change held, and say why it failed."""
+        self.fleet_change_view = view
+        self.fleet_changing = False
+        if error is not None:
+            self.notify(error, severity="error")
 
     def _shows_placement_full_screen(self) -> bool:
         """True when the current screen hosts a FleetBody directly, not via the drawer.
@@ -1574,6 +1607,36 @@ class LilbeeApp(App[None]):
 def apply_active_model(host_app: App[Any], key: str, value: str) -> SettingsUpdateResult | None:
     """Route model writes through LilbeeApp.set_active_model."""
     return cast(LilbeeApp, host_app).set_active_model(key, value)
+
+
+def with_listed_ref(
+    host_app: App[Any], key: str, value: object, then: Callable[[Any], object]
+) -> None:
+    """Call *then* with *value* as its server lists it; a server is asked off the event loop.
+
+    A later write of *key* drops the answer of an earlier question.
+    """
+    if not asks_a_server(key, value):
+        then(value)
+        return
+    app = cast(LilbeeApp, host_app)
+    app.ref_writes[key] += 1
+    turn = app.ref_writes[key]
+
+    def deliver(listed: str) -> None:
+        if app.ref_writes[key] == turn:
+            then(listed)
+
+    def ask() -> None:
+        try:
+            listed = listed_model_refs({key: value})[key]
+        except (ValueError, OSError, RuntimeError, ConfigReadError) as exc:
+            text = msg.MODEL_ASSIGN_REJECTED.format(error=exc)
+            call_from_thread(app, partial(app.notify, text, severity="error"))
+            return
+        call_from_thread(app, deliver, listed)
+
+    app.run_worker(ask, thread=True, exit_on_error=False)
 
 
 def apply_setting(host_app: App[Any], key: str, value: object) -> bool:

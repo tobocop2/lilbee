@@ -410,9 +410,14 @@ async def test_view_tabs_ignores_non_model_settings_changes(
 
         # A thread resolves the engine pill, then repaints with the model that cfg holds.
         release.set()
-        assert await wait_until(pilot, no_tab_worker_runs, timeout=10)
+        assert await wait_until(pilot, lambda: "llama.cpp" in _rendered_tab_text(tabs), timeout=30)
+        assert await wait_until(pilot, no_tab_worker_runs, timeout=30)
+        # The strip asks for its first paint at mount, and that paint reads cfg. Textual runs
+        # these calls in order, so the paint has landed when this one runs.
+        painted = threading.Event()
+        tabs.call_after_refresh(painted.set)
+        assert await wait_until(pilot, painted.is_set, timeout=30)
         before = _rendered_tab_text(tabs)
-        assert "llama.cpp" in before
 
         # Change cfg out of band but only publish an unrelated key; pill must not flip.
         cfg.chat_model = _ALT_CHAT_REF

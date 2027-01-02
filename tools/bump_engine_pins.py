@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import tempfile
@@ -29,6 +28,7 @@ from gen_engine_pins import (
     pin_files,
     read_pins,
 )
+from github_api import github_headers
 
 _ROOT = Path(__file__).resolve().parents[1]
 _API = "https://api.github.com"
@@ -66,9 +66,7 @@ Rule = Callable[[Pins], Proposal]
 
 
 def _get(url: str) -> httpx.Response:
-    headers = {"User-Agent": "lilbee"}
-    if url.startswith(_API) and os.environ.get("GH_TOKEN"):
-        headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
+    headers = github_headers() if url.startswith(_API) else {"User-Agent": "lilbee"}
     response = httpx.get(url, headers=headers, follow_redirects=True, timeout=_TIMEOUT_S)
     response.raise_for_status()
     return response

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
@@ -42,6 +43,7 @@ from lilbee.cli.tui.widgets.model_pick import apply_model_pick, config_key_for_s
 from lilbee.core.client_text import full_text
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import ChatMode
+from lilbee.modelhub.model_availability import model_fix
 from lilbee.providers.model_ref import format_remote_ref, parse_model_ref
 from lilbee.providers.roles import WorkerRole
 from lilbee.providers.sdk_backend import PROVIDER_KEYS
@@ -347,12 +349,12 @@ class ModelPickerButton(Static, can_focus=True):
             model=view.model,
             current=view.engine,
             options=engine_service.engine_options(view.model, role=role),
-            picked=lambda option: self._on_engine_picked(role, option),
+            picked=lambda option: self._on_engine_picked(role, view.model, option),
             notice=msg.ENGINE_PICKER_NO_ENGINE.format(model=view.model),
         )
 
     def _on_engine_picked(
-        self, role: WorkerRole, option: engine_service.EngineOption | None
+        self, role: WorkerRole, model: str, option: engine_service.EngineOption | None
     ) -> None:
         self._focus_chat_prompt()
         if option is None:
@@ -363,7 +365,8 @@ class ModelPickerButton(Static, can_focus=True):
         # The role keeps its model and engine until the install task ends.
         from lilbee.cli.tui.engine_install_flow import confirm_and_install
 
-        confirm_and_install(self.app, option, lambda: self._save_engine(role, option.name))
+        save = partial(self._save_engine, role, option.name)
+        confirm_and_install(self.app, option, save, reloads=model)
 
     @work(thread=True)
     def _save_engine(self, role: WorkerRole, name: str, confirmed: bool = False) -> None:
@@ -597,7 +600,12 @@ class ChatModeToggle(Widget, can_focus=False):
         if target == ChatMode.SEARCH.value and not self._search_ready:
             from lilbee.cli.tui.widgets.model_pick import _open_catalog_for_key
 
-            self.app.notify(msg.SEARCH_NEEDS_EMBEDDER)
+            model = cfg.embedding_model
+            text = msg.SEARCH_NEEDS_EMBEDDER
+            if model:
+                fix = model_fix(model)
+                text = msg.SEARCH_EMBEDDER_UNAVAILABLE.format(model=model, fix=fix)
+            self.app.notify(text)
             _open_catalog_for_key(self, "embedding_model")
             return False
         saved = apply_setting(self.app, "chat_mode", target)

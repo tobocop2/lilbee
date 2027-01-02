@@ -36,9 +36,9 @@ from lilbee.retrieval.query.formatting import (
 from lilbee.retrieval.query.history_window import TextCount
 from lilbee.retrieval.query.searcher import (
     GROUNDED_REFUSAL,
-    SEARCH_NEEDS_EMBEDDER,
     AskResult,
     RagContext,
+    search_needs_embedder,
 )
 from lilbee.retrieval.reasoning import (
     REASONING_EXHAUSTED_NOTICE,
@@ -83,6 +83,7 @@ from lilbee.server.models import (
     MemoryExtractedItem,
 )
 from lilbee.server.results import DocumentResult, group
+from lilbee.server.route_names import name_routes
 from lilbee.sessions import SessionNotFoundError, sessions_enabled
 
 if TYPE_CHECKING:
@@ -217,10 +218,17 @@ async def ask_answer(
     return result
 
 
+def _embedder_refusal() -> str:
+    """The refusal of a search with no usable embedder, with the HTTP route for its step."""
+    return name_routes(search_needs_embedder(cfg.embedding_model))
+
+
 def _ask_response(result: AskResult) -> AskResponse:
     """The one-shot ask response for *result*; reads the store, so call it off the loop."""
+    # lilbee's own refusal names a command; a model's answer stays as written.
+    refused = result.answer == search_needs_embedder(cfg.embedding_model)
     return AskResponse(
-        answer=result.answer,
+        answer=_embedder_refusal() if refused else result.answer,
         sources=_cleaned_chunks(result.sources, result.sources),
         cited_sources=_cleaned_chunks(result.cited_sources, result.sources),
         retrieval_query=result.retrieval_query,
@@ -462,7 +470,7 @@ async def _stream_rag_response(
         # Search needs an embedder to ground. Mirror Searcher.ask_stream by
         # returning the refusal as a normal answer token (not an SSE error) so the
         # streaming, one-shot, and CLI ask paths all surface it the same way.
-        yield sse_event(SseEvent.TOKEN, {"token": SEARCH_NEEDS_EMBEDDER})
+        yield sse_event(SseEvent.TOKEN, {"token": _embedder_refusal()})
         yield sse_event(SseEvent.SOURCES, [])
         yield sse_done({})
         return
@@ -718,7 +726,7 @@ def _prepare_chat_turn(
     """Run every blocking step before the model call; run it on a worker."""
     if top_k != 0 and searcher.search_unavailable():
         # No embedder, so search can't ground; an explicit top_k 0 needs none.
-        early = AskResponse(answer=SEARCH_NEEDS_EMBEDDER, sources=[], cited_sources=[])
+        early = AskResponse(answer=_embedder_refusal(), sources=[], cited_sources=[])
         return _ChatGrounding(early, [], [], None, [], [], None)
     compact = _compaction_pending(history, summary, cancel)
     history, compaction = _manage_history(history, summary, compact=compact, cancel=cancel)
@@ -891,7 +899,7 @@ def _resolve_chat_stream_context(
         # token the ask stream emits instead of silently answering off-corpus.
         # An explicit top_k 0 runs no search, so it needs no embedder.
         frames += [
-            sse_event(SseEvent.TOKEN, {"token": SEARCH_NEEDS_EMBEDDER}),
+            sse_event(SseEvent.TOKEN, {"token": _embedder_refusal()}),
             sse_event(SseEvent.SOURCES, []),
             sse_done({}),
         ]

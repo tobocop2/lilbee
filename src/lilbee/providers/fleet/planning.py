@@ -1357,12 +1357,14 @@ def _estimate_role(
     chat_reservation: int = 0,
     device_count: int = 0,
     gpu_layers: int | None = None,
+    ctx: int | None = None,
 ) -> ModelPlacementInput:
     """Estimate one role-model's footprint via gguf-parser (+ mmproj for vision).
 
     ``slots`` defaults to the role's resolved batching slots (chat and vision are
     memory-aware); ``chat_reservation`` shrinks chat to leave room for the search
     roles; ``device_count`` resolves an auto (0) replica knob to one per GPU.
+    ``ctx`` is the window to size (default: the placement's own).
     One pool (no discrete GPU, or no layer on one) charges the unified footprint plus
     the weights it backs; a card charges its VRAM figure.
     """
@@ -1373,7 +1375,8 @@ def _estimate_role(
     # KV floor for chat), so a model that fits weights-only on one card but not
     # weights + a usable context falls through to a tensor-split instead of being
     # single-carded into a tiny n_ctx. Non-chat roles keep their launch ctx.
-    ctx = _placement_estimate_ctx(role, path, meta, engine=engine)
+    if ctx is None:
+        ctx = _placement_estimate_ctx(role, path, meta, engine=engine)
     rerank_mode = _role_rerank_mode(role, meta)
     if slots is None:
         slots = _slots_for(
@@ -2620,18 +2623,16 @@ def _charge_by_device(
 ) -> dict[str, int]:
     """What each of *chosen* was charged, keyed by the name the engine prints.
 
-    A single-card instance carries the whole charge. A split carries it in the
-    proportions it launches with, which is what the planner decided and therefore
-    what the engine's own report should be compared against.
+    A split carries the charge in the proportions it launches with, or by card size
+    when it names none. No card is charged more than it holds.
     """
     if total <= 0 or not chosen:
         return {}
-    if len(chosen) == 1:
-        return {device_label(chosen[0]): total}
-    weights = ratio if len(ratio) == len(chosen) else (1,) * len(chosen)
+    matched = len(ratio) == len(chosen)
+    weights = ratio if matched else tuple(device.total_bytes for device in chosen)
     denominator = sum(weights) or len(chosen)
     return {
-        device_label(device): total * weight // denominator
+        device_label(device): min(device.total_bytes, total * weight // denominator)
         for device, weight in zip(chosen, weights, strict=True)
     }
 
@@ -4039,10 +4040,7 @@ def _restated(probe: _PlanProbe, *, engine: EngineAdapter) -> _PlanProbe | None:
         len(devices),
         len(probe.devices),
     )
-    merged = tuple(
-        replace(d, free_bytes=_carried_free(old, d))
-        for d, old in zip(devices, _matched(probe.devices, devices), strict=True)
-    )
+    merged = _with_carried_free(probe.devices, devices)
     return _PlanProbe(
         devices=merged,
         sizing_budget=_device_sizing_budget(merged),
@@ -4120,6 +4118,16 @@ def _claim(
 def _carried_free(old: FleetDevice | None, new: FleetDevice) -> int:
     """The free figure *new* plans with: the snapshot card's, capped by its total."""
     return min(new.free_bytes if old is None else old.free_bytes, new.total_bytes)
+
+
+def _with_carried_free(
+    old: tuple[FleetDevice, ...], new: Sequence[FleetDevice]
+) -> tuple[FleetDevice, ...]:
+    """*new* with the free figure that the snapshot *old* holds for each of its cards."""
+    return tuple(
+        replace(card, free_bytes=_carried_free(held, card))
+        for card, held in zip(new, _matched(old, new), strict=True)
+    )
 
 
 def _held_probe(engine: EngineAdapter, reading: PlanReading) -> _PlanProbe | None:
@@ -5434,11 +5442,19 @@ def _resolved_placement_plan(
     :func:`engine_backend`. This path deliberately reports live hardware rather
     than the plan snapshot, so borrowing the snapshot's backend would pair a live
     device list with a backend read at fleet build.
+
+    A saved setting is what a fleet of this process runs, so with a plan snapshot it
+    is planned on the free memory of that snapshot, which the fleet's own models are
+    not yet missing from. Without one, and for a request, each card is charged whole,
+    and a tight role keeps the shortfall of the window it was priced at.
     """
     engine = snapshot_engine(engines)
     binary = engine.binary()
     reading = _read_device_cache.get(binary, engine)
     devices = reading.devices
+    snapshot = _current_plan_probe(engine) if fall_back_to_auto else None
+    on_free = snapshot is not None
+    cards = devices if snapshot is None else list(_with_carried_free(snapshot.devices, devices))
     unified_budget = _unified_memory_budget(devices, engine)
     cpu_roles = _cpu_roles(placement)
     inputs, model_refs, reservation, skipped_not_installed = _model_inputs_for_devices(
@@ -5460,11 +5476,12 @@ def _resolved_placement_plan(
             placement,
             inputs,
             model_refs,
-            devices,
+            cards,
             engines=engines,
             unified_budget=admission_budget,
             host_cards=host_cards,
             unpinned=unpinned,
+            charge_against_free=on_free,
         )
         if placement is not None and not spec_applied:
             resized = unpinned()
@@ -5486,17 +5503,17 @@ def _resolved_placement_plan(
         if placement is not None and not spec_applied
         else ""
     )
-    capacity = _auto_capacity(devices, False, _named_cards(placement))
-    _, unlaunched = _launches_and_refusals(
+    capacity = _auto_capacity(cards, on_free, _named_cards(placement))
+    _, unlaunched, saved = _launches_and_refusals(
         resolved,
         inputs,
         model_refs,
-        {d.index: d for d in devices},
+        {d.index: d for d in cards},
         engines=engines,
         unified_budget=unified_budget,
         chat_reservation=reservation,
         capacity=capacity,
-        clean_box=False,
+        clean_box=on_free,
     )
     unlaunched = {**resolved.role_refusals, **unlaunched}
     return ResolvedPlacement(
@@ -5510,7 +5527,7 @@ def _resolved_placement_plan(
             model_refs,
             engines,
             inputs,
-            devices,
+            cards,
             host_cards,
             unified_budget=admission_budget,
             capacity=capacity,
@@ -5521,17 +5538,15 @@ def _resolved_placement_plan(
         skipped_not_installed=skipped_not_installed,
         spec_applied=spec_applied,
         refused_roles=refused_roles,
-        tight_roles={
-            role: shortfall
-            for role, shortfall in resolved.tight_roles.items()
-            if role not in unlaunched
-        },
+        tight_roles=_served_shortfalls(resolved.tight_roles, saved if on_free else {}, unlaunched),
         engine_backend=reading.backend,
         unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
         size_unknown_roles=tuple(inp.role for inp in inputs if not inp.size_known),
         charged_bytes={
-            inp.role: inp.est_ram_bytes if inp.role in cpu_roles else inp.est_vram_bytes
+            inp.role: inp.est_ram_bytes
+            if inp.role in cpu_roles
+            else inp.est_vram_bytes - saved.get(inp.role, 0)
             for inp in inputs
         },
         skipped_no_engine={
@@ -5961,7 +5976,6 @@ def _planned_launches(
         unified_budget=admission_budget,
         capacity=capacity,
     )
-    _log_placement_findings(placement, model_refs)
     _log_roles_left_unpinned(placement, by_index, engines)
     for inp in inputs:
         if not inp.size_known:
@@ -5969,7 +5983,7 @@ def _planned_launches(
                 "%s", unknown_size_text(f"the {inp.role.value} model {model_refs[inp.role]}")
             )
     placement, canary_refused = _without_failed_canaries(placement, model_refs, engines)
-    launches, unlaunched = _launches_and_refusals(
+    launches, unlaunched, saved = _launches_and_refusals(
         placement,
         inputs,
         model_refs,
@@ -5983,6 +5997,9 @@ def _planned_launches(
     unlaunched = {**placement.role_refusals, **canary_refused, **unlaunched}
     for reason in unlaunched.values():
         log.warning(full_text(reason))
+    # A refused role does not load, so it is not also said to load with a shortfall.
+    tight = _served_shortfalls(placement.tight_roles, saved, unlaunched)
+    _log_placement_findings(replace(placement, tight_roles=tight), model_refs)
     launched = {launch.role for launch in launches}
     _warn_spilled_roles(placement, launched, model_refs, engines, devices)
     cpu = _cpu_roles(spec)
@@ -6050,6 +6067,30 @@ def warn_low_free_memory(
     return short
 
 
+def _saved_at_launch_window(
+    launch: InstanceLaunch, priced: ModelPlacementInput, *, engine: EngineAdapter
+) -> int:
+    """The bytes *launch* needs less than *priced*, whose window the launch may lower."""
+    estimate = _estimate_role(
+        launch.role, launch.model, engine=engine, slots=launch.slots, ctx=launch.ctx
+    )
+    at_launch = _floor_implausible_estimate(estimate, launch.role, launch.model, engine=engine)
+    return max(0, priced.est_vram_bytes - at_launch.est_vram_bytes)
+
+
+def _served_shortfalls(
+    tight: Mapping[WorkerRole, int],
+    saved: Mapping[WorkerRole, int],
+    unserved: Collection[WorkerRole],
+) -> dict[WorkerRole, int]:
+    """What each served role of *tight* still lacks at the window it launches with."""
+    return {
+        role: short - saved.get(role, 0)
+        for role, short in tight.items()
+        if role not in unserved and (not saved.get(role) or short > saved[role])
+    }
+
+
 def _launches_and_refusals(
     placement: Placement,
     inputs: list[ModelPlacementInput],
@@ -6061,8 +6102,11 @@ def _launches_and_refusals(
     chat_reservation: int,
     capacity: dict[int, int],
     clean_box: bool,
-) -> tuple[list[InstanceLaunch], dict[WorkerRole, str]]:
-    """The launches *placement* starts, and each role the launch refuses with its reason.
+) -> tuple[list[InstanceLaunch], dict[WorkerRole, str], dict[WorkerRole, int]]:
+    """The launches *placement* starts, each refused role's reason, and the bytes saved.
+
+    A tight chat that the engine's fit serves at a smaller window than it was priced
+    at is charged at that window; the third value is what that takes off its price.
 
     The launch and the placement view both read this, so a chat below the prompt
     floor or past its card is refused in the view for the reason the launch gives.
@@ -6089,6 +6133,8 @@ def _launches_and_refusals(
     }
     drafts: list[_LaunchDraft] = []
     refused: dict[WorkerRole, str] = {}
+    saved: dict[WorkerRole, int] = {}
+    by_role = {inp.role: inp for inp in inputs}
     for plan in placement.instances:
         if text_only := _text_only_vision_reason(plan.role, model_refs[plan.role]):
             refused[plan.role] = text_only
@@ -6137,10 +6183,20 @@ def _launches_and_refusals(
         if reason is not None:
             refused[launch.role] = reason
             continue
+        if plan.role in placement.tight_roles and by_role[plan.role].engine_fits:
+            saved[plan.role] = _saved_at_launch_window(
+                launch, by_role[plan.role], engine=engines[plan.role]
+            )
+            launch.est_vram_bytes -= saved[plan.role]
+            chosen = tuple(by_index[i] for i in plan.devices if i in by_index)
+            launch.est_vram_by_device = _charge_by_device(
+                chosen, plan.tensor_split, launch.est_vram_bytes
+            )
         drafts.append(draft)
     # Sized once every resident instance is known: the room is what all of them leave.
     bounds = _host_cache_bounds(drafts, model_cache.host_memory_budget())
-    return [_finished_launch(d, b) for d, b in zip(drafts, bounds, strict=True)], refused
+    launches = [_finished_launch(d, b) for d, b in zip(drafts, bounds, strict=True)]
+    return launches, refused, saved
 
 
 class _VisionRequestGrant:

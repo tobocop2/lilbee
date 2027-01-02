@@ -244,6 +244,7 @@ def render_status_result(status: StatusResult) -> Generator[RenderableType, None
     yield _label_line("Database", status.config.data_dir)
     yield _label_line("Chat model", status.config.chat_model)
     yield _label_line("Embeddings", status.config.embedding_model)
+    yield from (_label_line("Warning", full_text(w.line)) for w in status.warnings)
     yield _label_line("Chunk size", f"{status.config.chunk_size} tokens")
     if status.index is not None:
         yield from _index_lines(status.index)
@@ -402,6 +403,8 @@ def register_paths(
     for name in result.name_taken:
         warning = NAME_TAKEN_WARNING.format(name=name)
         print_prefixed(con, "Warning: ", warning, style=theme.WARNING)
+    for reason in result.refused:
+        print_prefixed(con, "Warning: ", reason, style=theme.WARNING)
     return result
 
 

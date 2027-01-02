@@ -32,6 +32,13 @@ from lilbee.runtime.splash import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _own_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    """start() wraps the terminal streams; each test gets its own back."""
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+
+
 class TestShouldSkip:
     def test_not_tty(self) -> None:
         with patch("lilbee.runtime.splash.os.isatty", return_value=False):

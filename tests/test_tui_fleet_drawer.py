@@ -221,42 +221,6 @@ class _FleetTabApp(LilbeeAppHost):
         yield FleetBody()
 
 
-class _RecordingFleetApp(LilbeeAppHost):
-    """Host that records PlacementReloading messages bubbled from its FleetBody."""
-
-    CSS = ""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.reload_events: list[bool] = []
-
-    def compose(self) -> ComposeResult:
-        from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
-        yield FleetBody()
-
-    def on_fleet_body_placement_reloading(self, event) -> None:
-        self.reload_events.append(event.active)
-
-
-@pytest.mark.asyncio
-async def test_fleet_body_applying_emits_reloading_message(_patched):
-    """Toggling `applying` posts PlacementReloading so the chat screen can hold
-    submissions during the reload."""
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
-
-    app = _RecordingFleetApp()
-    async with app.run_test(size=(120, 30)) as pilot:
-        await pilot.pause()
-        body = app.screen.query_one(FleetBody)
-        app.reload_events.clear()
-        body.applying = True
-        await pilot.pause()
-        body.applying = False
-        await pilot.pause()
-        assert app.reload_events == [True, False]
-
-
 def _gate_apply(monkeypatch, returned):  # type: ignore[no-untyped-def]
     """Hold each apply until the returned event is set; record every spec applied."""
     import threading
@@ -645,7 +609,6 @@ async def test_a_reload_the_drawer_does_not_refocus_gives_the_input_the_focus() 
 
     from lilbee.app.services import set_services
     from lilbee.cli.tui.app import LilbeeApp
-    from lilbee.cli.tui.widgets.fleet_body import FleetBody
 
     svc = mock.MagicMock()
     svc.provider.list_models.return_value = []
@@ -662,10 +625,10 @@ async def test_a_reload_the_drawer_does_not_refocus_gives_the_input_the_focus() 
             async with app.run_test(size=(140, 40)) as pilot:
                 await await_chat(app, pilot)
                 screen = app.screen
-                screen.on_fleet_body_placement_reloading(FleetBody.PlacementReloading(True))
+                app.fleet_changing = True
                 await pilot.pause()
                 screen.set_focus(None)
-                screen.on_fleet_body_placement_reloading(FleetBody.PlacementReloading(False))
+                app.fleet_changing = False
                 await pilot.pause()
                 assert screen._insert_mode is True
                 assert app.focused is screen._chat_input

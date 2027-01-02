@@ -848,8 +848,7 @@ async def test_apply_error_notifies(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append((msg, k.get("severity"))))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append((msg, k.get("severity"))))
         await pilot.press("ctrl+s")
         await app.workers.wait_for_complete()
         await pilot.pause()
@@ -1286,8 +1285,7 @@ async def test_change_placement_error_notifies_the_bracketed_message(monkeypatch
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **_k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **_k: notes.append(msg))
         await pilot.press("ctrl+s")
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -1308,18 +1306,17 @@ async def test_clear_ignored_while_applying(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        body.applying = True
+        app.fleet_changing = True
         await pilot.press("ctrl+x")
         await pilot.pause()
-        body.applying = False
+        app.fleet_changing = False
 
     assert calls == []
 
 
 @pytest.mark.asyncio
 async def test_clear_worker_error_notifies(monkeypatch):
-    """An exception from set_placement(None) in _clear_worker shows a notification."""
+    """An exception from set_placement(None) during a clear shows a notification."""
     from lilbee.cli.tui.widgets import fleet_body as fbm
 
     monkeypatch.setattr(fbm, "get_placement", lambda: _make_view())
@@ -1333,8 +1330,7 @@ async def test_clear_worker_error_notifies(monkeypatch):
     app = FleetTestApp()
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
-        body = app.screen.query_one("FleetBody")
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append(msg))
         await pilot.press("ctrl+x")
         await pilot.pause()
         await app.workers.wait_for_complete()
@@ -1431,7 +1427,7 @@ async def test_failed_change_restores_live_view(monkeypatch):
     async with app.run_test(size=(140, 44)) as pilot:
         await pilot.pause()
         body = app.screen.query_one(FleetBody)
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append(msg))
         await _toggle_device(pilot, "#dev-embed-2")  # dirty draft
         await pilot.press("ctrl+s")
         await app.workers.wait_for_complete()
@@ -1471,7 +1467,7 @@ async def test_reload_read_error_after_a_failed_change_keeps_the_change_error(mo
         await pilot.pause()
         await app.workers.wait_for_complete()  # finish the initial load
         body = app.screen.query_one(FleetBody)
-        monkeypatch.setattr(body, "notify", lambda msg, **k: notes.append(msg))
+        monkeypatch.setattr(app, "notify", lambda msg, **k: notes.append(msg))
         await pilot.press("ctrl+s")
         await app.workers.wait_for_complete()
         await pilot.pause()
@@ -2962,9 +2958,17 @@ async def test_choosing_auto_drops_a_replica_count_from_the_cpu_choice(monkeypat
     assert calls == ['{"chat": {"target": "auto"}, "embed": {"target": "auto"}}']
 
 
+def _row_controls(app) -> tuple[list[str | None], list[str]]:  # type: ignore[no-untyped-def]
+    """The lit toggles and the replica counts of the role rows."""
+    lit = [pill.id for pill in app.screen.query(".dev-toggle.on")]
+    return lit, [str(count.render()) for count in app.screen.query(".rep-count")]
+
+
 async def _press_pill(app, pilot, selector: str) -> None:  # type: ignore[no-untyped-def]
+    """Press a pill of a role row and wait until the rows show the change."""
+    before = _row_controls(app)
     app.screen.query_one(selector, FleetPill).press()
-    await pilot.pause()
+    assert await wait_until(pilot, lambda: _row_controls(app) != before, timeout=30), selector
 
 
 def _shown_count(app, role: str) -> str:  # type: ignore[no-untyped-def]
@@ -2994,7 +2998,9 @@ async def test_plus_on_a_row_freed_from_a_saved_cpu_entry_is_refused_as_automati
         assert _shown_count(app, "embed") == "x1"
         await _press_pill(app, pilot, "#rep-embed-inc")
         assert _shown_count(app, "embed") == "x2"
+        # A key can reach its handler after the press of the key returns.
         await _press_keys(app, pilot, key)
+        assert await wait_until(pilot, lambda: bool(_notices(app)), timeout=30)
         assert _notices(app) == [(_AUTO_ROW_EMBED, "error")]
 
     assert calls == []

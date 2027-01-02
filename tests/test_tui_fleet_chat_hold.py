@@ -16,6 +16,7 @@ from lilbee.cli.tui.widgets import gpu_fleet_panel as gfp
 from lilbee.cli.tui.widgets.fleet_drawer import FleetDrawer
 from tests._async_wait import wait_until
 from tests._lilbee_app_test_host import await_chat, send_key_burst
+from tests._toasts import posted_toasts
 from tests.conftest import make_mock_services
 from tests.test_tui_fleet import _make_view
 
@@ -46,13 +47,15 @@ class _HeldChanges:
         monkeypatch.setattr(fbm, "set_placement", self._change)
         monkeypatch.setattr(fbm, "wait_chat_ready", lambda: None)
         monkeypatch.setattr(gfp, "probe_gpu_stats", lambda devices: {})
-        handle = ChatScreen.on_fleet_body_placement_reloading
+        handle = ChatScreen._on_fleet_changing
 
-        def record(screen: ChatScreen, event: fbm.FleetBody.PlacementReloading) -> None:
-            self.messages.append(event.active)
-            handle(screen, event)
+        def record(screen: ChatScreen, changing: bool) -> None:
+            # The call at mount, before any change, is not a change.
+            if changing or self.messages:
+                self.messages.append(changing)
+            handle(screen, changing)
 
-        monkeypatch.setattr(ChatScreen, "on_fleet_body_placement_reloading", record)
+        monkeypatch.setattr(ChatScreen, "_on_fleet_changing", record)
 
     def _change(self, *_args: object):  # type: ignore[no-untyped-def]
         release = threading.Event()
@@ -86,7 +89,7 @@ def _held(chat: ChatScreen) -> bool:
 
 async def _assert_free(app: LilbeeApp, pilot, chat: ChatScreen) -> None:  # type: ignore[no-untyped-def]
     """A typed prompt leaves the box on Enter."""
-    assert await wait_until(pilot, lambda: not chat.reloading_placement, timeout=30.0)
+    assert await wait_until(pilot, lambda: not app.fleet_changing, timeout=30.0)
     box = chat.query_one("#chat-input")
     assert not box.disabled
     box.focus()
@@ -129,12 +132,13 @@ async def test_chat_is_free_once_the_change_ends(
             box = chat.query_one("#chat-input")
             assert await wait_until(pilot, lambda: app.focused is box, timeout=30.0)
         await _assert_free(app, pilot, chat)
-        assert [note.message for note in app._notifications] == (["change failed"] if fails else [])
+        # Posted toasts, not live ones: a slow host lets a toast expire before this read.
+        assert [note.message for note in posted_toasts()] == (["change failed"] if fails else [])
         assert changes.messages == [True, False]
 
 
 @pytest.mark.asyncio
-async def test_chat_stays_held_until_the_last_of_two_changes_ends(
+async def test_a_drawer_opened_during_a_change_starts_no_second_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     changes = _HeldChanges(monkeypatch, fails=False)
@@ -148,11 +152,10 @@ async def test_chat_stays_held_until_the_last_of_two_changes_ends(
             await _close_drawer(pilot, chat)
             await _open_drawer(pilot, chat)
             await pilot.press("ctrl+x")
-            assert await wait_until(pilot, lambda: len(changes.releases) == 2, timeout=30.0)
-            changes.releases[0].set()
-            assert await wait_until(pilot, lambda: changes.messages.count(False) == 1, timeout=30.0)
+            await pilot.pause()
+            assert len(changes.releases) == 1
             assert _held(chat)
         finally:
             changes.release_all()
         await _assert_free(app, pilot, chat)
-        assert changes.messages == [True, True, False, False]
+        assert changes.messages == [True, False]

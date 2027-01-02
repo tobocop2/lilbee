@@ -30,7 +30,7 @@ _LATER_CANDIDATE_SKILLS = [_SKILL_FIXTURES / "SKILL-v0.6.900rc3.md"]
 # The reference-settings.md of each release candidate.
 _CANDIDATE_REFERENCES = [
     _SKILL_FIXTURES / f"reference-settings-v{release}.md"
-    for release in ("0.6.900rc1", "0.6.900rc2")
+    for release in ("0.6.900rc1", "0.6.900rc2", "0.6.900rc3")
 ]
 # Every skill file in every release's PyPI wheel: release, path, sha256, installed, installer.
 _RELEASED_DIGESTS = _SKILL_FIXTURES / "released-skill-digests.tsv"

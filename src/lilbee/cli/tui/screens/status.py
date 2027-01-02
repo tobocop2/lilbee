@@ -22,6 +22,7 @@ from textual.screen import Screen
 from textual.widgets import Collapsible, DataTable, Static
 from textual.worker import Worker, WorkerState
 
+from lilbee.app.embedder_health import embedder_warning
 from lilbee.app.services import get_services
 from lilbee.app.settings import SCANNED_PAGES_LABEL, scanned_pages_state
 from lilbee.app.status import (
@@ -98,6 +99,7 @@ class _Runtime:
     serving: list[ServingStatus] = field(default_factory=list)
     chat_ctx: tuple[int, tuple[CtxStep, ...]] | None = None
     chunk_tokens: int | None = None
+    embedder_warning: str = ""
 
 
 # The pill of each role state: its text and its color.
@@ -130,7 +132,14 @@ def _read_runtime() -> _Runtime:
             states[served.role] = provider.role_state(served.role)
         except Exception:
             log.debug("Failed to read the %s role for status", served.role, exc_info=True)
-    return _Runtime(states, serving, provider_chat_context(), chunk_tokens())
+    warning = embedder_warning()
+    return _Runtime(
+        states,
+        serving,
+        provider_chat_context(),
+        chunk_tokens(),
+        warning.line if warning else "",
+    )
 
 
 # Label-column width used across the status sections so keys line up
@@ -194,6 +203,8 @@ def _build_config_content(runtime: _Runtime) -> Content:
         lines.insert(3, _kv_line("Chunk size", f"{runtime.chunk_tokens} tokens"))
     if runtime.chat_ctx is not None:
         lines.append(_kv_line("Chat context", chat_ctx_display(*runtime.chat_ctx)))
+    if runtime.embedder_warning:
+        lines.append(Content.styled(runtime.embedder_warning, "$error"))
     return Content("\n").join(lines)
 
 

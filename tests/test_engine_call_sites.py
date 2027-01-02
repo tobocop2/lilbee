@@ -47,7 +47,7 @@ from lilbee.providers.fleet.placement import InstancePlan, ModelPlacementInput
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.roles import EngineBackend, RoleTarget, RunsOn, WorkerRole
 from lilbee.providers.routing_provider import RoutingProvider
-from tests._fleet_engines import engines_for_all_roles
+from tests._fleet_engines import engines_for_all_roles, stub_engine_book
 from tests.conformance.fake_adapter import BundledFakeAdapter
 
 SPY_META = {"architecture": "spyarch", "context_length": "4096", "expert_count": "8"}
@@ -1261,8 +1261,7 @@ class TestProviderCallersAskTheRoleEngine:
 
     @pytest.fixture
     def mixed(self, spy: SpyEngine, monkeypatch: pytest.MonkeyPatch) -> None:
-        book = {**engines_for_all_roles(spy), WorkerRole.CHAT: LLAMA}
-        monkeypatch.setattr(EngineBook, "read", lambda self: BookReading(book, {}))
+        stub_engine_book(monkeypatch, {**engines_for_all_roles(spy), WorkerRole.CHAT: LLAMA})
         monkeypatch.setattr(planning, "snapshot_engine", lambda engines: LLAMA)
 
     def test_supports_rerank_asks_the_rerank_engine(
@@ -1324,8 +1323,8 @@ class TestProviderCallersAskTheRoleEngine:
     def test_embed_token_cap_is_none_when_the_embed_role_has_no_engine(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        book = {WorkerRole.CHAT: LLAMA}
-        monkeypatch.setattr(EngineBook, "read", lambda self: BookReading(book, {}))
+        stub_engine_book(monkeypatch, {WorkerRole.CHAT: LLAMA})
+        monkeypatch.setattr(planning, "planned_embed_token_cap", lambda _ref, *, engine: 504)
         assert FleetProvider().embed_token_cap() is None
 
     def test_the_placeable_check_asks_each_role_engine_and_the_total_asks_the_host(

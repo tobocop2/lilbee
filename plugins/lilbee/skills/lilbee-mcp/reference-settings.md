@@ -33,9 +33,10 @@ carries a notice, as it does for `lilbee_settings_set`.
 ## Settings that only a person changes
 
 `lilbee_settings_set` and `lilbee_settings_reset` refuse a setting that names a folder, a
-program or an address: `documents_dir`, `vault_base`, `linked_roots`, `llama_server_path`,
-`crawl_browser_extra_args`, `crawl_login_host`, `ollama_base_url`, `lm_studio_base_url` and
-`release_check_url`. One of them in a call refuses the whole call. The error names the
+program or an address, or that is a system prompt: `documents_dir`, `vault_base`,
+`linked_roots`, `llama_server_path`, `crawl_browser_extra_args`, `crawl_login_host`,
+`ollama_base_url`, `lm_studio_base_url`, `release_check_url`, `rag_system_prompt` and
+`general_system_prompt`. One of them in a call refuses the whole call. The error names the
 command. Give that command to the user. Do not run it or edit `config.toml` yourself.
 
 `lilbee_init` ignores these settings in the `config.toml` of the folder. If its answer has

@@ -14,18 +14,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 from lilbee.core import settings
-from lilbee.core.config import CONFIG_FILE_NAME, active_config
-from lilbee.core.config.defaults import LOG_DIR_NAME
-from lilbee.core.project_state import STATE_FILE_NAME
+from lilbee.core.config import active_config
 from lilbee.core.security import PathTraversalError, validate_path_within
 from lilbee.core.system import DiskSpelling, is_ignored_dir
 from lilbee.data.extract.code_chunker import is_code_file
 from lilbee.data.ingest.ignore import IgnoreRules
+from lilbee.data.ingest.own_paths import OwnPaths
 from lilbee.data.store.types import CitationRecord, SourceType
 from lilbee.data.types import CODE_CONTENT_TYPE, IMAGE_CONTENT_TYPE, PDF_CONTENT_TYPE, ShardId
-from lilbee.runtime.engine_lock import host_engine_dir, private_engine_dir
-from lilbee.runtime.lock import SYNC_TURN_OWNER_NAME
-from lilbee.runtime.shard_process import SHARDS_DIRNAME
 
 if TYPE_CHECKING:
     from lilbee.core.config import Config
@@ -388,12 +384,14 @@ def _walk_root(
     progress: _ScanProgress,
     rules: IgnoreRules,
     claimed: frozenset[Path],
+    own: OwnPaths,
 ) -> Iterator[ScannedFile]:
     """Yield the files under *base* lilbee knows, keyed relative to it (prefixed by *label*).
 
     A refused format is yielded with its reason; an unknown format is left out.
     A path in *claimed* is left out: it holds lilbee's own files, or it is another
-    registered root, whose own entry walks it, so no file has two keys.
+    registered root, whose own entry walks it, so no file has two keys. So is what
+    *own* holds of another library, and a file that links to what *own* holds.
 
     Symlinks are not followed (``followlinks=False``): each root is walked as the
     real tree it names, so there is no traversal loop and no path can escape the
@@ -406,15 +404,17 @@ def _walk_root(
     walk = os.walk(base, topdown=True, onerror=progress.could_not_open, followlinks=False)
     for root, dirs, filenames in walk:
         here = Path(root)
+        private = own.names_in(here, (*dirs, *filenames))
         dirs[:] = [
             d
             for d in dirs
-            if not is_ignored_dir(d, ignore_dirs)
+            if d not in private
+            and not is_ignored_dir(d, ignore_dirs)
             and not (claimed and here / d in claimed)
             and not rules.excludes_entry(here / d, base=base, is_dir=True)
         ]
         for fname in filenames:
-            if fname.startswith("."):
+            if fname.startswith(".") or fname in private:
                 continue
             path = here / fname
             if claimed and path in claimed:
@@ -424,6 +424,8 @@ def _walk_root(
                 continue
             rel = path.relative_to(base).as_posix()
             entry = _scan_entry(path, f"{label}/{rel}" if label else rel)
+            if entry is not None and path.is_symlink() and own.holds(path):
+                entry = None
             # tick per file visited, not per match: a skip-heavy tree still walks
             # slowly and must still show a heartbeat.
             progress.tick(matched=entry is not None and entry.excluded is None)
@@ -440,8 +442,7 @@ def walk_reaches(base: Path, target: Path, rules: IgnoreRules, spelling: DiskSpe
     one time for all the calls that share it.
     """
     config = active_config()
-    own_paths = _roots_below(base, _own_paths(config.data_root), spelling)
-    if any(target.is_relative_to(own) for own in own_paths):
+    if OwnPaths(config.data_root, spelling).holds(target):
         return False
     ignore_dirs = config.ignore_dirs
     is_file = target.is_file()
@@ -456,25 +457,12 @@ def walk_reaches(base: Path, target: Path, rules: IgnoreRules, spelling: DiskSpe
     return True
 
 
-def _own_paths(corpus_root: Path) -> list[str]:
-    """The index, engine, settings, state and log paths of the library at *corpus_root*.
-
-    A fan-out worker has a data root and an engine folder of its own, so the paths
-    come from the library's root and the host, the same in every process.
-    """
-    names = (CONFIG_FILE_NAME, STATE_FILE_NAME, SYNC_TURN_OWNER_NAME)
-    folders = (SHARDS_DIRNAME, LOG_DIR_NAME)
-    engines = (host_engine_dir(), private_engine_dir(corpus_root))
-    in_root = (corpus_root / name for name in (*names, *folders))
-    return [str(path) for path in (active_config().data_dir, *engines, *in_root)]
-
-
-def _roots_below(base: Path, roots: Iterable[str], spelling: DiskSpelling) -> frozenset[Path]:
+def _roots_below(base: Path, roots: Iterable[Path], spelling: DiskSpelling) -> frozenset[Path]:
     """Each of *roots* that lies below *base*, as the path the walk of *base* meets it at."""
     top = spelling.of(base)
     return frozenset(
         base / path.relative_to(top)
-        for path in (spelling.of(Path(root)) for root in roots)
+        for path in (spelling.of(root) for root in roots)
         if path != top and path.is_relative_to(top)
     )
 
@@ -489,24 +477,29 @@ def _walk_corpus(
     A single-file root is the file the user named at ``add`` time, so no ignore
     pattern is consulted for it: naming a file is a stronger statement than a
     pattern that would have swept it up. A root below another root is walked by
-    its own entry alone. *corpus_root* is the data root of the library.
+    its own entry alone. A root that is one of lilbee's own paths, or lies in one,
+    gives nothing. *corpus_root* is the data root of the library.
     """
     config = active_config()
     progress = progress if progress is not None else _ScanProgress()
     rules = rules if rules is not None else IgnoreRules.for_corpus(corpus_root)
     spelling = DiskSpelling()
-    own = _own_paths(corpus_root)
-    left_out = [*config.linked_roots.values(), *own]
-    if config.documents_dir.exists():
-        claimed = _roots_below(config.documents_dir, own, spelling)
+    own = OwnPaths(corpus_root, spelling)
+    left_out = [*map(Path, config.linked_roots.values()), *own.paths]
+    if config.documents_dir.exists() and not own.holds(config.documents_dir):
+        claimed = _roots_below(config.documents_dir, own.paths, spelling)
         yield from _walk_root(
-            config.documents_dir, None, config.ignore_dirs, progress, rules, claimed
+            config.documents_dir, None, config.ignore_dirs, progress, rules, claimed, own
         )
     for label, root in config.linked_roots.items():
         root_path = Path(root)
+        if own.holds(root_path):
+            continue
         if root_path.is_dir():
             claimed = _roots_below(root_path, left_out, spelling)
-            yield from _walk_root(root_path, label, config.ignore_dirs, progress, rules, claimed)
+            yield from _walk_root(
+                root_path, label, config.ignore_dirs, progress, rules, claimed, own
+            )
         elif root_path.is_file() and (entry := _scan_entry(root_path, label)) is not None:
             yield entry
 
@@ -540,8 +533,12 @@ def discover_dir(directory: Path) -> CorpusScan:
     rules = IgnoreRules.for_corpus(config.data_root)
     ignore_dirs = config.ignore_dirs
     progress = _ScanProgress()
-    claimed = _roots_below(directory, _own_paths(config.data_root), DiskSpelling())
-    entries = _walk_root(directory, None, ignore_dirs, progress, rules, claimed)
+    spelling = DiskSpelling()
+    own = OwnPaths(config.data_root, spelling)
+    if own.holds(directory):
+        return _as_scan((), progress)
+    claimed = _roots_below(directory, own.paths, spelling)
+    entries = _walk_root(directory, None, ignore_dirs, progress, rules, claimed, own)
     return _as_scan(entries, progress)
 
 

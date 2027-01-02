@@ -91,7 +91,7 @@ Usage:
 
 Environment:
   LILBEE_URL       remote lilbee server; \`mcp\` bridges to <url> instead of a local binary
-  LILBEE_TOKEN     bearer session token for LILBEE_URL
+  LILBEE_TOKEN     key for LILBEE_URL (\`lilbee token --agent\` on that machine)
   LILBEE_BIN       explicit path to a lilbee binary
   LILBEE_DATA_DIR  library location for \`mcp\` (same as --data-dir)
   LILBEE_VARIANT   download variant override: default | cu121 | cu124 | cu125 |

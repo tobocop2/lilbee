@@ -1,4 +1,4 @@
-"""Session token auth middleware with decorator-based read-only marking."""
+"""The two server keys, the middleware that checks them and the guard that refuses agents."""
 
 from __future__ import annotations
 
@@ -7,12 +7,15 @@ import json
 import logging
 import secrets
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from litestar import Router
-from litestar.exceptions import NotAuthorizedException
-from litestar.handlers import HTTPRouteHandler
+from litestar.connection import ASGIConnection
+from litestar.exceptions import NotAuthorizedException, PermissionDeniedException
+from litestar.handlers import BaseRouteHandler, HTTPRouteHandler
 from litestar.plugins import InitPlugin
 from litestar.routes import HTTPRoute
 from litestar.types import ASGIApp, Receive, Scope, Send
@@ -34,7 +37,62 @@ _BOOT_LOCK_TIMEOUT_S = 30
 # tokens roughly a quarter weaker than the ones this module mints.
 _MIN_TOKEN_CHARS = len(secrets.token_urlsafe(_TOKEN_BYTES))
 
+# Handler ``opt`` key of a route that is open to an agent; every other route refuses one.
+AGENT_ALLOWED_KEY = "agent_allowed"
+
+_AGENT_REFUSED = (
+    "An agent cannot use this route. Use the lilbee tools at /mcp, or ask the person who runs "
+    "lilbee to do this."
+)
+
 F = TypeVar("F", bound=Callable[..., Any])
+
+
+class Caller(StrEnum):
+    """Who sends a request, as its key tells."""
+
+    PERSON = "person"
+    AGENT = "agent"
+
+
+class KeyField(StrEnum):
+    """The field of server.json that holds the key of each caller."""
+
+    PERSON = "token"
+    AGENT = "agent_token"
+
+
+@dataclass(frozen=True)
+class _PersistedKeys:
+    """The usable keys of a server.json; None for a key that is missing or malformed."""
+
+    person: str | None = None
+    agent: str | None = None
+
+
+def _usable_key(value: object) -> str | None:
+    """*value* when it has the shape of a key that this module mints, else None."""
+    # server.json is untyped JSON, so a key can be any JSON value.
+    if isinstance(value, str) and value.isascii() and len(value) >= _MIN_TOKEN_CHARS:
+        return value
+    return None
+
+
+def _carries(auth_header: str, key: str) -> bool:
+    """Whether *auth_header* is the bearer header of *key*, compared in constant time."""
+    # As bytes: compare_digest raises on a str that is not ASCII.
+    return hmac.compare_digest(auth_header.encode(), f"Bearer {key}".encode())
+
+
+def refuse_agents(
+    connection: ASGIConnection[Any, Any, Any, Any], handler: BaseRouteHandler
+) -> None:
+    """Guard of the whole app: refuse an agent unless *handler* carries the agent mark."""
+    # A handler that checks the key itself leaves no caller in the scope.
+    if connection.scope.get("auth") is not Caller.AGENT:
+        return
+    if not handler.opt.get(AGENT_ALLOWED_KEY, False):
+        raise PermissionDeniedException(_AGENT_REFUSED)
 
 
 # Route handlers AuthMiddleware skips, registered at import by the decorator
@@ -47,8 +105,9 @@ def auth_checked_in_handler(fn: F) -> F:
     """Mark a route whose token check runs inside the handler, not in middleware.
 
     Not an exemption: the route must still reject an unauthenticated caller
-    itself. Only ``/v1/*`` uses this, to answer a bad token with the OpenAI
-    error envelope instead of Litestar's 401 shape.
+    itself. ``refuse_agents`` does not see its caller either, so the route is open
+    to an agent unless the handler refuses one. Only ``/v1/*`` uses this, to answer
+    a bad token with the error envelope of its API instead of Litestar's 401 shape.
     ``test_every_route_is_authenticated`` holds the line.
 
     Must sit *below* the route decorator so it receives the raw function, which
@@ -75,37 +134,36 @@ def server_json_path() -> Path:
 
 
 class SessionManager:
-    """Manages the server session token lifecycle.
-    Replaces the old module-level ``_session_token`` global so that auth
-    state is explicit and injectable rather than hidden mutable state.
-    """
+    """The key of the person, the key of the agents, and the file that holds both."""
 
     def __init__(self) -> None:
         self.token: str | None = None
+        self.agent_token: str | None = None
         # False until load_or_generate() or disable() runs. validate() fails
         # closed while unset so an app served without its lifespan (or after
         # cleanup) never silently accepts unauthenticated mutating requests.
         self._initialized: bool = False
 
     def load_or_generate(self) -> str:
-        """Return the persisted token if shape-valid; generate a new one otherwise.
+        """Load both persisted keys, mint what is missing, and return the person's key.
 
-        Read and write happen under a file lock so concurrent boots converge on
-        one token: without it both see no file, both mint, and the last write
-        rejects every client that read the other's file.
+        A new person key always comes with a new agent key. Read and write happen
+        under a file lock so concurrent boots converge on one pair: without it both
+        see no file, both mint, and the last write rejects every client that read
+        the other's file.
         """
         path = server_json_path()
         with file_lock_or_warn(path, _BOOT_LOCK_TIMEOUT_S):
-            existing = self._read_persisted_token(path)
-            if existing is not None:
-                # The token is reused indefinitely and the file can arrive
+            saved = self._read_persisted_keys(path)
+            self.token = saved.person or secrets.token_urlsafe(_TOKEN_BYTES)
+            self.agent_token = saved.agent or secrets.token_urlsafe(_TOKEN_BYTES)
+            if saved == _PersistedKeys(self.token, self.agent_token):
+                # The keys are reused indefinitely and the file can arrive
                 # world-readable (backup, older release), so narrow on every load.
                 harden_private_file(path)
-                self.token = existing
-                self._initialized = True
-                return existing
-            self.token = secrets.token_urlsafe(_TOKEN_BYTES)
-            write_private_text(path, json.dumps({"token": self.token}))
+            else:
+                keys = {KeyField.PERSON: self.token, KeyField.AGENT: self.agent_token}
+                write_private_text(path, json.dumps(keys))
             self._initialized = True
             return self.token
 
@@ -116,39 +174,37 @@ class SessionManager:
         once disabled, but denies until either this or load_or_generate() runs.
         """
         self.token = None
+        self.agent_token = None
         self._initialized = True
 
     @staticmethod
-    def _read_persisted_token(path: Path) -> str | None:
-        """Return a previously-persisted token if shape-valid, else None.
+    def _read_persisted_keys(path: Path) -> _PersistedKeys:
+        """Return the usable keys of *path*.
 
-        Total by design: every way the file can be unusable returns None so the
-        caller mints a fresh token. A corrupt server.json must never be the
-        reason the server refuses to boot, since nothing would point the user at
-        the file to delete.
+        Total by design: every way the file can be unusable returns no keys so the
+        caller mints fresh ones. A corrupt server.json must never be the reason the
+        server refuses to boot, since nothing would point the user at the file to
+        delete.
         """
         try:
-            raw = path.read_text(encoding="utf-8")
-        except OSError:
-            return None
-        except UnicodeDecodeError:
-            # Not an OSError: a truncated write or a file clobbered by another
-            # tool leaves bytes that are not valid UTF-8.
-            return None
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return None
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            # A truncated write leaves bytes that are not valid UTF-8.
+            return _PersistedKeys()
+        # server.json is untyped JSON; another tool can leave any value in it.
         if not isinstance(data, dict):
-            return None
-        token = data.get("token")
-        if not isinstance(token, str) or len(token) < _MIN_TOKEN_CHARS:
-            return None
-        return token
+            return _PersistedKeys()
+        person = _usable_key(data.get(KeyField.PERSON))
+        agent = _usable_key(data.get(KeyField.AGENT))
+        # Equal keys would make every agent the person.
+        if person is None or agent == person:
+            agent = None
+        return _PersistedKeys(person, agent)
 
     def cleanup(self) -> None:
         """Remove server.json on shutdown and reset to the uninitialized state."""
         self.token = None
+        self.agent_token = None
         self._initialized = False
         path = server_json_path()
         try:
@@ -158,8 +214,8 @@ class SessionManager:
             # already invalidated above and the file is rewritten on next boot.
             log.debug("Could not remove %s at shutdown.", path, exc_info=True)
 
-    def validate(self, auth_header: str) -> bool:
-        """Check whether *auth_header* carries a valid bearer token.
+    def validate(self, auth_header: str) -> Caller | None:
+        """Return whose key *auth_header* carries, or None when it carries neither.
 
         Fails closed until initialized: a request reaching auth before the
         lifespan ran (or after cleanup) is denied rather than allowed.
@@ -167,8 +223,12 @@ class SessionManager:
         if not self._initialized:
             raise NotAuthorizedException("Server authentication is not initialized")
         if self.token is None:
-            return True  # auth explicitly disabled via disable()
-        return hmac.compare_digest(auth_header, f"Bearer {self.token}")
+            return Caller.PERSON  # auth explicitly disabled via disable()
+        if _carries(auth_header, self.token):
+            return Caller.PERSON
+        if self.agent_token is not None and _carries(auth_header, self.agent_token):
+            return Caller.AGENT
+        return None
 
 
 # Singleton instance: used by AuthMiddleware and the app lifespan.
@@ -176,7 +236,7 @@ session_manager = SessionManager()
 
 
 class AuthMiddleware:
-    """Bearer token auth middleware for mutating endpoints."""
+    """Check the bearer key of every request and put its caller in the scope."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -197,11 +257,12 @@ class AuthMiddleware:
             return
 
         headers = dict(scope.get("headers", []))
-        auth_header = headers.get(b"authorization", b"").decode()
-        if session_manager.validate(auth_header):
-            await self.app(scope, receive, send)
-            return
-        raise NotAuthorizedException("Missing or invalid bearer token")
+        auth_header = headers.get(b"authorization", b"").decode("latin-1")
+        caller = session_manager.validate(auth_header)
+        if caller is None:
+            raise NotAuthorizedException("Missing or invalid bearer token")
+        scope["auth"] = caller
+        await self.app(scope, receive, send)
 
 
 BEARER_SCHEME = "bearerAuth"

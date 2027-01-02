@@ -15,8 +15,9 @@ import pytest
 from lilbee.app import presets
 from lilbee.core import blocked_networks, settings
 from lilbee.core.config import Config, cfg
+from lilbee.modelhub.model_availability import _resolve_via_parse, _resolve_via_provider_key
 from lilbee.modelhub.model_manager.core import _prefixed_source
-from lilbee.modelhub.role_validator import _is_registry_ref
+from lilbee.modelhub.role_validator import is_registry_ref
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
 from lilbee.providers.backends.liter_llm.config import _route_model, rerank_route
 from lilbee.providers.base import ProviderError, ProviderErrorKind
@@ -41,11 +42,7 @@ from lilbee.providers.server_registry import (
     route_for,
 )
 from lilbee.providers.serving import routes_native
-from lilbee.server.handlers.models import (
-    _require_model_available,
-    _resolve_via_parse,
-    _resolve_via_provider_key,
-)
+from lilbee.server.handlers.models import _require_model_available
 from tests import _fake_sdk as fakes
 
 _DENIED = PermissionError(errno.EACCES, "Permission denied")
@@ -326,14 +323,14 @@ class TestParse:
 class TestRegistryRef:
     def test_a_preset_ref_is_no_registry_ref(self) -> None:
         _store(_preset())
-        assert _is_registry_ref("wired/m") is False
+        assert is_registry_ref("wired/m") is False
 
     def test_the_same_ref_with_no_preset_is_a_registry_ref(self) -> None:
-        assert _is_registry_ref("wired/m") is True
+        assert is_registry_ref("wired/m") is True
 
     def test_a_bare_name_that_equals_a_preset_is_a_registry_ref(self) -> None:
         _store(_preset())
-        assert _is_registry_ref("wired") is True
+        assert is_registry_ref("wired") is True
 
     @pytest.mark.parametrize("ref", ["wired/repo", "wired/repo#safetensors"])
     def test_a_ref_under_a_preset_name_is_not_a_native_rerank_ref(self, ref: str) -> None:

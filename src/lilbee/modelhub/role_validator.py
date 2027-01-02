@@ -78,7 +78,7 @@ def _resolve_installed_task(registry: ModelRegistry, ref: str) -> ModelTask | No
     return ModelTask(manifest.task)
 
 
-def _is_registry_ref(ref: str) -> bool:
+def is_registry_ref(ref: str) -> bool:
     """Whether *ref* names something the model registry can hold."""
     if not ref or not ref.strip():
         return False
@@ -88,9 +88,16 @@ def _is_registry_ref(ref: str) -> bool:
 
 def _skips_catalog_check(ref: str, *, allow_bypass: bool) -> bool:
     """Whether *ref* skips the catalog check."""
-    if not _is_registry_ref(ref):
+    if not is_registry_ref(ref):
         return True
     return allow_bypass and _model_task_validation_bypassed()
+
+
+def needs_server_check(ref: str) -> bool:
+    """Whether only a model server or a provider can say that *ref* is a model."""
+    if not ref.strip() or is_registry_ref(ref):
+        return False
+    return not _model_task_validation_bypassed()
 
 
 def _canonical_pick_ref(ref: str, entry: CatalogModel, want: ModelTask) -> str:
@@ -204,7 +211,7 @@ def unregistered_role_refs(config: Config, registry: ModelRegistry) -> dict[str,
     return {
         field_name: ref
         for field_name, ref in configured_role_refs(config).items()
-        if _is_registry_ref(ref) and install_state(ref, registry) is not InstallState.REGISTERED
+        if is_registry_ref(ref) and install_state(ref, registry) is not InstallState.REGISTERED
     }
 
 

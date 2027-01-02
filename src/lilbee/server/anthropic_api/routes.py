@@ -283,17 +283,17 @@ def _error_response(
 
 
 def _auth_failure(request: Request) -> Response | None:
-    """Return a 401 envelope if the bearer token is missing/wrong, else None.
+    """Return a 401 envelope if the bearer key is missing/wrong, else None.
 
-    Claude Code sends ``ANTHROPIC_AUTH_TOKEN`` as a bearer Authorization
-    header, which is exactly the session token check every /v1 route runs.
+    The key of the person and the key of an agent both open the route. Claude
+    Code sends ``ANTHROPIC_AUTH_TOKEN`` as a bearer Authorization header.
     """
     auth_header = request.headers.get("authorization", "")
     try:
-        authorized = session_manager.validate(auth_header)
+        caller = session_manager.validate(auth_header)
     except NotAuthorizedException:
-        authorized = False
-    if authorized:
+        caller = None
+    if caller is not None:
         return None
     return _error_response(401, CompletionsErrorCode.INVALID_API_KEY, "Missing or invalid API key.")
 

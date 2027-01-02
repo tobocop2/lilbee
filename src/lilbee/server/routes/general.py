@@ -1,8 +1,9 @@
 """General routes: health, status, config, source, warm.
 
-Every route needs the token, ``/api/health`` included: it reports the chat
+Every route needs a key, ``/api/health`` included: it reports the chat
 engine's last error, which carries model paths and loader failures. A local
-probe reads the token from server.json like every other local client.
+probe reads the key from server.json like every other local client. Health is
+the one route here that the key of an agent opens.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from lilbee.app.settings import client_config_failure_message
 from lilbee.core.client_text import client_text
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.server import handlers
+from lilbee.server.auth import AGENT_ALLOWED_KEY
 from lilbee.server.content_disposition import CONTENT_DISPOSITION, attachment_disposition
 from lilbee.server.handlers.sse import SSE_MEDIA_TYPE
 from lilbee.server.models import (
@@ -40,7 +42,7 @@ from lilbee.server.models import (
 from lilbee.server.routes.engines import NO_LIBRARY_KEY
 
 
-@get("/api/health", opt={NO_LIBRARY_KEY: True})
+@get("/api/health", opt={NO_LIBRARY_KEY: True, AGENT_ALLOWED_KEY: True})
 async def health_route() -> HealthResponse:
     """Service health check returning server version and uptime status."""
     return await handlers.health()

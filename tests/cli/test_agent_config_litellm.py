@@ -36,7 +36,9 @@ def isolated_env(tmp_path, monkeypatch):
 
 
 def _write_server_session(token: str, port: int) -> None:
-    server_json_path().write_text(json.dumps({"token": token}))
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": token}), encoding="utf-8"
+    )
     (cfg.data_dir / "server.port").write_text(str(port))
 
 
@@ -120,7 +122,9 @@ def test_litellm_config_applies_data_dir_override(tmp_path):
     alt = tmp_path / "alt"
     alt_data = alt / "data"
     alt_data.mkdir(parents=True)
-    (alt_data / "server.json").write_text(json.dumps({"token": "alt-token"}))
+    (alt_data / "server.json").write_text(
+        json.dumps({"token": "person-key", "agent_token": "alt-token"}), encoding="utf-8"
+    )
     (alt_data / "server.port").write_text("8799")
     registry = _fake_registry([(_CHAT_REF_A, "chat")])
     with patch(

@@ -23,7 +23,9 @@ from lilbee.providers.base import LLMProvider, ProviderError
 from lilbee.providers.fleet.provider import FleetProvider
 from lilbee.providers.routing_provider import RoutingProvider
 from lilbee.runtime.daemon_call import DaemonCall
-from tests._signals import child_preexec
+from tests._signals import TEST_TIMEOUT_S, child_preexec, killed_at_the_ceiling
+
+pytestmark = pytest.mark.timeout(TEST_TIMEOUT_S)
 
 _FAILURE_CEILING_S = 30.0
 _WAKE_LIMIT_S = 5.0
@@ -189,10 +191,6 @@ class _Serve:
             encoding="utf-8",
             preexec_fn=child_preexec(preexec),
         )
-        # A kill at the failure ceiling turns a blocked read of the output into an EOF.
-        self.ceiling = threading.Timer(_FAILURE_CEILING_S, self.process.kill)
-        self.ceiling.daemon = True
-        self.ceiling.start()
         self.port = int(self.read_until("Listening on").rsplit(":", 1)[1])
         self.client: socket.socket | None = None
         self.output = ""
@@ -201,19 +199,30 @@ class _Serve:
         """Block until the server prints a line holding *needle*; EOF is a failure."""
         assert self.process.stdout is not None
         seen = []
-        for line in self.process.stdout:
-            if needle in line:
-                return line.strip()
-            seen.append(line)
-        raise AssertionError(f"the server ended before it printed {needle!r}: {seen[-12:]}")
+        with killed_at_the_ceiling(self.process, _FAILURE_CEILING_S):
+            for line in self.process.stdout:
+                if needle in line:
+                    return line.strip()
+                seen.append(line)
+            status = self.process.wait()
+        raise AssertionError(
+            f"the server ended with status {status} before it printed {needle!r}: {seen[-12:]}"
+        )
 
     def read_until_any(self, needles: tuple[str, ...]) -> str:
         """Block until the server prints a line that is one of *needles*; EOF is a failure."""
         assert self.process.stdout is not None
-        for line in self.process.stdout:
-            if line.strip() in needles:
-                return line.strip()
-        raise AssertionError(f"the server ended before it printed one of {needles!r}")
+        seen = []
+        with killed_at_the_ceiling(self.process, _FAILURE_CEILING_S):
+            for line in self.process.stdout:
+                if line.strip() in needles:
+                    return line.strip()
+                seen.append(line)
+            status = self.process.wait()
+        raise AssertionError(
+            f"the server ended with status {status} before it printed one of {needles!r}: "
+            f"{seen[-12:]}"
+        )
 
     def request(self, method: str, path: str, body: str = "") -> socket.socket:
         """Send a request with the server's token and return the open connection."""
@@ -254,7 +263,6 @@ def start(tmp_path: Path) -> Iterator[Callable[..., _Serve]]:
 
     yield _start
     for server in started:
-        server.ceiling.cancel()
         if server.process.poll() is None:
             server.process.kill()
         server.process.communicate()
@@ -392,18 +400,14 @@ def test_a_stop_signal_during_the_startup_build_exits_with_its_status(tmp_path: 
         stderr=subprocess.STDOUT,
         encoding="utf-8",
     )
-    # A kill at the failure ceiling turns a blocked read of the output into an EOF.
-    ceiling = threading.Timer(_FAILURE_CEILING_S, process.kill)
-    ceiling.daemon = True
-    ceiling.start()
     try:
         assert process.stdout is not None
-        building = next((line for line in process.stdout if "BUILDING" in line), None)
+        with killed_at_the_ceiling(process, _FAILURE_CEILING_S):
+            building = next((line for line in process.stdout if "BUILDING" in line), None)
         assert building is not None, "the server ended before its startup build"
         process.send_signal(signal.SIGTERM)
         output, _ = process.communicate(timeout=_FAILURE_CEILING_S)
     finally:
-        ceiling.cancel()
         if process.poll() is None:
             process.kill()
             process.communicate()

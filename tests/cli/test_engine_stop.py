@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import socket
 
 from typer.testing import CliRunner
 
 from lilbee.cli import app
+from lilbee.cli import engine as cli_engine
 from lilbee.providers.fleet import swap_manager as sm
 from lilbee.providers.fleet.groups import SwapGroup
 from lilbee.runtime import engine_lock
@@ -99,3 +102,45 @@ def test_stop_reaches_the_engine_in_the_host_folder(tmp_path, monkeypatch):
     assert result.exit_code == 0
     assert "Stopped the engine" in result.output
     assert not path.exists()
+
+
+def _refuse_library_locks(monkeypatch, tmp_path, error_number: int) -> None:
+    """Make every lock under the library fail as it does when the library refuses writes."""
+    real = cli_engine.build_lock
+
+    def build_lock(engine_dir, **kwargs):
+        if engine_dir.is_relative_to(tmp_path / "data"):
+            raise OSError(error_number, os.strerror(error_number), str(engine_dir))
+        return real(engine_dir, **kwargs)
+
+    monkeypatch.setattr(cli_engine, "build_lock", build_lock)
+
+
+def test_stop_ends_the_shared_engine_beside_a_read_only_library(tmp_path, monkeypatch):
+    monkeypatch.setattr(sm, "_is_live_llama_swap", lambda _state: True)  # a live engine
+    path = _write_engine_state(tmp_path, where="machine")
+    _refuse_library_locks(monkeypatch, tmp_path, errno.EACCES)
+    result = runner.invoke(app, [*_data_args(tmp_path), "engine", "stop"], env=_env(tmp_path))
+    assert result.exit_code == 0, result.output
+    assert "Stopped the engine" in result.output
+    assert not path.exists()
+
+
+def test_stop_says_a_read_only_library_keeps_its_private_engine(tmp_path, monkeypatch):
+    path = _write_engine_state(tmp_path, where="private")
+    _refuse_library_locks(monkeypatch, tmp_path, errno.EACCES)
+    result = runner.invoke(
+        app, ["--json", *_data_args(tmp_path), "engine", "stop"], env=_env(tmp_path)
+    )
+    assert result.exit_code == 1, result.output
+    message = json.loads(result.output.strip().splitlines()[-1])["error"]
+    assert "Cannot write to the library" in message
+    assert str(path.parent) in message
+    assert path.exists()
+
+
+def test_stop_keeps_an_error_that_is_no_write_refusal(tmp_path, monkeypatch):
+    _refuse_library_locks(monkeypatch, tmp_path, errno.ENOSPC)
+    result = runner.invoke(app, [*_data_args(tmp_path), "engine", "stop"], env=_env(tmp_path))
+    assert isinstance(result.exception, OSError)
+    assert result.exception.errno == errno.ENOSPC

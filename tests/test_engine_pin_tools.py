@@ -36,6 +36,7 @@ def _load(name: str) -> ModuleType:
 
 
 gen = _load("gen_engine_pins")
+_load("github_api")
 bump = _load("bump_engine_pins")
 unpublished = _load("unpublished_packs")
 

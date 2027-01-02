@@ -22,7 +22,6 @@ file free.
 
 from __future__ import annotations
 
-import errno
 import os
 import stat
 import subprocess
@@ -33,12 +32,11 @@ from pathlib import Path
 from typing import Any
 
 from lilbee.providers.base import ProviderError, ProviderErrorKind
+from lilbee.runtime.lock import WRITE_REFUSED_ERRNOS
 
 IN_USE_NAME = ".in-use"
 _OWNER_ONLY_MODE = 0o600
 _BUILD_PATH_PARTS = 3  # engine folder, build folder, a file inside the build
-# The errors of a create in a folder that refuses writes.
-_UNWRITABLE = (errno.EACCES, errno.EPERM, errno.EROFS)
 
 
 class BuildInUseError(Exception):
@@ -148,7 +146,7 @@ else:  # pragma: posix only - Windows takes the branch above
             try:
                 fd = os.open(path, os.O_RDONLY | os.O_CREAT, _OWNER_ONLY_MODE)
             except OSError as exc:
-                if exc.errno not in _UNWRITABLE:
+                if exc.errno not in WRITE_REFUSED_ERRNOS:
                     raise
                 return None
         try:

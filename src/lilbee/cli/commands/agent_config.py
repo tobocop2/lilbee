@@ -21,7 +21,9 @@ from lilbee.cli.app import apply_overrides, data_dir_option, global_option
 from lilbee.cli.launchers.hermes_mcp import MCP_EXTRA_HINT
 from lilbee.cli.launchers.server import (
     LOOPBACK,
+    OLDER_SERVER,
     client_chat_ctx,
+    older_server_runs,
     running_server_session,
     served_chat_reason,
 )
@@ -49,10 +51,11 @@ def _apply_overrides(*, data_dir: Path | None, use_global: bool) -> None:
 
 
 def _session_or_exit() -> tuple[str, int]:
-    """The running server's ``(token, port)``; exits non-zero when none is up."""
+    """The running server's ``(agent key, port)``; exits non-zero when there is none."""
     session = running_server_session()
     if session is None:
-        typer.secho(_SERVE_HINT, err=True, fg=typer.colors.RED)
+        hint = OLDER_SERVER if older_server_runs() else _SERVE_HINT
+        typer.secho(hint, err=True, fg=typer.colors.RED)
         raise typer.Exit(1)
     return session
 
@@ -90,7 +93,7 @@ def _warn_on_small_agent_window(chat_ctx: int | None, port: int) -> None:
 
 
 def _build(client: AgentClient) -> AgentConfigDocument:
-    """Build *client*'s document from the running server's port and token."""
+    """Build *client*'s document from the running server's port and its key for agents."""
     token, port = _session_or_exit()
     serves_models = client_serves_models(client)
     chat_ctx = client_chat_ctx(port) if serves_models else None

@@ -11,6 +11,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
@@ -21,10 +22,9 @@ from textual.containers import Horizontal, Vertical
 from textual.content import Content
 from textual.css.query import NoMatches
 from textual.message import Message
-from textual.reactive import reactive
-from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Label, Static
+from textual.worker import Worker, get_current_worker
 
 from lilbee.app import engine_service
 from lilbee.app.placement import (
@@ -96,6 +96,7 @@ _STATE_ID = "#placement-state"
 _COMMANDS_ID = "#placement-commands"
 _HINT_WIDGET_ID = "#placement-hint"
 _FLEET_PANEL_ID = "#gpu-fleet-panel"
+_LOAD_GROUP = "fleet_load"
 
 # Only the replicated roles show a replica stepper; the others always serve one.
 _REPLICA_ROLES = REPLICATED_ROLES
@@ -368,6 +369,32 @@ def _edit_from_entry(role: WorkerRole, model: str, entry: RolePlacement) -> _Rol
     )
 
 
+def _change_placement(app: LilbeeApp, change: Callable[[], PlacementView]) -> None:
+    """Apply a placement change off the UI thread, then hand the app the view to draw.
+
+    The change ends only once the restarted chat role serves: a prompt sent while
+    the model still warms races the restart. A change that succeeds hands over the
+    view it returned: when the plan cannot be read, that view names the models the
+    running fleet still serves, and a fresh read of the placement cannot. The live
+    placement is read only after a change that raised, so a rejected or failed
+    draft returns to the current read-only state.
+    """
+    error: str | None = None
+    view: PlacementView | None = None
+    try:
+        view = change()
+        wait_chat_ready()
+    except Exception as exc:
+        error = str(exc)
+    try:
+        if view is None:
+            refresh_saved_placement()
+            view = get_placement()
+    except Exception as exc:
+        error = error or str(exc)
+    call_from_thread(app, app.end_fleet_change, view, error)
+
+
 class FleetBody(MountWhenAttached, Widget):
     """Live fleet GPU table and interactive placement editor."""
 
@@ -377,21 +404,6 @@ class FleetBody(MountWhenAttached, Widget):
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("e", "pick_engine", "Engine", show=True),
     ]
-
-    applying: reactive[bool] = reactive(False)
-
-    class PlacementReloading(Message):
-        """Posted while an apply/clear reloads the fleet, so the chat screen can
-        hold submissions until the reload finishes instead of racing it.
-
-        ``restores_focus`` is True on the end message when the body gives the
-        focus back to its own control, so the screen does not take it first.
-        """
-
-        def __init__(self, active: bool, *, restores_focus: bool = False) -> None:
-            self.active = active
-            self.restores_focus = restores_focus
-            super().__init__()
 
     def __init__(self) -> None:
         super().__init__(id="fleet-body")
@@ -410,45 +422,69 @@ class FleetBody(MountWhenAttached, Widget):
         self._gpu_note: Label | None = None
         self._pager: Horizontal | None = None
         self._refocus_id: str | None = None
-        self._host: Screen[object] | None = None
         self._command_actions: dict[str, Callable[[], None]] = {
             _CMD_PREVIEW: self.action_preview,
             _CMD_APPLY: self.action_apply,
             _CMD_AUTO: self.action_clear,
         }
 
-    def watch_applying(self, applying: bool) -> None:
-        """Disable the editor controls while an apply/clear is in flight, surface a
-        'Rebuilding fleet…' status so the reload isn't a silent idle screen, and tell
-        the chat screen to hold submissions until the fleet finishes reloading.
+    @property
+    def applying(self) -> bool:
+        """True while a placement change rebuilds the fleet, from this body or another."""
+        return self.app.fleet_changing
+
+    @property
+    def restores_focus(self) -> bool:
+        """True while a control of this body waits to take the focus back after a change."""
+        return self._refocus_id is not None
+
+    def _on_fleet_changing(self, changing: bool) -> None:
+        if changing:
+            self._hold_for_change()
+        else:
+            self._end_hold()
+
+    def _hold_for_change(self) -> None:
+        """Disable the editor and say that the fleet is rebuilding.
 
         Disabling the editor takes the focus from a control inside it, so the id of
         the focused control is kept and focus goes back to it when the change ends.
         """
-        if applying:
-            self._host = self.screen
-            focused = self.app.focused
-            if focused is not None and self in focused.ancestors:
-                self._refocus_id = focused.id or _CMD_APPLY
-        restores_focus = not applying and self.is_attached and self._refocus_id is not None
-        # The screen, not this body: a drawer closed during a change still ends its hold.
-        if self._host is not None:
-            self._host.post_message(
-                self.PlacementReloading(applying, restores_focus=restores_focus)
-            )
+        focused = self.app.focused
+        if focused is not None and self in focused.ancestors:
+            self._refocus_id = focused.id or _CMD_APPLY
         with contextlib.suppress(NoMatches):
-            self.query_one(_EDITOR_ID, Vertical).disabled = applying
-        if applying:
-            self._show_rebuilding()
-        elif self._refocus_id is not None:
+            self.query_one(_EDITOR_ID, Vertical).disabled = True
+        # A load that is still running read the placement from before the change.
+        self.workers.cancel_group(self, _LOAD_GROUP)
+        self._show_rebuilding()
+
+    def _end_hold(self) -> None:
+        """Draw what the change left, and give back the editor and the focus."""
+        # A body that is being removed has no widgets to draw into.
+        if not self._stays():
+            return
+        # A load that is still running read the placement from before the change ended.
+        self.workers.cancel_group(self, _LOAD_GROUP)
+        view = self.app.fleet_change_view
+        if view is None:
+            self._load_again()
+        else:
+            try:
+                self._render_saved(view)
+            except Exception as exc:
+                # A draw that fails must not end the app.
+                self.notify(str(exc), severity="error")
+        self.query_one(_EDITOR_ID, Vertical).disabled = False
+        if self._refocus_id is not None:
             self.call_after_refresh(self._restore_focus, self._refocus_id)
-            self._refocus_id = None
 
     def _restore_focus(self, widget_id: str) -> None:
         """Focus the control *widget_id*, or the Apply pill when it is gone.
 
         A control the user focused during the change keeps the focus.
         """
+        self._refocus_id = None
         if self.app.focused is not None:
             return
         for selector in (f"#{widget_id}", f"#{_CMD_APPLY}"):
@@ -464,8 +500,7 @@ class FleetBody(MountWhenAttached, Widget):
         The reload restarts a role and warms its model off-thread (tens of seconds
         for a tensor-split giant); without a positive status the editor is just a
         greyed, silent screen and the user cannot tell the apply took, or whether a
-        stale draft still stands. The re-render that ``_change_placement`` runs once
-        the fleet is ready (or the change failed) clears this back to the live state.
+        stale draft still stands. The draw at the end of the change replaces it.
         """
         with contextlib.suppress(NoMatches):
             state = self.query_one(_STATE_ID, Static)
@@ -497,6 +532,10 @@ class FleetBody(MountWhenAttached, Widget):
         self._paint_engines()
         self.app.settings_changed_signal.subscribe(self, self._on_settings_changed)
         self._paint_known_cards()
+        # Read before the watch: the first read of a reactive calls the watchers it has.
+        if self.applying:
+            self._hold_for_change()
+        self.watch(self.app, "fleet_changing", self._on_fleet_changing, init=False)
         self._load_worker()
 
     def _on_settings_changed(self, payload: tuple[str, object]) -> None:
@@ -561,13 +600,14 @@ class FleetBody(MountWhenAttached, Widget):
             panel = self.query_one(_FLEET_PANEL_ID, GpuFleetPanel)
             panel.set_devices(gpus, labels={g.index: g.label for g in gpus})
 
-    @work(thread=True, exit_on_error=False)
+    @work(thread=True, exit_on_error=False, group=_LOAD_GROUP)
     def _load_worker(self) -> None:
         """Fetch placement off the UI thread and populate the widget.
 
         get_placement resolves the plan, which can spawn a device-probe
         subprocess on a cold cache -- too slow for the event loop.
         """
+        worker = get_current_worker()
         try:
             refresh_saved_placement()
             view = get_placement()
@@ -575,12 +615,12 @@ class FleetBody(MountWhenAttached, Widget):
             log.debug("Failed to load placement", exc_info=True)
             call_from_thread(self, self._render_load_failure, str(exc))
             return
-        call_from_thread(self, self._render_loaded, view)
+        call_from_thread(self, self._render_loaded, view, worker)
 
-    def _render_loaded(self, view: PlacementView) -> None:
-        """Render a loaded view, unless a change is in flight."""
-        if self.applying:
-            return  # the change in flight draws the placement when it ends
+    def _render_loaded(self, view: PlacementView, worker: Worker[None]) -> None:
+        """Render a loaded view, unless a change ended since the load started."""
+        if worker.is_cancelled:
+            return
         self._render_saved(view)
 
     def _render_load_failure(self, reason: str) -> None:
@@ -829,6 +869,8 @@ class FleetBody(MountWhenAttached, Widget):
 
     def _refresh_title(self, *, dirty: bool) -> None:
         """Reflect the placement mode in the state segment beside the title pill."""
+        if self.applying:
+            return  # the rebuilding status stays until the change ends
         state = self.query_one(_STATE_ID, Static)
         if dirty:
             state.update(msg.FLEET_STATE_EDITED)
@@ -1020,7 +1062,7 @@ class FleetBody(MountWhenAttached, Widget):
             call_from_thread(self, self._render_preview, view, draft)
         except PlacementChangedError as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
-            call_from_thread(self, self._load_worker)
+            call_from_thread(self, self._load_again)
         except Exception as exc:
             call_from_thread(self, self.notify, str(exc), severity="error")
 
@@ -1043,62 +1085,19 @@ class FleetBody(MountWhenAttached, Widget):
         draft = self._draft_or_notice()
         if draft is None:
             return
-        self.applying = True
-        self._apply_worker(draft)
-
-    @work(thread=True, exit_on_error=False)
-    def _apply_worker(self, draft: PlacementDraft) -> None:
-        self._change_placement(lambda: set_placement(*draft.onto_saved_for_write()))
+        self._start_change(lambda: set_placement(*draft.onto_saved_for_write()))
 
     def action_clear(self) -> None:
         """Restore automatic placement."""
         if self.applying:
             return
-        self.applying = True
-        self._clear_worker()
+        self._start_change(lambda: set_placement(None))
 
-    @work(thread=True, exit_on_error=False)
-    def _clear_worker(self) -> None:
-        self._change_placement(lambda: set_placement(None))
-
-    def _change_placement(self, change: Callable[[], PlacementView]) -> None:
-        """Apply a placement change off the UI thread, then render a view.
-
-        ``applying`` (and with it the chat screen's submit hold) stays up until the
-        restarted chat role actually serves: releasing when the reload returns
-        still leaves the model warming, and a prompt sent then races the restart
-        instead of getting an answer. A change that succeeds renders the view it
-        returned: when the plan cannot be read, that view names the models the
-        running fleet still serves, and a fresh read of the placement cannot.
-        The live placement is read only after a change that raised, so a
-        rejected or failed draft returns to the current read-only state instead
-        of stranding the stale 'edited'/won't-fit editor.
-        """
-        error: str | None = None
-        view: PlacementView | None = None
-        try:
-            view = change()
-            wait_chat_ready()
-        except Exception as exc:
-            error = str(exc)
-        try:
-            if view is None:
-                refresh_saved_placement()
-                view = get_placement()
-            call_from_thread(self, self._render_saved, view)
-        except Exception as exc:
-            error = error or str(exc)
-        # A closed drawer's body reaches no app from a thread; the screen that hosted it does.
-        host = self._host or self
-        if error is not None:
-            call_from_thread(host, self.notify, error, severity="error")
-        call_from_thread(host, setattr, self, "applying", False)
-        if view is None:
-            call_from_thread(self, self._load_again)
+    def _start_change(self, change: Callable[[], PlacementView]) -> None:
+        self.app.start_fleet_change(partial(_change_placement, self.app, change))
 
     def _load_again(self) -> None:
-        """Load the placement after a change that left no view to draw."""
-        # A closed drawer has nothing to draw into, and a newer change draws its own result.
+        """Load the saved placement again; a change in flight draws its own result."""
         if self.is_attached and not self.applying:
             self._refresh_title(dirty=False)
             self._load_worker()

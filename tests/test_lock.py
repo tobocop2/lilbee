@@ -41,6 +41,7 @@ from lilbee.runtime.lock import (
     crawl_pages_lock,
     library_not_writable,
     read_scope_owner,
+    refusing_an_unwritable_library,
     server_lock_path,
     source_keys_in_use,
     sync_running,
@@ -1979,6 +1980,23 @@ def test_a_client_gets_no_text_that_can_name_a_file(tmp_path: Path) -> None:
         "Cannot write to the library. Make sure that lilbee can write to its folder and that "
         "its disk has free space, then try again."
     )
+
+
+def test_an_unwritable_library_is_refused_with_the_file_that_failed(tmp_path: Path) -> None:
+    failed = str(tmp_path / "logs" / "server.log")
+    with (
+        pytest.raises(LibraryUnlockableError) as caught,
+        refusing_an_unwritable_library(tmp_path),
+    ):
+        raise PermissionError(errno.EACCES, "Permission denied", failed)
+
+    assert repr(failed) in str(caught.value)
+    assert "server.log" not in client_words(caught.value)
+
+
+def test_an_error_that_is_no_write_refusal_passes_the_library_refusal(tmp_path: Path) -> None:
+    with pytest.raises(FileExistsError), refusing_an_unwritable_library(tmp_path):
+        raise FileExistsError(errno.EEXIST, "File exists", str(tmp_path))
 
 
 def test_a_refusal_keeps_its_client_text_between_processes(tmp_path: Path) -> None:

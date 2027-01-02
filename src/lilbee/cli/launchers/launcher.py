@@ -18,7 +18,7 @@ from lilbee.cli.launchers.server import (
 )
 from lilbee.core.config import cfg
 
-# The env var each launcher sets to the live session token; the written config
+# The env var each launcher sets to the server's key for agents; the written config
 # references it (opencode `{env:...}`, hermes `${...}`) so no literal lands on disk.
 LILBEE_TOKEN_ENV_VAR = "LILBEE_TOKEN"  # noqa: S105 (env var name, not a secret)
 

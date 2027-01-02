@@ -87,7 +87,7 @@ class SharedPortServer(http.server.HTTPServer):
 httpd = SharedPortServer(("127.0.0.1", port), Health)
 os.makedirs(data, exist_ok=True)
 with open(os.path.join(data, "server.json"), "w", encoding="utf-8") as handle:
-    json.dump({"token": "fake-token"}, handle)
+    json.dump({"token": "person-key", "agent_token": "fake-token"}, handle)
 with open(os.path.join(data, "server.port"), "w", encoding="utf-8") as handle:
     handle.write(str(port))
 httpd.serve_forever()
@@ -594,6 +594,68 @@ class TestHealthProbes:
         monkeypatch.setattr(server_mod, "chat_ready", lambda _p: False)
         monkeypatch.setattr(server_mod.time, "sleep", lambda _s: None)
         assert server_mod.wait_for_chat_warm(8080, timeout_s=0.0) is False
+
+
+class TestServerWithoutAKeyForAgents:
+    """A server of an older lilbee writes one key, and no agent gets that key."""
+
+    @pytest.fixture(autouse=True)
+    def _older_session(self, monkeypatch, tmp_path: Path) -> mock.MagicMock:
+        monkeypatch.setattr(cfg, "data_dir", tmp_path)
+        monkeypatch.setattr(cfg, "server_port", 0)
+        server_mod.server_json_path().write_text(
+            json.dumps({"token": "person-key"}), encoding="utf-8"
+        )
+        server_mod.port_file().write_text("4321", encoding="utf-8")
+        self.spawn = mock.MagicMock(return_value=server_mod._FailedStart(None, ""))
+        monkeypatch.setattr(server_mod, "_spawn_and_wait", self.spawn)
+
+    def test_a_healthy_one_stops_the_launch_and_starts_no_second_server(
+        self, monkeypatch, capsys
+    ) -> None:
+        import typer
+
+        health = mock.MagicMock(return_value=True)
+        monkeypatch.setattr(server_mod, "health_ok", health)
+
+        with pytest.raises(typer.Exit) as excinfo:
+            server_mod.ensure_server_running()
+
+        assert excinfo.value.exit_code == 1
+        assert capsys.readouterr().err == f"{server_mod.OLDER_SERVER}\n"
+        health.assert_called_once_with(4321)
+        self.spawn.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("saved", "healthy", "older"),
+        [
+            ({"token": "person-key"}, True, True),
+            ({"token": "person-key"}, False, False),
+            ({"token": "person-key", "agent_token": "agent-key"}, True, False),
+        ],
+    )
+    def test_only_a_healthy_one_without_the_key_is_an_older_server(
+        self, monkeypatch, saved: dict[str, str], healthy: bool, older: bool
+    ) -> None:
+        server_mod.server_json_path().write_text(json.dumps(saved), encoding="utf-8")
+        monkeypatch.setattr(server_mod, "health_ok", lambda _port: healthy)
+
+        assert server_mod.older_server_runs() is older
+
+    def test_the_files_of_a_stopped_one_do_not_stop_the_launch(self, monkeypatch) -> None:
+        import typer
+
+        monkeypatch.setattr(server_mod, "health_ok", lambda _port: False)
+
+        with pytest.raises(typer.Exit):
+            server_mod.ensure_server_running()
+
+        assert self.spawn.call_count == server_mod._SPAWN_ATTEMPTS
+
+    @pytest.mark.parametrize("saved", ["[]", "null", '{"agent_token": 5}', "{"])
+    def test_a_session_file_without_a_usable_key_gives_no_session(self, saved: str) -> None:
+        server_mod.server_json_path().write_text(saved, encoding="utf-8")
+        assert server_mod.running_server_session() is None
 
 
 class TestEnsureServerRunningRetries:

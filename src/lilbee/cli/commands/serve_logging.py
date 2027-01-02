@@ -22,7 +22,11 @@ from lilbee.cli.log_redaction import (
 from lilbee.core.config import cfg, load_warnings
 from lilbee.core.config.defaults import LOG_DIR_NAME
 from lilbee.runtime.exit_removals import exit_removals
-from lilbee.runtime.lock import EXIT_WRITE_LIMIT_S, finish_writes_for_exit
+from lilbee.runtime.lock import (
+    EXIT_WRITE_LIMIT_S,
+    finish_writes_for_exit,
+    refusing_an_unwritable_library,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +48,6 @@ def setup_server_log_file(earlier: Iterable[str] = ()) -> Path:
     A new handler starts with the *earlier* warnings, logged before any handler existed.
     """
     log_dir = cfg.data_root / LOG_DIR_NAME
-    log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / _SERVER_LOG_FILE_NAME
 
     root = logging.getLogger()
@@ -52,7 +55,9 @@ def setup_server_log_file(earlier: Iterable[str] = ()) -> Path:
         if isinstance(handler, RotatingFileHandler) and Path(handler.baseFilename) == log_path:
             return log_path
 
-    file_handler = RotatingFileHandler(log_path, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT)
+    with refusing_an_unwritable_library(cfg.lancedb_dir):
+        log_dir.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(log_path, maxBytes=_MAX_BYTES, backupCount=_BACKUP_COUNT)
     file_handler.setFormatter(logging.Formatter(_LOG_FORMAT))
     file_handler.setLevel(logging.INFO)
     root.addHandler(file_handler)

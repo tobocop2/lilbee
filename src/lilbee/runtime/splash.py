@@ -17,8 +17,9 @@ import logging
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TextIO, cast
 
 from lilbee.runtime._splash_runner import TAKEOVER_BYTE
 
@@ -38,6 +39,36 @@ class SplashHandle:
 
 
 _active_handle: SplashHandle | None = None
+
+
+class _SplashEndingStream:
+    """A terminal stream that stops the splash before its first text.
+
+    The animation clears its frame by moving the cursor up, which erases text printed
+    after a frame.
+    """
+
+    def __init__(self, inner: TextIO) -> None:
+        self._inner = inner
+
+    def write(self, text: str) -> int:
+        if text:
+            stop(_active_handle)
+        return self._inner.write(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+
+def ends_on_write(stream: TextIO) -> TextIO:
+    """*stream*, made to stop a running splash before its first text."""
+    if _active_handle is None:
+        return stream
+    return cast(TextIO, _SplashEndingStream(stream))
 
 
 def _should_skip() -> bool:
@@ -109,6 +140,8 @@ def start() -> SplashHandle | None:
     _active_handle = handle
 
     atexit.register(_atexit_cleanup)
+    sys.stdout = ends_on_write(sys.stdout)
+    sys.stderr = ends_on_write(sys.stderr)
 
     return handle
 
@@ -132,11 +165,12 @@ def stop(handle: SplashHandle | None) -> None:
     if handle is None:
         return
 
+    # Cleared first: a record logged while the child is reaped writes to the wrapped stream.
+    _active_handle = None
+
     handle.pipe.close()
 
     _reap(handle.process)
-
-    _active_handle = None
 
     _restore_cursor()
 

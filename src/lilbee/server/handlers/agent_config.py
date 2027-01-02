@@ -26,7 +26,7 @@ async def agent_config_index() -> AgentConfigIndexResponse:
 
 
 async def agent_config(client: AgentClient, base_url: str) -> AgentConfigResponse:
-    """One client's config, carrying *base_url* and this server's current token."""
+    """One client's config, carrying *base_url* and this server's key for agents."""
     # The registry walk and the served-window probe both block.
     document = await asyncio.to_thread(_build_document, client, base_url)
     return AgentConfigResponse.from_document(document)
@@ -48,7 +48,7 @@ def _build_document(client: AgentClient, base_url: str) -> AgentConfigDocument:
         base_url=base_url,
         # A server with auth disabled accepts an empty bearer, which is what a
         # client configured from it should send.
-        api_key=session_manager.token or "",
+        api_key=session_manager.agent_token or "",
         model_refs=model_refs,
         default_ref=str(cfg.chat_model) if model_refs is not None else None,
         chat_ctx=chat_ctx,

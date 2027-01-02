@@ -22,6 +22,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from lilbee.app.endpoints import MCP_PATH
 from lilbee.core.config import cfg
 from lilbee.mcp_server import build_mcp_server, set_http_mounted
+from lilbee.server.auth import AGENT_ALLOWED_KEY
 
 if TYPE_CHECKING:
     from litestar import Litestar
@@ -173,7 +174,8 @@ def build_mcp_mount() -> tuple[ASGIRouteHandler, _Lifespan]:
             return
         await streamable_app(scope, receive, send)
 
-    handler = asgi(MCP_PATH, is_mount=True, copy_scope=True)(_forward)
+    agents = {AGENT_ALLOWED_KEY: True}
+    handler = asgi(MCP_PATH, is_mount=True, copy_scope=True, opt=agents)(_forward)
 
     @asynccontextmanager
     async def _session_lifespan(app: Litestar) -> AsyncIterator[None]:

@@ -206,7 +206,7 @@ export async function run(argv) {
     if (!env.LILBEE_TOKEN) {
       log(
         "lilbee: LILBEE_URL is set but LILBEE_TOKEN is not — connecting without " +
-          "auth. lilbee servers normally require the session token from server.json."
+          "auth. lilbee servers require a key: run `lilbee token --agent` on that machine."
       );
     }
     log(`lilbee: bridging MCP to ${env.LILBEE_URL}`);

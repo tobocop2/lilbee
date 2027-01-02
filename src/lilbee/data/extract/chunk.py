@@ -93,8 +93,8 @@ class EmbedWarmError(EmbedWindowError):
         return (type(self), (self.model, self.chunk_size, self.wait_s))
 
 
-def check_embed_window(*, known_only: bool = False) -> None:
-    """Refuse a known embed window smaller than one chunk plus the prefix and newline.
+def check_embed_window(*, known_only: bool = False) -> int:
+    """The chunk size in force, refused when the embed window cannot hold it and the prefix.
 
     The refusal is the health route's own warning, so the two never disagree. With
     *known_only* the window read sends no request to the engine.
@@ -102,10 +102,12 @@ def check_embed_window(*, known_only: bool = False) -> None:
     from lilbee.providers.engine_params import embed_window_warning
 
     cap = _embed_token_cap(known_only=known_only)
-    warning = None if cap is None else embed_window_warning(cap, chunk_tokens())
+    size = chunk_tokens()
+    warning = None if cap is None else embed_window_warning(cap, size)
     if warning is not None:
         model = active_config().embedding_model
         raise EmbedWindowError(f"{model}: {warning.message} {warning.remedy}")
+    return size
 
 
 def token_budget() -> int:
@@ -113,8 +115,7 @@ def token_budget() -> int:
 
     Raises :class:`EmbedWindowError` when the embedder's window cannot hold one chunk.
     """
-    check_embed_window()
-    return chunk_tokens()
+    return check_embed_window()
 
 
 def _char_budget() -> tuple[int, int]:

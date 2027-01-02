@@ -24,6 +24,7 @@ from lilbee.app.engine_choice import (
 )
 from lilbee.app.settings_map import CHUNK_LIMIT_KEY, SETTINGS_MAP, SettingDef, SettingGroup
 from lilbee.catalog.hf_client import is_hf_token_sendable
+from lilbee.catalog.refs import canonical_ref
 from lilbee.config_meta import (
     MODEL_ROLE_FIELDS,
     PUBLIC_CONFIG_FIELDS,
@@ -67,6 +68,7 @@ from lilbee.core.remedy import Step, remedy
 from lilbee.core.security import FileLockUnavailableError
 from lilbee.data.extract.chunk import chunk_tokens
 from lilbee.providers.base import is_header_safe
+from lilbee.providers.config_rules import model_field_refusal
 from lilbee.providers.model_ref import canonical_model_ref, parse_model_ref
 from lilbee.providers.reload_keys import FLEET_RELOAD_KEYS
 from lilbee.providers.roles import (
@@ -74,6 +76,7 @@ from lilbee.providers.roles import (
     ROLE_GATE_FIELD_TO_ROLE,
     WorkerRole,
 )
+from lilbee.providers.sdk_backend import PROVIDER_API_KEY_FIELD
 from lilbee.runtime.progress import OcrBackendUsed
 
 if TYPE_CHECKING:
@@ -469,6 +472,49 @@ def _coerce_value(key: str, value: Any) -> Any:
     return checked_write(key, value)
 
 
+class ListedRef(str):
+    """A model ref that its server has answered for, so a write asks no more."""
+
+
+def asks_a_server(key: str, value: object) -> bool:
+    """Whether a write of *value* to *key* must first ask a model server or a provider."""
+    # a value of a settings write is untyped; a ListedRef has its answer already
+    if key not in MODEL_FIELD_TO_ROLE or not isinstance(value, str) or isinstance(value, ListedRef):
+        return False
+    # heavy: role_validator pulls catalog + modelhub transitively (~300 ms)
+    from lilbee.modelhub.role_validator import needs_server_check
+
+    if not needs_server_check(value):
+        return False
+    # A set of the stored name asks nothing; a refused engine has its own text.
+    return canonical_ref(value) != getattr(cfg, key) and not model_field_refusal(key, value)
+
+
+def _brings_its_api_key(ref: str, updates: Mapping[str, Any]) -> bool:
+    """Whether *updates* also writes the API key of the provider of *ref*."""
+    field = PROVIDER_API_KEY_FIELD.get(parse_model_ref(ref).provider)
+    return field is not None and bool(updates.get(field))
+
+
+def listed_model_refs(updates: Mapping[str, Any]) -> dict[str, Any]:
+    """*updates* with each new server model checked and spelled as its server lists it.
+
+    Asks the server, so it runs before the settings lock is taken. A model that comes
+    with its API key cannot be checked before the key is written, so it stays as typed.
+    """
+    # heavy: see asks_a_server
+    from lilbee.app.services import get_services
+    from lilbee.modelhub.model_availability import require_available_model
+
+    listed = dict(updates)
+    for key, ref in updates.items():
+        if asks_a_server(key, ref) and not _brings_its_api_key(ref, updates):
+            role = MODEL_FIELD_TO_ROLE[key]
+            name = require_available_model(ref, role, get_services().provider)
+            listed[key] = ListedRef(name)
+    return listed
+
+
 def _set_each(config: Config, values: Mapping[str, Any]) -> None:
     for key in values:
         setattr(config, key, values[key])
@@ -704,6 +750,7 @@ def apply_settings_update(
     Runs inside ``_settings_transaction``, which holds the lock and owns
     the provider-reset exception contract.
     """
+    updates = listed_model_refs(updates) if allow_model_roles else updates
     with _settings_transaction() as txn:
         if not allow_model_roles:
             _refuse_model_roles(updates)

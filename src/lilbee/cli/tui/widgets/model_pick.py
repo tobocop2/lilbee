@@ -20,7 +20,7 @@ from lilbee.app.settings import (
 from lilbee.app.settings_map import SETTINGS_MAP
 from lilbee.catalog.types import ModelTask
 from lilbee.cli.tui import messages as msg
-from lilbee.cli.tui.app import apply_active_model
+from lilbee.cli.tui.app import apply_active_model, with_listed_ref
 from lilbee.cli.tui.engine_install_flow import confirm_and_install
 from lilbee.cli.tui.pick_order import Pick, Turn
 from lilbee.cli.tui.thread_safe import call_from_thread
@@ -145,7 +145,7 @@ def _put_in_role(assignment: _Assignment) -> None:
     if not _has_turn(assignment, partial(_put_in_role, assignment)):
         return
     app, key, ref = assignment.app, assignment.key, assignment.ref
-    if offer_missing_engine(app, key, ref, partial(_put_in_role, assignment)):
+    if offer_missing_engine(app, key, ref, partial(_put_in_role, assignment), reloads=ref):
         return
     if key == "embedding_model" and ref != cfg.embedding_model:
         try:
@@ -165,13 +165,14 @@ def offer_missing_engine(
     ref: str,
     then: Callable[[], object],
     failure_hint: str | None = msg.ENGINE_PICK_NOT_SAVED,
+    reloads: str | None = None,
 ) -> bool:
     """Ask to download the engine that *ref* needs; True when asked, and *then* runs after it."""
     role = MODEL_FIELD_TO_ROLE.get(key)
     missing = None if role is None else engine_service.engine_to_install(ref, role)
     if missing is None:
         return False
-    confirm_and_install(app, missing, then, failure_hint=failure_hint)
+    confirm_and_install(app, missing, then, failure_hint=failure_hint, reloads=reloads)
     return True
 
 
@@ -222,7 +223,13 @@ def _swap(assignment: _Assignment, *, asked: bool) -> None:
     back on the main thread. The write's verdict decides the rebuild: Yes
     (*asked*) starts it, and a swap with no question offers it.
     """
-    app, key, ref = assignment.app, assignment.key, assignment.ref
+    write = partial(_write_swap, assignment, asked)
+    with_listed_ref(assignment.app, assignment.key, assignment.ref, write)
+
+
+def _write_swap(assignment: _Assignment, asked: bool, ref: str) -> None:
+    """The write of :func:`_swap` and what follows it; *ref* is checked."""
+    app, key = assignment.app, assignment.key
     result = apply_active_model(app, key, ref)
     if result is None:
         return

@@ -126,7 +126,7 @@ def forget(memory_id: str, *, owner: str = LOCAL_OWNER) -> bool:
 
     Defaults to the local human's namespace (TUI/CLI/REST/Python API); MCP passes
     the calling agent's owner, so over MCP an agent deletes only its own. A program
-    with the server token acts as the person.
+    with the person's key acts as the person.
     """
     return get_services().store.delete_memory(memory_id, owner=owner)
 

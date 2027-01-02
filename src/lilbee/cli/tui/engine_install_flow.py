@@ -7,6 +7,7 @@ shows in the task center with progress. A failed install leaves the choice as it
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING
 
 from lilbee.app import engine_service
@@ -48,12 +49,23 @@ def confirm_text(option: EngineOption, use_for_model: bool = True) -> str:
     return sized.format(engine=option.name, size=format_size(option.download_bytes))
 
 
+def download_reloads(app: LilbeeApp, model: str) -> bool:
+    """Whether a waiting or running download ends with a reload of *model*."""
+    queue = app.task_bar.queue
+    return any(task.reloads_model == model for task in (*queue.active_tasks, *queue.queued_tasks))
+
+
 def install_then(
-    app: LilbeeApp, name: str, then: Callable[[], object], failure_hint: str | None = None
+    app: LilbeeApp,
+    name: str,
+    then: Callable[[], object],
+    failure_hint: str | None = None,
+    reloads: str | None = None,
 ) -> None:
     """Install the engine *name* as a task; run *then* on the UI thread when the task ends well.
 
-    A failed task reports the refusal, then *failure_hint*.
+    A failed task reports the refusal, then *failure_hint*. Name in *reloads* the model
+    that *then* reloads.
     """
 
     def target(reporter: ProgressReporter) -> None:
@@ -80,6 +92,7 @@ def install_then(
         TaskType.ENGINE,
         target,
         on_success=lambda: call_from_thread(app, _installed, app, then),
+        reloads_model=reloads,
     )
 
 
@@ -105,7 +118,8 @@ def choose_for_model(
     if option.installed:
         _save_for_model(app, model, option.name, after, role)
         return
-    confirm_and_install(app, option, lambda: _save_for_model(app, model, option.name, after, role))
+    save = partial(_save_for_model, app, model, option.name, after, role)
+    confirm_and_install(app, option, save, reloads=model)
 
 
 def _save_for_model(
@@ -169,6 +183,7 @@ def confirm_and_install(
     use_for_model: bool = True,
     failure_hint: str | None = None,
     declined: str | None = None,
+    reloads: str | None = None,
 ) -> None:
     """Ask to download the engine of *option*; on yes, install it as a task, then run *then*.
 
@@ -177,7 +192,7 @@ def confirm_and_install(
 
     def answered(yes: bool | None) -> None:
         if yes:
-            install_then(app, option.name, then, failure_hint)
+            install_then(app, option.name, then, failure_hint, reloads)
         elif declined is not None:
             app.notify(declined)
 

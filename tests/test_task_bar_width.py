@@ -44,9 +44,21 @@ def _row_text(app: _BarApp) -> str:
     return "".join(segment.text for segment in strip).rstrip()
 
 
+def _composed_for_its_width(app: _BarApp) -> bool:
+    """Whether the bar's line is the one it composed, and cut, for the width it has."""
+    bar = app.query_one(TaskBar)
+    composed = bar._last_render_fingerprint
+    return composed is not None and bar.size.width > 0 and composed[-1] == bar.size.width
+
+
 async def _drawn(app: _BarApp, pilot: Pilot, ready: Callable[[str], bool]) -> str:
     app.query_one(Input).focus()
-    assert await wait_until(pilot, lambda: ready(_row_text(app)), timeout=30), _row_text(app)
+
+    def shown() -> bool:
+        # The row holds its words before the bar has a width; only the later line is cut.
+        return _composed_for_its_width(app) and ready(_row_text(app))
+
+    assert await wait_until(pilot, shown, timeout=30), _row_text(app)
     return _row_text(app)
 
 

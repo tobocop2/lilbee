@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -2947,6 +2948,16 @@ def _an_exit_waits() -> bool:
     return lock_mod._write_mutex._closed
 
 
+# Below the 20 s after which the writer of _WriteInWork frees the lock by itself.
+_EXIT_HANG_S = 15.0
+
+
+def _stack_of(thread: threading.Thread) -> str:
+    """Where *thread* is now, for the message of a failed wait."""
+    frame = sys._current_frames().get(thread.ident)
+    return "".join(traceback.format_stack(frame)) if frame else "the thread ended"
+
+
 @pytest.mark.parametrize("leave", ["stragglers", "cut engine stop"])
 def test_a_forced_exit_ends_the_library_write_first(leave, monkeypatch, tmp_path):
     ends = _record_exits(monkeypatch)
@@ -2959,7 +2970,9 @@ def test_a_forced_exit_ends_the_library_write_first(leave, monkeypatch, tmp_path
     with _WriteInWork(tmp_path) as write:
         leaver = threading.Thread(target=services_mod.exit_after_signal, args=(143,))
         leaver.start()
-        assert _until(_an_exit_waits)
+        # Stops at once when the exit ends the process or returns without a wait.
+        _until(lambda: _an_exit_waits() or bool(ends) or not leaver.is_alive(), _EXIT_HANG_S)
+        assert _an_exit_waits(), (ends, _stack_of(leaver))
         assert ends == []
         write.end()
         leaver.join(timeout=10)

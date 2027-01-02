@@ -27,7 +27,8 @@ def ConfigField(  # noqa: N802  pydantic Field wrapper; matches Field's PascalCa
     ``derived`` marks a field whose default means lilbee computes the value at runtime.
     ``profile`` marks a field a profile may hold, and the part of lilbee it tunes.
     ``settable_from`` is the least trusted caller that can change the field. A field that
-    names a path, a program or an address takes ``CLIENT`` or ``HOST``.
+    names a path, a program or an address, or that is a system prompt, takes
+    ``CLIENT`` or ``HOST``.
     """
     extra: dict[str, bool | str] = {"settable_from": settable_from.name}
     if writable:

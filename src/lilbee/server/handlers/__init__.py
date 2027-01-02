@@ -17,6 +17,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from typing import TYPE_CHECKING, Literal
 
+from lilbee.app.embedder_health import HEALTH_WAIT_S, embedder_warning
 from lilbee.app.services import get_services
 from lilbee.app.settings import index_drift_warning
 from lilbee.app.status import chat_engine, gather_status, role_engine
@@ -159,6 +160,8 @@ async def health() -> HealthResponse:
     ctx_steps = provider.served_chat_ctx_steps()
     # The engine version probe is a subprocess, so the warnings are read off the loop.
     provider_warnings = await asyncio.to_thread(provider.health_warnings)
+    embedder = await asyncio.to_thread(embedder_warning, HEALTH_WAIT_S)
+    warnings = [*store_warnings, *provider_warnings, *([embedder] if embedder else [])]
     return HealthResponse(
         status="ok",
         version=get_version(),
@@ -173,9 +176,9 @@ async def health() -> HealthResponse:
         chat_prefill_processed=prefill[0] if prefill else None,
         chat_prefill_total=prefill[1] if prefill else None,
         embed_engine=role_engine(WorkerRole.EMBED),
-        embed_ready=provider.role_ready(WorkerRole.EMBED),
+        embed_ready=embedder is None and provider.role_ready(WorkerRole.EMBED),
         embed_token_cap=provider.embed_token_cap(),
-        warnings=name_warnings([*store_warnings, *provider_warnings], name_routes),
+        warnings=name_warnings(warnings, name_routes),
         upgrade=upgrade,
     )
 
@@ -276,6 +279,7 @@ async def status() -> StatusResponse:
     raw = await asyncio.to_thread(gather_status)
     for served in raw.serving:
         served.notice = served.notice and name_routes(served.notice)
+    raw.warnings = name_warnings(raw.warnings, name_routes)
     return StatusResponse(**raw.model_dump(exclude_none=True))
 
 

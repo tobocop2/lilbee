@@ -190,3 +190,30 @@ def test_the_log_file_handler_is_closed_when_the_command_ends(routed_app, restor
     CliRunner().invoke(app, [])
     (file_handler,) = [h for h in seen["handlers_during"] if isinstance(h, RotatingFileHandler)]
     assert file_handler.stream is None
+
+
+def test_a_later_command_writes_the_log_file_into_the_folder_that_is_there(
+    routed_app, restored_logging, tmp_path: Path
+):
+    (tmp_path / "logs").mkdir()
+    app, seen = routed_app
+
+    CliRunner().invoke(app, [])
+
+    assert seen["path"] == tmp_path / "logs" / "cli.log"
+    assert any(isinstance(h, RotatingFileHandler) for h in seen["handlers_during"])
+
+
+def test_a_command_runs_without_a_log_file_that_it_cannot_open(
+    routed_app, restored_logging, tmp_path: Path
+):
+    """A read-only library keeps an old cli.log; a folder in its place refuses the same."""
+    (tmp_path / "logs" / "cli.log").mkdir(parents=True)
+    app, seen = routed_app
+
+    result = CliRunner().invoke(app, [])
+
+    assert result.exit_code == 0, result.exception
+    assert seen["path"] is None
+    assert seen["stderr_handler"] in seen["handlers_during"]
+    assert seen["capture_during"] is False

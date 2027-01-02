@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import threading
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ from PIL import Image, ImageDraw
 
 import lilbee.app.services as svc_mod
 from lilbee.core.config import cfg
+from lilbee.providers.cut_pages import note_cut_page
 from tests._library_instance import instance_config, instance_provider
 from tests.conftest import make_mock_services
 
@@ -114,3 +116,92 @@ def test_no_page_is_read_by_another_provider_after_a_close(tmp_path, monkeypatch
     assert isinstance(outcome[0], InstanceClosedError), outcome
     process_provider.vision_ocr.assert_not_called()
     assert provider.vision_ocr.call_count == reads_at_close
+
+
+_SHEET = "Heading {n}\n\nWords of sheet {n}.\n"
+_CRLF_SHEET = "Heading {n}\r\n\r\nWords of sheet {n}.\r\n"
+# The parser leaves repeated rows of single letters out of the page text.
+_LETTER_ROWS_SHEET = "Heading {n}\n" + "a\tb\n" * 49
+_DECOMPOSED_SHEET = "Cafe\N{COMBINING ACUTE ACCENT} {n}\n\nWords of sheet {n}.\n"
+
+
+def _sync_cut_warnings(tmp_path, monkeypatch, caplog, name, pages, cut, text_of):
+    """Sync one scan whose page *n* reads as ``text_of(n)``; return the result and warnings."""
+    from lilbee import Lilbee
+
+    monkeypatch.setattr(cfg, "vision_model", "")
+    provider = instance_provider("own/vision")
+
+    def ocr(image_bytes, *_args, **_kwargs):
+        # Pages arrive in any order, so each page is told apart by its shape.
+        width, height = Image.open(io.BytesIO(image_bytes)).size
+        number = round((height * 400 / width - 120) / 40) + 1
+        text = text_of(number)
+        if number in cut:
+            note_cut_page(text)
+        return text
+
+    provider.vision_ocr.side_effect = ocr
+    provider.vision_slot_capacity.return_value = 1
+    config = instance_config(tmp_path / "bee", vision_model="own/vision")
+    bee = Lilbee(config=config, provider=provider)
+    sheets = [Image.new("RGB", (400, 120 + 40 * number), "white") for number in range(pages)]
+    bee.config.documents_dir.mkdir(parents=True, exist_ok=True)
+    sheets[0].save(bee.config.documents_dir / name, save_all=pages > 1, append_images=sheets[1:])
+
+    result = bee.sync()
+    bee.close()
+
+    return result, [r.getMessage() for r in caplog.records if "Text is missing" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    ("name", "pages", "cut", "where", "sheet"),
+    [
+        ("scan.pdf", 3, {2}, "page 2", _SHEET),
+        ("scan.pdf", 3, set(), None, _SHEET),
+        ("scan.png", 1, {1}, "page 1", _SHEET),
+        ("scan.pdf", 3, {2}, "page 2", _CRLF_SHEET),
+        ("scan.pdf", 3, {2}, "a page", _LETTER_ROWS_SHEET),
+        ("scan.pdf", 3, {2}, "page 2", _DECOMPOSED_SHEET),
+    ],
+    ids=["pdf", "nothing-cut", "png", "crlf", "rows-not-in-page", "decomposed-accent"],
+)
+def test_a_sync_warns_which_page_was_cut(
+    tmp_path, monkeypatch, caplog, name, pages, cut, where, sheet
+):
+    result, warnings = _sync_cut_warnings(
+        tmp_path, monkeypatch, caplog, name, pages, cut, lambda n: sheet.format(n=n)
+    )
+
+    assert result.added == [name], result.reasons
+    assert not result.partial
+    if where is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert warnings[0].startswith(f"Text is missing from {where} of {name}.")
+
+
+_LINES = "Parts list\nBolt and nut\nWasher and pin\n"
+_LETTERS = "Totals\n" + "x\n" * 49
+
+
+@pytest.mark.parametrize(
+    ("cut_text", "other_text", "where"),
+    [
+        (_LINES, " ".join(_LINES.split()) + "\n", "page 2"),
+        (_LETTERS, " ".join(_LETTERS.split()) + "\n", "a page"),
+    ],
+    ids=["same-words-other-layout", "rows-the-parser-drops"],
+)
+def test_a_sync_warns_of_no_page_that_was_not_cut(
+    tmp_path, monkeypatch, caplog, cut_text, other_text, where
+):
+    texts = {1: "Words of the first sheet.\n", 2: cut_text, 3: other_text}
+    _, warnings = _sync_cut_warnings(
+        tmp_path, monkeypatch, caplog, "scan.pdf", 3, {2}, texts.__getitem__
+    )
+
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"Text is missing from {where} of scan.pdf.")

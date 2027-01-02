@@ -137,6 +137,9 @@ step_env() {  # workflow job step-name variable
   stub make
   printf 'ENGINE_LLAMA_CPP_REF=old\nOTHER=1\n' > "${WORK}/engine-versions.env"
 
+  [ "$(step_env "${SYNC}" bump "Move the bundled pins and regenerate their copies" GH_TOKEN)" = '${{ github.token }}' ]
+  [ "$(step_env "${SYNC}" packs "Move the pack pins and regenerate their copies" GH_TOKEN)" = '${{ github.token }}' ]
+
   TAG=memory-new run_step "${SYNC}" bump "Move the bundled pins and regenerate their copies" "${WORK}"
   [ "$status" -eq 0 ]
   [ "$(cat "${WORK}/engine-versions.env")" = $'ENGINE_LLAMA_CPP_REF=memory-new\nOTHER=1' ]

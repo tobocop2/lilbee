@@ -457,6 +457,7 @@ class TaskBarController:
         indeterminate: bool = False,
         on_success: Callable[[], None] | None = None,
         dedupe_key: str | None = None,
+        reloads_model: str | None = None,
     ) -> str:
         """Enqueue a task, spawn its worker, return task_id.
 
@@ -485,6 +486,7 @@ class TaskBarController:
                 task_type.value,
                 indeterminate=indeterminate,
                 dedupe_key=dedupe_key,
+                reloads_model=reloads_model,
             )
             if task_id in self._task_targets:
                 # Deduplicated: the live task keeps its original target.

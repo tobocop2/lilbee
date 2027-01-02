@@ -5,21 +5,22 @@ from __future__ import annotations
 import signal
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from lilbee.app.services import _STRAGGLER_BUDGET_S, _STRAGGLER_NOTE
-from tests._signals import child_preexec
+from tests._signals import TEST_TIMEOUT_S, child_preexec, killed_at_the_ceiling
 from tests.conftest import clean_env
 
+pytestmark = pytest.mark.timeout(TEST_TIMEOUT_S)
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
 
 _TERMINATED = 128 + signal.SIGTERM
 # The exit waits the straggler budget for the worker, then the engine stop; the rest is
-# the interpreter's start. A kill at the ceiling ends a child whose exit hangs (-9).
+# slack. The time counts from the line or signal that starts the exit. A kill at the
+# ceiling ends a child whose exit hangs (-9).
 _EXIT_BOUND_S = _STRAGGLER_BUDGET_S + 15.0
 _FAILURE_CEILING_S = 40.0
 
@@ -38,7 +39,6 @@ class _Command:
         self.lines: list[str] = []
         self.exit_status = -1
         self.elapsed = 0.0
-        self.started = time.monotonic()
         self.process = subprocess.Popen(
             [sys.executable, "-u", str(_ENTRY), command, "--data-dir", str(data)],
             env={
@@ -54,10 +54,6 @@ class _Command:
             encoding="utf-8",
             preexec_fn=child_preexec(),
         )
-        # The kill turns a blocked read of the output into an EOF.
-        self.ceiling = threading.Timer(_FAILURE_CEILING_S, self.process.kill)
-        self.ceiling.daemon = True
-        self.ceiling.start()
 
     @property
     def output(self) -> str:
@@ -65,22 +61,21 @@ class _Command:
 
     def read_until(self, marker: str) -> None:
         assert self.process.stdout is not None
-        for line in iter(self.process.stdout.readline, ""):
-            self.lines.append(line)
-            if line.strip() == marker:
-                return
+        with killed_at_the_ceiling(self.process, _FAILURE_CEILING_S):
+            for line in iter(self.process.stdout.readline, ""):
+                self.lines.append(line)
+                if line.strip() == marker:
+                    return
         raise AssertionError(f"the command ended before {marker}:\n{self.output}")
 
-    def status(self) -> tuple[int, float]:
-        """Read the rest of the output; return the exit status and the seconds since the start."""
+    def status(self) -> int:
+        """Read the rest of the output, then return the exit status."""
         assert self.process.stdout is not None
-        self.lines.extend(iter(self.process.stdout.readline, ""))
-        status = self.process.wait()
-        self.ceiling.cancel()
-        return status, time.monotonic() - self.started
+        with killed_at_the_ceiling(self.process, _FAILURE_CEILING_S):
+            self.lines.extend(iter(self.process.stdout.readline, ""))
+            return self.process.wait()
 
     def end(self) -> None:
-        self.ceiling.cancel()
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()
@@ -103,10 +98,12 @@ def _run(
     """
     run = _Command(tmp_path, command, work=work, hold=signal_after == "HOLDING", pool=pool)
     try:
+        run.read_until(signal_after or "COMMAND DONE")
+        started = time.monotonic()
         if signal_after is not None:
-            run.read_until(signal_after)
             run.process.send_signal(signal.SIGTERM)
-        run.exit_status, run.elapsed = run.status()
+        run.exit_status = run.status()
+        run.elapsed = time.monotonic() - started
     finally:
         run.end()
     return run
