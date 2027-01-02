@@ -3208,15 +3208,72 @@ class TestSessionManagerPersistence:
         assert isinstance(token, str)
         assert len(token) >= 32
 
-    def test_returns_none_when_path_unreadable(self, fresh_manager, tmp_path):
-        # _read_persisted_token swallows OSError and returns None, covered
-        # by passing a path that is a directory (read_text raises IsADirectoryError,
-        # an OSError subclass).
-        from lilbee.server.auth import SessionManager
+    def test_returns_no_keys_when_path_unreadable(self, tmp_path):
+        # read_text of a directory raises IsADirectoryError, an OSError subclass.
+        from lilbee.server.auth import SessionManager, _PersistedKeys
 
         unreadable = tmp_path / "as_dir"
         unreadable.mkdir()
-        assert SessionManager._read_persisted_token(unreadable) is None
+        assert SessionManager._read_persisted_keys(unreadable) == _PersistedKeys(None, None)
+
+    def test_the_file_holds_two_different_keys(self, fresh_manager):
+        from lilbee.server.auth import server_json_path
+
+        token = fresh_manager.load_or_generate()
+        saved = json.loads(server_json_path().read_text(encoding="utf-8"))
+        assert saved == {"token": token, "agent_token": fresh_manager.agent_token}
+        assert saved["token"] != saved["agent_token"]
+        assert min(len(key) for key in saved.values()) >= 43
+
+    def test_a_start_after_a_crash_keeps_both_keys(self, fresh_manager):
+        from lilbee.server.auth import SessionManager
+
+        fresh_manager.load_or_generate()
+        again = SessionManager()
+        again.load_or_generate()
+        assert (again.token, again.agent_token) == (fresh_manager.token, fresh_manager.agent_token)
+
+    def test_a_clean_stop_ends_both_keys(self, fresh_manager):
+        fresh_manager.load_or_generate()
+        before = {fresh_manager.token, fresh_manager.agent_token}
+        fresh_manager.cleanup()
+        assert (fresh_manager.token, fresh_manager.agent_token) == (None, None)
+        fresh_manager.load_or_generate()
+        assert before.isdisjoint({fresh_manager.token, fresh_manager.agent_token})
+
+    @pytest.mark.parametrize(
+        "agent_token",
+        [None, "short", 12345, "p" * 43, "\u00e9" * 43],
+        ids=["missing", "short", "not-a-string", "the-key-of-the-person", "not-ascii"],
+    )
+    def test_an_unusable_agent_key_is_replaced_and_the_other_key_stays(
+        self, fresh_manager, agent_token
+    ):
+        from lilbee.server.auth import server_json_path
+
+        person = "p" * 43
+        path = server_json_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        saved = {"token": person} if agent_token is None else {}
+        saved = saved or {"token": person, "agent_token": agent_token}
+        path.write_text(json.dumps(saved), encoding="utf-8")
+        assert fresh_manager.load_or_generate() == person
+        assert fresh_manager.agent_token not in (None, agent_token, person)
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "token": person,
+            "agent_token": fresh_manager.agent_token,
+        }
+
+    def test_an_unusable_key_of_the_person_replaces_both_keys(self, fresh_manager):
+        from lilbee.server.auth import server_json_path
+
+        agent = "a" * 43
+        path = server_json_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        saved = {"token": "short", "agent_token": agent}
+        path.write_text(json.dumps(saved), encoding="utf-8")
+        assert fresh_manager.load_or_generate() != "short"
+        assert fresh_manager.agent_token not in (None, agent)
 
     def test_load_or_generate_on_win32_skips_chmod(self, fresh_manager, monkeypatch) -> None:
         """On Windows the chmod branch is skipped; file must still be created and readable."""
@@ -3303,21 +3360,27 @@ class TestSessionManagerFailClosed:
         mgr.cleanup()  # must not raise
         assert mgr.token is None
 
-    def test_disable_allows_any_header(self):
-        from lilbee.server.auth import SessionManager
+    def test_disable_takes_every_caller_for_the_person(self):
+        from lilbee.server.auth import Caller, SessionManager
 
         mgr = SessionManager()
+        mgr.token, mgr.agent_token = "s3cret", "ag3nt"
         mgr.disable()
-        assert mgr.validate("") is True
+        assert mgr.agent_token is None
+        assert mgr.validate("") is Caller.PERSON
+        assert mgr.validate("Bearer ag3nt") is Caller.PERSON
 
-    def test_real_token_still_compares(self):
-        from lilbee.server.auth import SessionManager
+    @pytest.mark.parametrize("agent_token", ["ag3nt", None])
+    def test_validate_tells_whose_key_the_header_carries(self, agent_token):
+        from lilbee.server.auth import Caller, SessionManager
 
         mgr = SessionManager()
-        mgr.token = "s3cret"
+        mgr.token, mgr.agent_token = "s3cret", agent_token
         mgr._initialized = True
-        assert mgr.validate("Bearer s3cret") is True
-        assert mgr.validate("Bearer wrong") is False
+        assert mgr.validate("Bearer s3cret") is Caller.PERSON
+        assert mgr.validate("Bearer ag3nt") is (Caller.AGENT if agent_token else None)
+        for header in ("", "Bearer ", "Bearer wrong", "Bearer None", "ag3nt", "Bearer cl\u00e9"):
+            assert mgr.validate(header) is None, header
 
 
 class TestAuthMiddleware:

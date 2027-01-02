@@ -8,6 +8,8 @@ With the default settings, a sync now works out the chunk size once, not twice, 
 
 A restart of a model server no longer happens twice when the old server answers too late. This could happen when the new server got the network port of the old one.
 
+Agents now have their own key to the lilbee server. It opens the lilbee tools at `/mcp`, the models at `/v1` and the health check, and each other route answers it with 403. Your key, which `lilbee token` prints, opens everything as before.
+
 Sync is much faster with a fast embedder, for example on a GPU. Before, each request to a model read the installed engines from disk several times, which took about half of a sync. 0.6.900rc1 to rc3 have this fault.
 
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".
