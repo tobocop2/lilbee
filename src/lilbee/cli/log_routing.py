@@ -99,14 +99,15 @@ def route_diagnostics_to_log_file(ctx: typer.Context) -> Path | None:
     if _router.explicit_verbosity:
         return None
     log_dir = cfg.data_root / LOG_DIR_NAME
-    try:
-        log_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
     log_path = log_dir / _CLI_LOG_FILE_NAME
     root = logging.getLogger()
-    ctx.call_on_close(partial(_restore_diagnostics, list(root.handlers), _warnings_are_captured()))
-    attach_rotating_file_handler(log_path)
+    handlers_before = list(root.handlers)
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        attach_rotating_file_handler(log_path)
+    except OSError:
+        return None
+    ctx.call_on_close(partial(_restore_diagnostics, handlers_before, _warnings_are_captured()))
     for handler in list(root.handlers):
         if _is_terminal_handler(handler):
             root.removeHandler(handler)

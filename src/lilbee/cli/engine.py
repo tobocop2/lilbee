@@ -22,10 +22,11 @@ from lilbee.providers.fleet.engines.proof import (
     experimental_clause,
     experimental_devices,
 )
-from lilbee.providers.fleet.swap_manager import stop_engine
+from lilbee.providers.fleet.swap_manager import engine_record_exists, stop_engine
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.console import PlainConsole, live_progress
 from lilbee.runtime.engine_lock import build_lock, machine_engine_dir, private_engine_dir
+from lilbee.runtime.lock import WRITE_REFUSED_ERRNOS, library_not_writable
 from lilbee.runtime.progress import SseErrorCode
 from lilbee.runtime.progress.columns import literal_text_column
 
@@ -46,14 +47,22 @@ def stop() -> None:
     # Machine slot, this root's overflow dir, and the pre-upgrade legacy location
     # (base builds recorded state directly under data_dir): a stale legacy engine
     # must still be stoppable after an upgrade relocated the engine dirs.
-    dirs = dict.fromkeys((machine_engine_dir(), private_engine_dir(cfg.data_root), cfg.data_dir))
+    machine = machine_engine_dir()
+    dirs = dict.fromkeys((machine, private_engine_dir(cfg.data_root), cfg.data_dir))
     for engine_dir in dirs:
         # Serialize against a concurrent builder, whose spawn + state write + health
         # wait all run under this lock; an unlocked stop landing mid-build would kill
         # the just-spawned engine and unlink its fresh record. best_effort so a wedged
         # builder cannot make the off switch hang.
-        with build_lock(engine_dir, best_effort=True):
-            stopped.extend(stop_engine(engine_dir))
+        try:
+            with build_lock(engine_dir, best_effort=True):
+                stopped.extend(stop_engine(engine_dir))
+        except OSError as exc:
+            if engine_dir == machine or exc.errno not in WRITE_REFUSED_ERRNOS:
+                raise
+            # A library that cannot be written and records no engine has none to stop.
+            if engine_record_exists(engine_dir):
+                raise library_not_writable(cfg.lancedb_dir, exc, name_the_file=True) from exc
     if cfg.json_mode:
         json_out({"command": "engine stop", "stopped": sorted(set(stopped))})
         return

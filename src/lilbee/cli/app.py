@@ -338,4 +338,10 @@ def _default(
             raise SystemExit(1)
         from lilbee.cli.tui import run_tui
 
-        run_tui()
+        try:
+            run_tui()
+        except LibraryRefusedError as exc:
+            # circular: cli.commands._shared -> cli.app via console
+            from lilbee.cli.commands._shared import fail
+
+            fail(str(exc))

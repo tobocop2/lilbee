@@ -99,6 +99,8 @@ _DELETE_SYNC_LOCK = "Stop every lilbee process, delete {path}, and try again."
 _LOCK_FOR_A_CLIENT = Path("<data folder>")
 _FREE_OPEN_FILES = "Close some programs or raise the limit of open files, then try again."
 _MAKE_WRITABLE = "Make {path} writable, then try again."
+# The errors of a write in a place that refuses writes.
+WRITE_REFUSED_ERRNOS = (errno.EACCES, errno.EPERM, errno.EROFS)
 _SYNC_ADVICE_BY_ERRNO: dict[int | None, str] = {
     errno.EMFILE: _FREE_OPEN_FILES,
     errno.ENFILE: _FREE_OPEN_FILES,
@@ -485,20 +487,35 @@ def _locking_unsupported(directory: Path) -> LockingUnsupportedError:
     )
 
 
-def library_not_writable(lancedb_dir: Path, error: Exception) -> LibraryUnlockableError:
+def library_not_writable(
+    lancedb_dir: Path, error: Exception, *, name_the_file: bool = False
+) -> LibraryUnlockableError:
     """The refusal of a write that *error* stopped in the library at *lancedb_dir*."""
+    cause = _cause_text(error)
+    # Only an OSError can name a file; a client never reads the name.
+    named = error.filename if name_the_file and isinstance(error, OSError) else None
+    local_cause = cause if named is None else f"{cause}: {str(named)!r}"
     # Only the words of the operating system are sure to name no file.
     safe = isinstance(error, OSError) and error.strerror is not None
     return for_client(
         LibraryUnlockableError(
             _CANNOT_WRITE.format(
-                where=f" at {lancedb_dir}", cause=f": {_cause_text(error)}", folder="this folder"
+                where=f" at {lancedb_dir}", cause=f": {local_cause}", folder="this folder"
             )
         ),
-        _CANNOT_WRITE.format(
-            where="", cause=f": {_cause_text(error)}" if safe else "", folder="its folder"
-        ),
+        _CANNOT_WRITE.format(where="", cause=f": {cause}" if safe else "", folder="its folder"),
     )
+
+
+@contextmanager
+def refusing_an_unwritable_library(folder: Path) -> Generator[None, None, None]:
+    """Turn a write that the block may not make into the refusal of the library."""
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno not in WRITE_REFUSED_ERRNOS:
+            raise
+        raise library_not_writable(folder, exc, name_the_file=True) from exc
 
 
 @contextmanager

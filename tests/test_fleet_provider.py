@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
+import errno
 import gc
 import json
 import logging
@@ -8240,6 +8241,92 @@ def test_ladder_warns_when_it_overflows_to_the_private_dir(
         assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
     holder.release_and_check_last()
     assert "starting a private engine for this one" in caplog.text
+
+
+def _refuse_build_lock(monkeypatch, refused: Path, error: OSError) -> None:
+    """Make the build lock of *refused* raise *error*; every other dir locks as before."""
+    real = prov_mod.build_lock
+
+    def _lock(engine_dir: Path, **kwargs: object):
+        if engine_dir == refused:
+            raise error
+        return real(engine_dir, **kwargs)
+
+    monkeypatch.setattr(prov_mod, "build_lock", _lock)
+
+
+def _read_only(path: Path) -> PermissionError:
+    return PermissionError(errno.EACCES, "Permission denied", str(path))
+
+
+def _library_ladder(monkeypatch, tmp_path: Path) -> tuple[Path, Path, list]:
+    """A ladder over a data root of its own: the machine slot, the private dir and the builds."""
+    _swap, machine, built = _install_ladder(monkeypatch, tmp_path, launches=[_chat_launch()])
+    monkeypatch.setattr(
+        prov_mod, "_configured_model_for", lambda role: "m-chat" if role is WorkerRole.CHAT else ""
+    )
+    monkeypatch.setattr(cfg, "data_root", tmp_path / "root", raising=False)
+    return machine, tmp_path / "root" / "data" / "engine", built
+
+
+@pytest.mark.parametrize("unwritable", ["data/engine/engine.lock", "data"])
+def test_ladder_builds_in_the_slot_beside_a_read_only_library(
+    monkeypatch, tmp_path: Path, unwritable: str
+) -> None:
+    machine, private, built = _library_ladder(monkeypatch, tmp_path)
+    _refuse_build_lock(monkeypatch, private, _read_only(tmp_path / "root" / unwritable))
+    assert FleetProvider()._ensure_fleet(list(WorkerRole)) is True
+    assert built == [machine]
+
+
+def test_ladder_says_a_read_only_library_cannot_hold_its_private_engine(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from lilbee.runtime.engine_lock import hold_user_lock
+    from lilbee.runtime.lock import LibraryUnlockableError
+
+    machine, private, _built = _library_ladder(monkeypatch, tmp_path)
+    _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
+    holder = hold_user_lock(machine, pid=999_888)
+    _refuse_build_lock(monkeypatch, private, _read_only(private / "engine.lock"))
+    with pytest.raises(LibraryUnlockableError, match="Cannot write to the library") as caught:
+        FleetProvider()._ensure_fleet(list(WorkerRole))
+    assert repr(str(private / "engine.lock")) in str(caught.value)
+    holder.release_and_check_last()
+
+
+@pytest.mark.parametrize("live_slot", [False, True], ids=["probe", "private-pass"])
+@pytest.mark.parametrize("named", [True, False], ids=["outside", "no-file-name"])
+def test_ladder_keeps_an_error_that_names_no_file_of_the_library(
+    monkeypatch, tmp_path: Path, live_slot: bool, named: bool
+) -> None:
+    from lilbee.runtime.engine_lock import hold_user_lock
+
+    machine, private, _built = _library_ladder(monkeypatch, tmp_path)
+    holder = None
+    if live_slot:
+        _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
+        holder = hold_user_lock(machine, pid=999_888)
+    # A lock timeout is an OSError that names no file.
+    error = _read_only(tmp_path / "elsewhere") if named else TimeoutError("lock timeout")
+    _refuse_build_lock(monkeypatch, private, error)
+    with pytest.raises(type(error)):
+        FleetProvider()._ensure_fleet(list(WorkerRole))
+    if holder is not None:
+        holder.release_and_check_last()
+
+
+def test_ladder_keeps_a_library_error_that_is_no_write_refusal(monkeypatch, tmp_path: Path) -> None:
+    from lilbee.runtime.engine_lock import hold_user_lock
+
+    machine, private, _built = _library_ladder(monkeypatch, tmp_path)
+    _engine_state_file(machine, "chat", pin="pin-OTHER", model="m-chat", role="chat")
+    holder = hold_user_lock(machine, pid=999_888)
+    error = FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(private))
+    _refuse_build_lock(monkeypatch, private, error)
+    with pytest.raises(FileExistsError):
+        FleetProvider()._ensure_fleet(list(WorkerRole))
+    holder.release_and_check_last()
 
 
 def test_ladder_private_path_stops_short_when_it_cannot_build(monkeypatch, tmp_path: Path) -> None:

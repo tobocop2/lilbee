@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from lilbee.cli import app
 from lilbee.cli.commands import serve_logging
 from lilbee.cli.commands.serve_logging import (
     _BACKUP_COUNT,
@@ -28,7 +30,9 @@ from lilbee.cli.commands.serve_logging import (
     setup_server_logging,
 )
 from lilbee.core.config import cfg
+from lilbee.core.config.defaults import LOG_DIR_NAME
 from tests._async_wait import poll_until
+from tests._private_mode import posix_only
 
 
 @pytest.fixture()
@@ -577,3 +581,36 @@ def test_the_deadline_sets_the_kernel_timer_just_after_the_deadline(
     serve_logging.arm_exit_deadline(60.0)
     assert timers == [(signal.ITIMER_REAL, 60.0 + serve_logging._BACKSTOP_LEAD_S)]
     assert serve_logging._BACKSTOP_LEAD_S == 0.5
+
+
+@posix_only
+@pytest.mark.parametrize("command", [["serve"], ["chat"], []], ids=["serve", "chat", "bare"])
+@pytest.mark.parametrize("logs_exist", [False, True], ids=["no-logs", "logs"])
+def test_a_command_says_a_read_only_library_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], logs_exist: bool
+) -> None:
+    """The log file is the first write of each command, in a new folder or an old one."""
+    library = tmp_path / "library"
+    library.mkdir()
+    if logs_exist:
+        logs = library / LOG_DIR_NAME
+        logs.mkdir()
+        (logs / "server.log").touch()
+        (logs / "tui.log").touch()
+    # the package attribute `lilbee.cli.app` is the Typer object, not the module
+    monkeypatch.setattr(sys.modules["lilbee.cli.app"], "is_interactive_terminal", lambda: True)
+    monkeypatch.setattr("lilbee.cli.commands.search_chat.is_interactive_terminal", lambda: True)
+    made = [library, *library.rglob("*")]
+    for path in made:
+        path.chmod(0o500 if path.is_dir() else 0o400)
+    try:
+        result = CliRunner().invoke(app, ["--data-dir", str(library), *command])
+    finally:
+        for path in made:
+            path.chmod(0o700 if path.is_dir() else 0o600)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), result.exception
+    text = " ".join(result.output.split())
+    assert "Cannot write to the library" in text
+    assert "Permission denied" in text
