@@ -20,6 +20,7 @@ from tests._litestar_test_client import create_test_client
 from tests.conftest import make_mock_services
 
 _TOKEN = "agent-config-token-" + "z" * 40
+_AGENT_KEY = "agent-config-agent-" + "y" * 40
 _PORT = 8765
 _BASE_URL = f"http://127.0.0.1:{_PORT}"
 _CHAT_REF = "Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf"
@@ -53,12 +54,15 @@ def served_state(tmp_path, monkeypatch):
     services.provider.served_chat_ctx.return_value = _CHAT_CTX
     set_services(services)
     previous_token = auth_mod.session_manager.token
+    previous_agent_token = auth_mod.session_manager.agent_token
     previous_init = auth_mod.session_manager._initialized
     session_manager.token = _TOKEN
+    session_manager.agent_token = _AGENT_KEY
     session_manager._initialized = True
     monkeypatch.setattr(detect_mod, "find_executable", lambda name: None)
     yield
     session_manager.token = previous_token
+    session_manager.agent_token = previous_agent_token
     session_manager._initialized = previous_init
     set_services(None)
     for name in type(cfg).model_fields:
@@ -125,20 +129,21 @@ class TestIndex:
 
 
 class TestOpencodeDocument:
-    def test_it_carries_the_live_port_and_current_token(self, client):
+    def test_it_carries_the_live_port_and_the_agent_key(self, client):
         body = client.get("/api/agent-config/opencode", headers=_bearer()).json()
         options = body["config"]["provider"]["lilbee"]["options"]
         assert options["baseURL"] == f"{_BASE_URL}/v1"
-        assert options["apiKey"] == _TOKEN
+        assert options["apiKey"] == _AGENT_KEY
 
     def test_it_follows_a_rotated_token(self, client):
-        """The token is minted per boot; the served document tracks it."""
-        session_manager.token = "rotated-token-" + "q" * 40
+        """The key for agents is minted per boot; the served document tracks it."""
+        session_manager.agent_token = "rotated-token-" + "q" * 40
         body = client.get(
             "/api/agent-config/opencode",
             headers={"Authorization": f"Bearer {session_manager.token}"},
         ).json()
-        assert body["config"]["provider"]["lilbee"]["options"]["apiKey"] == session_manager.token
+        options = body["config"]["provider"]["lilbee"]["options"]
+        assert options["apiKey"] == session_manager.agent_token
 
     def test_it_reports_json_and_both_surfaces(self, client):
         body = client.get("/api/agent-config/opencode", headers=_bearer()).json()
@@ -186,8 +191,9 @@ class TestHermesDocument:
         assert body["config"] is None
         parsed = yaml.safe_load(body["content"])
         assert parsed["providers"]["lilbee"]["api"] == f"{_BASE_URL}/v1"
-        assert parsed["providers"]["lilbee"]["api_key"] == _TOKEN
-        assert parsed["mcp_servers"]["lilbee"]["headers"]["Authorization"] == f"Bearer {_TOKEN}"
+        assert parsed["providers"]["lilbee"]["api_key"] == _AGENT_KEY
+        headers = parsed["mcp_servers"]["lilbee"]["headers"]
+        assert headers["Authorization"] == f"Bearer {_AGENT_KEY}"
 
 
 class TestClaudeDocument:
@@ -196,7 +202,7 @@ class TestClaudeDocument:
         server = body["config"]["mcpServers"]["lilbee"]
         assert server["type"] == "http"
         assert server["url"] == f"{_BASE_URL}/mcp"
-        assert server["headers"]["Authorization"] == f"Bearer {_TOKEN}"
+        assert server["headers"]["Authorization"] == f"Bearer {_AGENT_KEY}"
 
     def test_it_also_offers_the_stdio_registration(self, client):
         body = client.get("/api/agent-config/claude", headers=_bearer()).json()

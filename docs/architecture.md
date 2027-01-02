@@ -119,7 +119,7 @@ Details: [wiki internals](internals/wiki.md).
 
 ## Interfaces
 
-The CLI (Typer), the TUI (Textual), the HTTP server (Litestar), the MCP server and the Python library (`from lilbee import Lilbee`) share one set of services. The HTTP server also serves OpenAI-style `/v1/chat/completions` and Anthropic-style `/v1/messages`, which `lilbee launch` uses to connect coding agents. The MCP server runs over stdio, or over HTTP with a bearer token.
+The CLI (Typer), the TUI (Textual), the HTTP server (Litestar), the MCP server and the Python library (`from lilbee import Lilbee`) share one set of services. The HTTP server also serves OpenAI-style `/v1/chat/completions` and Anthropic-style `/v1/messages`, which `lilbee launch` uses to connect coding agents. The MCP server runs over stdio, or over HTTP with a bearer token. Agents have a token of their own, which opens the tools and the models and no other route.
 
 Details: [interface internals](internals/interfaces.md).
 

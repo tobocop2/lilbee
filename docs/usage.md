@@ -583,9 +583,9 @@ agents that [share memories](#agent-memory). A private agent memory never goes i
 your prompt. One that the agent stores as shared does.
 The [HTTP API](#http-server) cannot tell a program from you. An answer from
 `/api/ask` or `/api/chat` uses your memories, and `/api/memories` lists them, for
-each program that has the server token. That list also holds the memories that
-agents stored as shared, and such a program can delete them. An agent that
-`lilbee launch` starts has the server token.
+each program that has [your key](#http-server). That list also holds the memories
+that agents stored as shared, and such a program can delete them. An agent that
+`lilbee launch` starts has the key for agents, which does not open these routes.
 
 **Auto-extraction (optional, off by default).** With `memory_auto_extract`
 on, the TUI runs a small background pass after each answer that saves durable
@@ -657,7 +657,7 @@ The first `npx` start downloads the lilbee binary, and the first `uvx` start ins
 ### Client config blocks
 
 `lilbee agent-config <client>` prints a paste-ready config for one client,
-filled in with the running server's address and session token:
+filled in with the running server's address and its key for agents:
 
 ```bash
 lilbee agent-config claude     # Claude Code mcpServers block
@@ -688,10 +688,10 @@ whether each one's CLI is installed on this machine:
 
 `GET /api/agent-config/<client>` returns that client's document. JSON clients
 get it in `config`, hermes gets its rendered YAML in `content`, and claude also
-carries the subprocess form in `stdio_config`. Both routes need the session
-token like every other route. Fetch the document when you need it rather than
-saving it: the token is minted fresh on every server start, so a copy written
-to disk stops working after a restart.
+carries the subprocess form in `stdio_config`. Both routes need
+[your key](#http-server), and the document carries the key for agents. Fetch the
+document when you need it rather than saving it: both keys are made fresh on every
+server start, so a copy written to disk stops working after a restart.
 
 ```bash
 curl -H "Authorization: Bearer $(jq -r .token <data-dir>/server.json)" \
@@ -725,7 +725,7 @@ scoped to the name of that agent and private by default: an agent with another
 name won't see them (the exceptions are below), and they don't go into your
 prompt. A memory that an agent stores with `shared=true` does go into your
 prompt, and other agents still don't see it over MCP. Over MCP an agent lists
-and removes only its own. A program with the server token, which includes an
+and removes only its own. A program with [your key](#http-server), but not an
 agent that `lilbee launch` starts, can list and remove what you can. An agent
 can recall its own memories plus any of yours you've marked shared.
 `lilbee_ask` answers with the
@@ -1454,9 +1454,19 @@ to its log and exits with status 1. Fix the cause with `lilbee settings`, then s
 the server again. A stop signal during the build ends the server with the status of
 that signal, as at any other time.
 
-Every route needs the session token, reads included, `GET /api/health` among
-them; the daemon writes the token to `server.json` (mode `0600` on macOS and
-Linux) next to the port file, and `lilbee agent-config` hands it to local clients.
+Every route needs a key, reads included, `GET /api/health` among them. The daemon
+makes two at each start and writes them to `server.json` (mode `0600` on macOS and
+Linux) next to the port file:
+
+- **Your key** opens every route. `lilbee token` prints it.
+- **The key for agents** opens the lilbee tools at `/mcp`, the models at `/v1` and
+  `GET /api/health`. Each other route answers it with 403. `lilbee launch` and
+  `lilbee agent-config` hand it out, and `lilbee token --agent` prints it.
+
+An agent that has only its own key cannot act as you. The key does not stop an agent
+that can read your files or run programs as you, because it can read your key in
+`server.json`. Run such an agent in a sandbox or as another user.
+
 The surface covers search (with SSE streaming variants for `ask` and `chat`),
 document lifecycle, crawling, model management, memory
 (`GET`/`POST`/`PATCH`/`DELETE /api/memories`, when memory is enabled),

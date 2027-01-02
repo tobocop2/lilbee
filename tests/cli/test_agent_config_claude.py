@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from lilbee.cli import app
+from lilbee.cli.launchers.server import OLDER_SERVER
 from lilbee.core.config import cfg
 from lilbee.server.auth import server_json_path
 
@@ -31,7 +32,9 @@ def isolated_env(tmp_path, monkeypatch):
 
 
 def _write_server_session(token: str, port: int) -> None:
-    server_json_path().write_text(json.dumps({"token": token}), encoding="utf-8")
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": token}), encoding="utf-8"
+    )
     (cfg.data_dir / "server.port").write_text(str(port), encoding="utf-8")
 
 
@@ -75,11 +78,25 @@ def test_claude_config_without_running_server_exits_1():
     assert "lilbee serve" in result.stderr
 
 
+@pytest.mark.parametrize("client", ["claude", "hermes", "litellm", "opencode"])
+def test_a_server_without_a_key_for_agents_gives_no_config(client, monkeypatch):
+    server_json_path().write_text(json.dumps({"token": "person-key"}), encoding="utf-8")
+    (cfg.data_dir / "server.port").write_text("8765", encoding="utf-8")
+    monkeypatch.setattr("lilbee.cli.launchers.server.health_ok", lambda _port: True)
+
+    result = runner.invoke(app, ["agent-config", client])
+
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert result.stderr == f"{OLDER_SERVER}\n"
+
+
 def test_claude_config_applies_data_dir_override(tmp_path):
     alt = tmp_path / "alt"
     alt_data = alt / "data"
     alt_data.mkdir(parents=True)
-    (alt_data / "server.json").write_text(json.dumps({"token": "alt-token"}), encoding="utf-8")
+    (alt_data / "server.json").write_text(
+        json.dumps({"token": "person-key", "agent_token": "alt-token"}), encoding="utf-8"
+    )
     (alt_data / "server.port").write_text("8799", encoding="utf-8")
 
     result = runner.invoke(app, ["agent-config", "claude", "--data-dir", str(alt)])

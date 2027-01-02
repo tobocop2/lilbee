@@ -63,7 +63,7 @@ npx -y lilbee mcp
 After a global install, the `lilbee-mcp` command is the same entry point.
 
 - **Local mode** (default): runs `lilbee mcp` on the resolved binary.
-- **Remote mode** (`LILBEE_URL` set): skips the binary entirely and bridges stdio to a lilbee server's streamable-http `/mcp` endpoint, sending your session token as a bearer header. Use this when lilbee runs on another machine, such as a GPU box.
+- **Remote mode** (`LILBEE_URL` set): skips the binary entirely and bridges stdio to a lilbee server's streamable-http `/mcp` endpoint, sending the server's key for agents as a bearer header. Use this when lilbee runs on another machine, such as a GPU box.
 
 Example host config:
 
@@ -101,7 +101,7 @@ Remote:
 | Variable | Effect |
 | --- | --- |
 | `LILBEE_URL` | Remote lilbee `/mcp` URL. Enables the MCP bridge mode. |
-| `LILBEE_TOKEN` | Session token for the remote server (from its `server.json`). |
+| `LILBEE_TOKEN` | The remote server's key for agents. `lilbee token --agent` prints it on that machine. |
 | `LILBEE_BIN` | Explicit path to a lilbee binary. |
 | `LILBEE_DATA_DIR` | Library location for `mcp`; same as `--data-dir`. |
 | `LILBEE_VARIANT` | Override the detected download variant: `default` (the plain build), `cu121`, `cu124`, `cu125`, `rocm`, `compat`, `compat-cu124` (Linux, and Windows from release 0.6.90b691 on), `compat-rocm` (Linux). |

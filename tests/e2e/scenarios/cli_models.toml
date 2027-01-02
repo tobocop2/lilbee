@@ -260,7 +260,8 @@ id = "cli-models:server"
 title = "The server starts, and the client commands read its token and print a config block"
 frame = 3
 covers = [
-  "cli:serve", "cli:token", "cli:agent-config", "cli:agent-config claude",
+  "cli:serve", "cli:token", "cli-opt:token:--agent", "cli:agent-config",
+  "cli:agent-config claude",
   "cli:agent-config hermes", "cli:agent-config litellm", "cli:agent-config opencode",
 ]
 
@@ -271,6 +272,12 @@ port = 18437
 [[scenario.steps]]
 kind = "cli"
 argv = ["--json", "token"]
+json = true
+expect = { json = [{ path = "token", op = "filled" }] }
+
+[[scenario.steps]]
+kind = "cli"
+argv = ["--json", "token", "--agent"]
 json = true
 expect = { json = [{ path = "token", op = "filled" }] }
 

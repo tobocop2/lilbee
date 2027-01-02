@@ -25,7 +25,9 @@ _PORT = 8771
 
 
 def _write_server_session() -> None:
-    server_json_path().write_text(json.dumps({"token": _TOKEN}))
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": _TOKEN}), encoding="utf-8"
+    )
     (cfg.data_dir / "server.port").write_text(str(_PORT))
 
 

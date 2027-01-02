@@ -108,8 +108,8 @@ ENV_ONLY: dict[str, tuple[str, bool]] = {
         False,
     ),
     "LILBEE_TOKEN": (
-        "Auth token for the HTTP server. The launchers set it to the live session "
-        "token so no literal token is written to a config file on disk",
+        "Auth token for the HTTP server. The launchers set it to the server's key for "
+        "agents so no literal token is written to a config file on disk",
         False,
     ),
     "LILBEE_AGENT_ID": (

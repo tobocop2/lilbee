@@ -31,7 +31,9 @@ def isolated_env(tmp_path, monkeypatch) -> Iterator[None]:
     cfg.data_dir.mkdir(exist_ok=True)
     cfg.lancedb_dir = tmp_path / "data" / "lancedb"
     cfg.worker_pool_eager_start = True
-    server_json_path().write_text(json.dumps({"token": "tok"}), encoding="utf-8")
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": "tok"}), encoding="utf-8"
+    )
     (cfg.data_dir / "server.port").write_text("8765", encoding="utf-8")
     yield
     services_mod.reset_services()

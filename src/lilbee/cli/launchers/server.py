@@ -29,7 +29,7 @@ from lilbee.providers.fleet.child_guard import spawn_bound_child
 from lilbee.providers.fleet.read_rate import measured_read_rate
 from lilbee.providers.fleet.swap_config import cold_load_timeout_s
 from lilbee.providers.roles import WorkerRole
-from lilbee.server.auth import server_json_path
+from lilbee.server.auth import KeyField, server_json_path
 
 log = logging.getLogger(__name__)
 
@@ -50,22 +50,43 @@ _SPAWN_ATTEMPTS = 3
 _SERVE_LOG_TAIL_LINES = 20
 _SERVE_LOG_TAIL_BYTES = 16 * 1024
 
+OLDER_SERVER = (
+    "The running lilbee server is from an older version and has no key for agents. "
+    "Stop it, start it again, then run this command again."
+)
+
 
 def running_server_session() -> tuple[str, int] | None:
-    """Return ``(token, port)`` for a server already running on this machine, else None."""
-    session_path = server_json_path()
-    port_path = port_file()
-    if not session_path.exists() or not port_path.exists():
+    """Return ``(agent key, port)`` for a server already running here, else None."""
+    key, port = _server_key(KeyField.AGENT), _server_port()
+    if key is None or port is None:
         return None
+    return key, port
+
+
+def older_server_runs() -> bool:
+    """Whether a healthy server that has no key for agents uses this library."""
+    port = _server_port()
+    return _server_key(KeyField.AGENT) is None and port is not None and health_ok(port)
+
+
+def _server_port() -> int | None:
+    """The port in the port file, or None if it is not readable yet."""
     try:
-        data = json.loads(session_path.read_text(encoding="utf-8"))
-        token = data.get("token")
-        port = int(port_path.read_text(encoding="utf-8").strip())
-    except (json.JSONDecodeError, OSError, ValueError):
+        return int(port_file().read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
         return None
-    if not isinstance(token, str) or not token:
+
+
+def _server_key(field: KeyField) -> str | None:
+    """The key in *field* of server.json, or None if it is not readable yet."""
+    try:
+        data = json.loads(server_json_path().read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
         return None
-    return token, port
+    # server.json is untyped JSON; another tool can leave any value in it.
+    key = data.get(field) if isinstance(data, dict) else None
+    return key if isinstance(key, str) and key else None
 
 
 def free_port() -> int:
@@ -76,13 +97,8 @@ def free_port() -> int:
 
 
 def _session_token() -> str | None:
-    """The bearer token from server.json, or None if it is not readable yet."""
-    try:
-        data = json.loads(server_json_path().read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
-        return None
-    token = data.get("token")
-    return token if isinstance(token, str) and token else None
+    """The key of the person, which the probes of lilbee itself send."""
+    return _server_key(KeyField.PERSON)
 
 
 def _probe_health(port: int) -> dict[str, object] | None:
@@ -452,8 +468,9 @@ def ensure_server_running(
 ) -> tuple[tuple[str, int], subprocess.Popen[bytes] | None]:
     """Return ``(session, spawned_proc)`` for a usable lilbee server.
 
-    Reuses an already-running server when its session files are healthy.
-    Otherwise spawns a fresh server on a free port. The returned ``spawned_proc``
+    Reuses an already-running server when its session files are healthy, and
+    exits when that server has no key for agents. Otherwise spawns a fresh server
+    on a free port. The returned ``spawned_proc``
     is ``None`` when an existing server was reused; the caller is responsible
     for stopping a spawned process when it is done with it.
 
@@ -463,6 +480,9 @@ def ensure_server_running(
     existing = running_server_session()
     if existing is not None and health_ok(existing[1]):
         return existing, None
+    if older_server_runs():
+        typer.secho(OLDER_SERVER, err=True, fg=typer.colors.RED)
+        raise typer.Exit(1)
     last_port = 0
     failed = _FailedStart(None, "")
     # A server that exits is retried like one that hangs: a stolen port looks the same.

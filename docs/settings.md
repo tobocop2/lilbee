@@ -363,4 +363,4 @@ These are not configuration fields, so they have no row above and `config.toml` 
 | `LILBEE_INGEST_TRACE_FILE` | File the ingest trace is written to |
 | `LILBEE_LOG_LEVEL` | Logging level: DEBUG, INFO, WARNING, or ERROR. `--log-level` overrides it |
 | `LILBEE_NO_SPLASH` | Set to any value to suppress the startup splash animation |
-| `LILBEE_TOKEN` | Auth token for the HTTP server. The launchers set it to the live session token so no literal token is written to a config file on disk |
+| `LILBEE_TOKEN` | Auth token for the HTTP server. The launchers set it to the server's key for agents so no literal token is written to a config file on disk |

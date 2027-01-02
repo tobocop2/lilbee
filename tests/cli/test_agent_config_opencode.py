@@ -35,7 +35,9 @@ def isolated_env(tmp_path, monkeypatch):
 
 
 def _write_server_session(token: str, port: int) -> None:
-    server_json_path().write_text(json.dumps({"token": token}))
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": token}), encoding="utf-8"
+    )
     (cfg.data_dir / "server.port").write_text(str(port))
 
 
@@ -109,7 +111,9 @@ def test_opencode_config_applies_data_dir_override(tmp_path):
     alt = tmp_path / "alt"
     alt_data = alt / "data"
     alt_data.mkdir(parents=True)
-    (alt_data / "server.json").write_text(json.dumps({"token": "alt-token"}))
+    (alt_data / "server.json").write_text(
+        json.dumps({"token": "person-key", "agent_token": "alt-token"}), encoding="utf-8"
+    )
     (alt_data / "server.port").write_text("8799")
     registry = _fake_registry([(_CHAT_REF_A, "chat")])
     with patch(
@@ -125,7 +129,9 @@ def test_opencode_config_applies_data_dir_override(tmp_path):
 
 
 def test_opencode_config_without_port_file_exits_1():
-    server_json_path().write_text(json.dumps({"token": "t"}))
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": "t"}), encoding="utf-8"
+    )
     # no server.port written
     result = runner.invoke(app, ["agent-config", "opencode"])
     assert result.exit_code == 1
@@ -142,7 +148,9 @@ def test_opencode_config_with_corrupt_server_json_exits_1():
 
 def test_opencode_config_with_non_string_token_exits_1():
     """server.json present but ``token`` field is not a string."""
-    server_json_path().write_text(json.dumps({"token": 12345}))
+    server_json_path().write_text(
+        json.dumps({"token": "person-key", "agent_token": 12345}), encoding="utf-8"
+    )
     (cfg.data_dir / "server.port").write_text("8765")
     result = runner.invoke(app, ["agent-config", "opencode"])
     assert result.exit_code == 1
