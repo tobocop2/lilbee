@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import ssl
@@ -19,9 +20,12 @@ import typer
 from lilbee.cli.launchers import launcher as launcher_mod
 from lilbee.core.config import cfg
 from lilbee.modelhub.model_manager import classify_remote_models, discovery
+from lilbee.providers.backends.liter_llm import client as provider_client
 from lilbee.providers.backends.liter_llm.backend import LiterLlmBackend
 from lilbee.providers.base import ProviderError
 from lilbee.providers.local_servers import LM_STUDIO, OLLAMA, LocalServerSpec
+from lilbee.providers.model_ref import parse_model_ref
+from lilbee.providers.sdk_backend import CompletionRequest, EmbeddingRequest
 from tests._self_signed import self_signed_context
 
 pytestmark = pytest.mark.real_discovery_http
@@ -85,10 +89,13 @@ def net(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Net]:
     for name in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
     discovery._discovery_client.cache_clear()
+    # A request client reads the proxy variables when it is built.
+    provider_client._client.cache_clear()
     url = f"http://127.0.0.1:{server.server_address[1]}"
     monkeypatch.setattr(cfg, "ollama_base_url", url)
     yield _Net(url=url, seen=seen, proxied=proxied)
     discovery._discovery_client.cache_clear()
+    provider_client._client.cache_clear()
     for each in (server, proxy):
         each.shutdown()
         each.server_close()
@@ -177,6 +184,48 @@ def test_a_server_with_an_unknown_certificate_gets_no_request(
         server.shutdown()
         server.server_close()
     assert (seen, net.proxied) == ([], [])
+
+
+def _chat(spec: LocalServerSpec, url: str) -> None:
+    LiterLlmBackend().complete(
+        CompletionRequest(
+            ref=parse_model_ref(f"{spec.key}/m"),
+            messages=[{"role": "user", "content": "hi"}],
+            api_base=url,
+        )
+    )
+
+
+def _embed(spec: LocalServerSpec, url: str) -> None:
+    LiterLlmBackend().embed(
+        EmbeddingRequest(ref=parse_model_ref(f"{spec.key}/m"), inputs=["hi"], api_base=url)
+    )
+
+
+_SPECS = pytest.mark.parametrize("spec", [OLLAMA, LM_STUDIO], ids=lambda spec: spec.key)
+_CALLS = pytest.mark.parametrize("call", [_chat, _embed], ids=["chat", "embed"])
+
+
+@_SPECS
+@_CALLS
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "0.0.0.0"])
+def test_chat_and_embeddings_for_a_server_here_skip_the_proxy(
+    net: _Net, spec: LocalServerSpec, call: Callable[[LocalServerSpec, str], None], host: str
+) -> None:
+    # The recording server answers with a body that is no completion.
+    with contextlib.suppress(ProviderError):
+        call(spec, net.url.replace("127.0.0.1", host))
+    assert (len(net.seen), net.proxied) == (1, [])
+
+
+@_SPECS
+@_CALLS
+def test_chat_and_embeddings_for_a_server_elsewhere_use_the_proxy(
+    net: _Net, spec: LocalServerSpec, call: Callable[[LocalServerSpec, str], None]
+) -> None:
+    with pytest.raises(ProviderError):
+        call(spec, _LAN_URL)
+    assert len(net.proxied) == 1 and net.proxied[0].startswith(_LAN_URL)
 
 
 class _Agent:

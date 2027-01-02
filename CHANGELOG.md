@@ -38,6 +38,8 @@ When you open a saved chat whose model needs an engine that is not installed, li
 
 With the Python library, a model that you set on a `Lilbee` instance now takes effect at its next call. A change that you make during a sync takes effect when the sync ends. Before, lilbee kept the earlier embedding model loaded, so a rebuild or a sync on that instance ended with an error until you made a new instance.
 
+With `HTTP_PROXY` or `ALL_PROXY` set, chat and embedding requests to Ollama or LM Studio on your computer no longer go through the proxy. A server on another computer still uses it.
+
 A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
 
 The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.

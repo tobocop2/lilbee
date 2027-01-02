@@ -22,6 +22,7 @@ from tests import _fake_sdk as fakes
 URL = "http://pub.example.test:8080/v1"
 MESSAGES = [{"role": "user", "content": "hi"}]
 REFUSAL = "resolves to an address that a server preset cannot use"
+MULTICAST_ONLY = ["224.0.0.0/4", "ff00::/8"]
 
 
 @pytest.fixture(autouse=True)
@@ -94,18 +95,23 @@ class TestRuleForPresets:
 
     @pytest.mark.parametrize("path", PATHS, ids=PATH_IDS)
     @pytest.mark.parametrize(
-        "ref, base",
-        [("ollama/qwen3:0.6b", "http://localhost:11434"), ("openai/gpt-4o", None)],
+        "ref, base, rule",
+        [
+            ("ollama/qwen3:0.6b", "http://localhost:11434", MULTICAST_ONLY),
+            ("ollama/qwen3:0.6b", "http://10.1.2.3:11434", None),
+            ("openai/gpt-4o", None, None),
+        ],
     )
-    def test_a_local_server_or_hosted_ref_gets_no_rule(
+    def test_a_local_server_or_hosted_ref_gets_no_preset_rule(
         self,
         sdk: fakes.FakeSdk,
         path: Callable[..., Callable[[LiterLlmBackend], None]],
         ref: str,
         base: str | None,
+        rule: list[str] | None,
     ) -> None:
         path(ref, base)(LiterLlmBackend())
-        assert sdk.clients[-1]["blocked_networks"] is None
+        assert sdk.clients[-1]["blocked_networks"] == rule
 
     def test_a_preset_and_a_local_server_at_one_address_do_not_share_a_client(
         self, sdk: fakes.FakeSdk
@@ -114,7 +120,8 @@ class TestRuleForPresets:
         _chat("wired/m", "http://localhost:11434")(backend)
         _chat("ollama/openai/m", "http://localhost:11434")(backend)
         rules = [client["blocked_networks"] for client in sdk.clients]
-        assert [rule is None for rule in rules] == [False, True]
+        connect_rule = [str(network) for network in blocked_networks.CONNECT_BLOCKED_NETWORKS]
+        assert rules == [connect_rule, MULTICAST_ONLY]
 
 
 METADATA_ADDRESS = "169.254.169.254"
