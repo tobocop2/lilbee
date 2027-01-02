@@ -39,6 +39,7 @@ def _load(name: str) -> ModuleType:
 
 
 gen = _load("gen_engine_pins")
+_load("github_api")
 pack = _load("pack_manifest")
 _load("unpublished_packs")
 writer = _load("write_pack_manifest")

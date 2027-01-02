@@ -26,6 +26,7 @@ import httpx
 from jinja2 import Template
 
 from gen_engine_pins import read_pin_file
+from github_api import github_headers
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _ENGINE_ENV = _REPO_ROOT / "engine-versions.env"
@@ -100,7 +101,7 @@ def _github(path: str) -> httpx.Response:
     """A successful GitHub API response for *path* under ``/repos``."""
     response = httpx.get(
         f"https://api.github.com/repos/{path}",
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "lilbee"},
+        headers={"Accept": "application/vnd.github+json", **github_headers()},
         follow_redirects=True,
         timeout=30.0,
     )
