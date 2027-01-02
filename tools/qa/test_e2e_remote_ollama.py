@@ -200,7 +200,7 @@ def test_model_list_includes_ollama_model(
     lilbee_env_with_ollama: dict[str, str],
     ollama_chat_model: str,
 ) -> None:
-    """`lilbee --json model list` surfaces ollama-installed models with source=remote."""
+    """`lilbee --json model list` shows an ollama-installed model with source=ollama."""
     _skip_without_providers(lane, lilbee_data)
 
     result = run_lilbee_with_env(
@@ -213,13 +213,9 @@ def test_model_list_includes_ollama_model(
     assert result.returncode == 0, f"model list failed: stderr={result.stderr}"
     payload = json.loads(result.stdout)
     models = payload.get("models", [])
-    remote_names = {m["name"] for m in models if m.get("source") == "remote"}
-    # The model may show up as 'qwen3:0.6b' or 'ollama/qwen3:0.6b' depending
-    # on how lilbee normalises remote refs in its registry view.
-    bare = ollama_chat_model.removeprefix("ollama/")
-    assert bare in remote_names or any(bare in name for name in remote_names), (
-        f"expected {bare} in remote models; got {remote_names}"
-    )
+    ollama_names = {m["name"] for m in models if m.get("source") == "ollama"}
+    ref = f"ollama/{ollama_chat_model.removeprefix('ollama/')}"
+    assert ref in ollama_names, f"expected {ref} among the ollama models; got {models}"
 
 
 @pytest.mark.wiki
