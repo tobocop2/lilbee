@@ -7,6 +7,7 @@ import asyncio
 import contextvars
 import logging
 import time
+import unicodedata
 from collections.abc import AsyncGenerator, Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
@@ -719,11 +720,20 @@ def _warn_skipped_scanned_pages(doc: ExtractedDocument, source_name: str) -> Non
         )
 
 
+def _comparable(text: str) -> str:
+    """*text* without the differences the parser makes: Unicode form, CRLF and the ends."""
+    return unicodedata.normalize("NFC", text).replace("\r\n", "\n").strip()
+
+
 def _warn_cut_pages(doc: ExtractedDocument, source_name: str, cut_texts: list[str]) -> None:
     """Log one warning for each page text the repeated-line guard cut, naming its page."""
+    if not cut_texts:
+        return
+    pages = [(str(page.page_number), _comparable(page.content)) for page in doc.pages or []]
     for text in dict.fromkeys(cut_texts):
         # The parser gives the OCR backend no page number, so the text finds the page.
-        numbers = [str(p.page_number) for p in doc.pages or [] if text.strip() in p.content]
+        kept = _comparable(text)
+        numbers = [number for number, content in pages if kept in content]
         log.warning(
             "Text is missing from %s of %s. The vision model repeated one line, "
             "so lilbee stopped reading there.",
