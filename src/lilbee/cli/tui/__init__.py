@@ -21,6 +21,7 @@ from lilbee.cli.log_routing import detach_rotating_file_handler
 from lilbee.cli.tui.log_routing import setup_tui_log_file
 from lilbee.core.security import OWNER_ONLY_MODE
 from lilbee.runtime.asyncio_loop import run_without_join
+from lilbee.runtime.splash import ends_on_write
 
 if TYPE_CHECKING:
     from lilbee.cli.tui.app import LilbeeApp
@@ -91,7 +92,8 @@ def _redirect_native_stderr_to(log_path: Path) -> _StderrRedirect | None:
     )
     saved_sys_stderr = sys.stderr
     saved_sys_dunder_stderr = sys.__stderr__
-    sys.stderr = terminal_stderr
+    # Textual prints a crash to sys.stderr; it draws on sys.__stderr__.
+    sys.stderr = ends_on_write(terminal_stderr)
     sys.__stderr__ = terminal_stderr  # type: ignore[misc]
     os.dup2(log_fd, 2)
     os.close(log_fd)
