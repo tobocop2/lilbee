@@ -283,7 +283,7 @@ def test_chat_and_vision_serve_on_the_cpu_with_the_cpu_build(
         "127.0.0.1",
         "--port",
         PORT_SLOT,
-        "text",
+        "auto",
         "--cpu",
         "-m",
         str(tmp_path / "model"),
@@ -319,7 +319,7 @@ def test_chat_passes_the_planned_context_of_each_slot(
         spec, request(tmp_path, model_path=folder, ctx_per_slot=2048, slots=4)
     )
     assert argv[argv.index("--max-model-len") + 1] == "2048"
-    assert argv.index("--max-model-len") > argv.index("text")
+    assert argv.index("--max-model-len") > argv.index("auto")
 
 
 def test_a_gguf_chat_launch_passes_the_context_before_the_file_flags(
@@ -329,6 +329,7 @@ def test_a_gguf_chat_launch_passes_the_context_before_the_file_flags(
     spec = MISTRAL.role_spec(WorkerRole.CHAT, None, None)
     argv = MISTRAL.launch_argv(spec, request(tmp_path, model_path=tmp_path / "m.gguf"))
     assert argv[-6:] == ["--max-model-len", "4096", "-m", str(tmp_path), "-f", "m.gguf"]
+    assert "text" in argv
 
 
 def test_embed_names_the_embedding_command_after_the_serve_flags(
@@ -369,7 +370,7 @@ def test_the_swap_command_puts_the_port_before_the_subcommand(
     argv = MISTRAL.launch_argv(MISTRAL.role_spec(role, None, None), request(tmp_path))
     words = _split_like_the_swap(swap_config._command_line(argv, 4321))
     assert words.index("--port") < words.index(
-        {WorkerRole.EMBED: "embedding", WorkerRole.VISION: "multimodal"}.get(role, "text")
+        {WorkerRole.EMBED: "embedding", WorkerRole.VISION: "multimodal"}.get(role, "auto")
     )
     assert words[words.index("--port") + 1] == "4321"
     assert words.count("--port") == 1
@@ -397,6 +398,7 @@ def test_a_cached_gguf_goes_by_its_snapshot_folder_and_file_name(
     spec = MISTRAL.role_spec(WorkerRole.CHAT, None, None)
     argv = MISTRAL.launch_argv(spec, request(tmp_path, model_path=blob))
     assert argv[-4:] == ["-m", str(snapshot), "-f", "Qwen3-4B-Q4_K_M.gguf"]
+    assert "text" in argv
 
 
 def test_a_snapshot_that_links_into_the_shared_blob_store_still_names_its_blob(
@@ -771,6 +773,52 @@ def _chat_folder_launch(tmp_path: Path, config: dict[str, Any]) -> list[str]:
     return MISTRAL.launch_argv(spec, request(tmp_path, model_path=folder))
 
 
+def _sentence_transformers_folder(tmp_path: Path, config: dict[str, Any]) -> Path:
+    folder = _vision_folder(tmp_path, config)
+    (folder / "config_sentence_transformers.json").write_text("{}", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("architectures", "subcommand", "flag"),
+    [
+        (["LlamaForCausalLM"], "text", None),
+        ([_QWEN_TEXT], "text", "4096"),
+        (["Idefics3ForConditionalGeneration"], "multimodal", None),
+        (["Gemma4ForConditionalGeneration"], "multimodal", "4096"),
+        ([], "text", None),
+    ],
+)
+def test_a_chat_folder_the_engine_would_take_for_an_embedder_names_its_loader(
+    architectures: list[str],
+    subcommand: str,
+    flag: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    folder = _sentence_transformers_folder(
+        tmp_path, {"architectures": architectures, _WINDOW: 8192}
+    )
+    spec = MISTRAL.role_spec(WorkerRole.CHAT, None, None)
+    argv = MISTRAL.launch_argv(spec, request(tmp_path, model_path=folder))
+    assert argv[argv.index(PORT_SLOT) + 1] == subcommand
+    assert _flag(argv) == flag
+
+
+@pytest.mark.parametrize(
+    ("role", "subcommand"), [(WorkerRole.EMBED, "embedding"), (WorkerRole.VISION, "multimodal")]
+)
+def test_a_sentence_transformers_file_moves_no_other_role(
+    role: WorkerRole, subcommand: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    folder = _sentence_transformers_folder(tmp_path, {"architectures": ["LlamaForCausalLM"]})
+    spec = MISTRAL.role_spec(role, None, None)
+    argv = MISTRAL.launch_argv(spec, request(tmp_path, model_path=folder))
+    assert argv[argv.index(PORT_SLOT) + 1] == subcommand
+
+
 @pytest.mark.parametrize(("window", "flag"), [(262144, "4096"), (4096, "4096"), (512, "512")])
 def test_the_text_context_flag_never_exceeds_the_window_of_the_model(
     window: int, flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -781,11 +829,33 @@ def test_the_text_context_flag_never_exceeds_the_window_of_the_model(
 
 
 @pytest.mark.parametrize(
+    "architecture", ["Idefics3ForConditionalGeneration", "Gemma3ForCausalLM", "LlamaForCausalLM"]
+)
+def test_a_chat_folder_lets_the_engine_pick_the_text_or_multimodal_loader(
+    architecture: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    argv = _chat_folder_launch(tmp_path, {"architectures": [architecture], _WINDOW: 8192})
+    assert argv[argv.index(PORT_SLOT) + 1] == "auto"
+    assert _flag(argv) is None
+
+
+@pytest.mark.parametrize(
+    "architecture", ["Qwen3_5ForConditionalGeneration", "Gemma4ForConditionalGeneration"]
+)
+def test_a_multimodal_chat_folder_whose_loader_caps_the_window_gets_the_context_flag(
+    architecture: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runnable, "session_host", lambda: caps("Windows", "x86_64"))
+    config = {"architectures": [architecture], "text_config": {_WINDOW: 2048}}
+    assert _flag(_chat_folder_launch(tmp_path, config)) == "2048"
+
+
+@pytest.mark.parametrize(
     "config",
     [
         {"architectures": ["LlamaForCausalLM"], _WINDOW: 8192},
         {"architectures": ["Qwen2ForCausalLM"], _WINDOW: 32768},
-        {"architectures": [_QWEN], "text_config": {_WINDOW: 8192}},
         {"architectures": [_QWEN_TEXT]},
         {_WINDOW: 8192},
     ],
@@ -1189,7 +1259,7 @@ def test_device_flags_follow_the_subcommand(
     spec = MISTRAL.role_spec(role, None, None)
     argv = MISTRAL.launch_argv(spec, request(tmp_path, target=target))
     subcommand = argv.index(
-        {WorkerRole.EMBED: "embedding", WorkerRole.VISION: "multimodal"}.get(role, "text")
+        {WorkerRole.EMBED: "embedding", WorkerRole.VISION: "multimodal"}.get(role, "auto")
     )
     assert argv.index("--cpu") == subcommand + 1
 
@@ -1206,7 +1276,7 @@ def test_a_cuda_host_runs_the_gpu_target_on_the_cuda_pack_and_the_cpu_target_on_
     assert MISTRAL.device_targets(Path("mistralrs")) == {RoleTarget.CPU, RoleTarget.GPU}
     spec = MISTRAL.role_spec(role, None, None)
     argv = MISTRAL.launch_argv(spec, request(tmp_path, target=target))
-    subcommand = argv.index("multimodal" if role is WorkerRole.VISION else "text")
+    subcommand = argv.index("multimodal" if role is WorkerRole.VISION else "auto")
     if target is RoleTarget.CPU:
         assert argv[subcommand + 1] == "--cpu"
         assert "--paged-attn" not in argv

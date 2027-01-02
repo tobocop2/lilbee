@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -125,19 +126,31 @@ _CPU = "cpu"
 # The one id the engine serves a model under; it answers 400 to any other.
 _SERVED_NAME = "default"
 _GGUF_SUFFIX = ".gguf"
-# The model subcommand each role names; the device flags go after it.
-_EMBEDDING = "embedding"
-_MULTIMODAL = "multimodal"
+
+
+class _Subcommand(StrEnum):
+    """The model subcommand of ``serve``; ``AUTO`` picks the loader from the model config."""
+
+    AUTO = "auto"
+    TEXT = "text"
+    MULTIMODAL = "multimodal"
+    EMBEDDING = "embedding"
+
+
+# The model subcommand of a role; chat is absent, its model format decides.
 _SUBCOMMAND = {
-    WorkerRole.EMBED: _EMBEDDING,
-    WorkerRole.VISION: _MULTIMODAL,
+    WorkerRole.EMBED: _Subcommand.EMBEDDING,
+    WorkerRole.VISION: _Subcommand.MULTIMODAL,
 }
-_TEXT = "text"
-# Per model subcommand, the architectures whose loader takes the window flag.
+# Per model subcommand, the model folder architectures whose loader takes the window flag.
+_CAPPED_TEXT_ARCHITECTURES = frozenset({"Qwen3_5ForCausalLM"})
 _CAPPED_ARCHITECTURES = {
-    _TEXT: frozenset({"Qwen3_5ForCausalLM"}),
-    _MULTIMODAL: _CAPPED_VISION_ARCHITECTURES,
+    _Subcommand.AUTO: _CAPPED_VISION_ARCHITECTURES | _CAPPED_TEXT_ARCHITECTURES,
+    _Subcommand.TEXT: _CAPPED_TEXT_ARCHITECTURES,
+    _Subcommand.MULTIMODAL: _CAPPED_VISION_ARCHITECTURES,
 }
+# The engine's ``auto`` takes a folder that holds this file for an embedding model.
+_SENTENCE_TRANSFORMERS_FILE = "config_sentence_transformers.json"
 _METAL = "metal"
 _CLASSES = {
     WorkerRole.CHAT: MISTRALRS_CHAT_CLASSES,
@@ -255,18 +268,18 @@ def _layer_count(path: Path) -> int | None:
     return None
 
 
-def _context_flag(path: Path, subcommand: str, planned: int) -> int:
+def _context_flag(path: Path, subcommand: _Subcommand, planned: int) -> int:
     """The context flag of a launch, or 0 for none.
 
     A GGUF text launch takes the planned context. A model folder takes the flag only
     when its loader does, and that loader refuses a figure above the window the
     config declares. A config that declares none gets no flag.
     """
+    if subcommand is _Subcommand.TEXT and path.suffix.lower() == _GGUF_SUFFIX:
+        return planned
     capped = _CAPPED_ARCHITECTURES.get(subcommand)
     if capped is None:
         return 0
-    if subcommand == _TEXT and path.suffix.lower() == _GGUF_SUFFIX:
-        return planned
     sections = _config_sections(path)
     if _architecture(sections) not in capped:
         return 0
@@ -280,6 +293,17 @@ def _architecture(sections: list[Mapping[str, Any]]) -> str | None:
     if isinstance(names, list) and len(names) == 1 and isinstance(names[0], str):
         return names[0]
     return None
+
+
+def _chat_subcommand(path: Path) -> _Subcommand:
+    """The subcommand that starts the chat model at *path*."""
+    if path.suffix.lower() == _GGUF_SUFFIX:
+        return _Subcommand.TEXT
+    if not (path / _SENTENCE_TRANSFORMERS_FILE).exists():
+        return _Subcommand.AUTO
+    if _architecture(_config_sections(path)) in MISTRALRS_VISION_CLASSES:
+        return _Subcommand.MULTIMODAL
+    return _Subcommand.TEXT
 
 
 def _heads_in(section: Mapping[str, Any], heads_key: str, kv_key: str) -> tuple[int, int] | None:
@@ -440,16 +464,18 @@ class MistralAdapter:
         and the first chat then answers 503. The port flag
         belongs to ``serve``, so it sits before the model subcommand. The device flags
         belong to the subcommand: before it the engine ignores ``--cpu`` and takes the
-        whole card (20536 MiB measured), so every role names its subcommand. A GGUF file
+        whole card (20536 MiB measured), so every role names its subcommand. A chat model
+        folder takes ``auto``, because some classes load only as multimodal; with a
+        sentence-transformers file its class names the loader instead. A GGUF file
         goes by ``-f`` with its folder as ``-m``. The cache stores the file as a blob
         that has no name, so the launch names the snapshot file that points at it.
         """
         argv = [str(request.binary), "serve", "--host", _HOST, "--port", PORT_SLOT]
-        subcommand = _SUBCOMMAND.get(spec.role, _TEXT)
+        path = snapshot_entry_of_blob(request.model_path)
+        subcommand = _SUBCOMMAND.get(spec.role) or _chat_subcommand(path)
         argv.append(subcommand)
         argv += self._device_flags(request.target)
         self._check_split(request)
-        path = snapshot_entry_of_blob(request.model_path)
         if is_hf_cache_blob(path):
             raise for_client(
                 ProviderError("mistral.rs cannot launch this model: " + _DAMAGED_MODEL)
