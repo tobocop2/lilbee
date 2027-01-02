@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from lilbee.app.services import get_services
 from lilbee.core.config import active_config
 from lilbee.core.config.enums import OcrMode, OcrPageStrategy, PdfBackend
+from lilbee.core.text import strip_control_characters
 from lilbee.core.tokens import BUDGET_CHARS_PER_TOKEN
 from lilbee.core.web_names import is_web_source
 from lilbee.data.offload import to_ingest_thread
@@ -718,6 +719,19 @@ def _warn_skipped_scanned_pages(doc: ExtractedDocument, source_name: str) -> Non
         )
 
 
+def _warn_cut_pages(doc: ExtractedDocument, source_name: str, cut_texts: list[str]) -> None:
+    """Log one warning for each page text the repeated-line guard cut, naming its page."""
+    for text in dict.fromkeys(cut_texts):
+        # The parser gives the OCR backend no page number, so the text finds the page.
+        numbers = [str(p.page_number) for p in doc.pages or [] if text.strip() in p.content]
+        log.warning(
+            "Text is missing from %s of %s. The vision model repeated one line, "
+            "so lilbee stopped reading there.",
+            f"page {', '.join(numbers)}" if numbers else "a page",
+            strip_control_characters(source_name),
+        )
+
+
 async def ingest_document(
     path: Path,
     source_name: str,
@@ -975,6 +989,7 @@ async def _extract_document(
             raise
     if cancel is not None and cancel.is_set():
         raise asyncio.CancelledError
+    _warn_cut_pages(doc, source_name, request.cut_texts)
     elapsed = time.perf_counter() - started
     ocr = OcrReport(backend=backend, pages=_ocr_page_count(doc))
 

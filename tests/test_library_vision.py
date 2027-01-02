@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import threading
 import time
 from pathlib import Path
@@ -11,6 +12,7 @@ from PIL import Image, ImageDraw
 
 import lilbee.app.services as svc_mod
 from lilbee.core.config import cfg
+from lilbee.providers.cut_pages import note_cut_page
 from tests._library_instance import instance_config, instance_provider
 from tests.conftest import make_mock_services
 
@@ -114,3 +116,47 @@ def test_no_page_is_read_by_another_provider_after_a_close(tmp_path, monkeypatch
     assert isinstance(outcome[0], InstanceClosedError), outcome
     process_provider.vision_ocr.assert_not_called()
     assert provider.vision_ocr.call_count == reads_at_close
+
+
+@pytest.mark.parametrize(
+    ("name", "pages", "cut", "where"),
+    [
+        ("scan.pdf", 3, {2}, "page 2"),
+        ("scan.pdf", 3, set(), None),
+        ("scan.png", 1, {1}, "page 1"),
+    ],
+)
+def test_a_sync_warns_which_page_was_cut(tmp_path, monkeypatch, caplog, name, pages, cut, where):
+    from lilbee import Lilbee
+
+    monkeypatch.setattr(cfg, "vision_model", "")
+    provider = instance_provider("own/vision")
+
+    def ocr(image_bytes, *_args, **_kwargs):
+        # Pages arrive in any order, so each page is told apart by its shape.
+        width, height = Image.open(io.BytesIO(image_bytes)).size
+        number = round((height * 400 / width - 120) / 40) + 1
+        text = f"Heading {number}\n\nWords of sheet {number}."
+        if number in cut:
+            note_cut_page(text)
+        return text
+
+    provider.vision_ocr.side_effect = ocr
+    provider.vision_slot_capacity.return_value = 1
+    config = instance_config(tmp_path / "bee", vision_model="own/vision")
+    bee = Lilbee(config=config, provider=provider)
+    sheets = [Image.new("RGB", (400, 120 + 40 * number), "white") for number in range(pages)]
+    bee.config.documents_dir.mkdir(parents=True, exist_ok=True)
+    sheets[0].save(bee.config.documents_dir / name, save_all=pages > 1, append_images=sheets[1:])
+
+    result = bee.sync()
+    bee.close()
+
+    assert result.added == [name], result.reasons
+    assert not result.partial
+    warnings = [r.getMessage() for r in caplog.records if "Text is missing" in r.getMessage()]
+    if where is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert warnings[0].startswith(f"Text is missing from {where} of {name}.")

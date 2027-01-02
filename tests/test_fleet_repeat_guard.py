@@ -6,8 +6,10 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 
 from lilbee.providers.base import ChatResult, FinishReason
+from lilbee.providers.cut_pages import collect_cut_pages
 from lilbee.providers.fleet import provider as prov_mod
 from lilbee.providers.fleet.client import LlamaServerClient
 from lilbee.providers.fleet.engines import LLAMA
@@ -19,7 +21,7 @@ MESSAGES = [{"role": "user", "content": "ocr"}]
 
 
 def _guard() -> RepeatedLineGuard:
-    return RepeatedLineGuard(run_length=8, min_chars=8)
+    return RepeatedLineGuard(run_length=8, short_run_length=50, short_line_chars=8)
 
 
 def _run(lines: list[str], *, piece: int = 7) -> tuple[bool, int | None]:
@@ -49,15 +51,42 @@ def test_similar_but_not_identical_rows_do_not_fire() -> None:
     assert _run(rows) == (False, None)
 
 
-def test_lines_shorter_than_eight_characters_never_fire() -> None:
-    assert len("1234567") == 7
-    assert _run(["1234567"] * 50) == (False, None)
-    assert _run(["12345678"] * 8)[0]
+@pytest.mark.parametrize("line", ["|", "0", "1234567", "   1234567   "])
+def test_a_short_line_fires_at_the_fiftieth(line: str) -> None:
+    assert _run([line] * 49 + ["end"]) == (False, None)
+    fired, cut = _run([line] * 50)
+    assert fired
+    assert cut == len(line + "\n") * 49
+
+
+def test_a_line_of_eight_characters_fires_at_the_eighth() -> None:
+    fired, cut = _run(["12345678"] * 8)
+    assert fired
+    assert cut == len("12345678\n") * 7
+
+
+def test_blank_lines_are_never_a_run() -> None:
+    assert _run(["", "   "] * 50) == (False, None)
 
 
 def test_a_different_line_or_a_blank_line_resets_the_run() -> None:
     assert _run([ROW] * 7 + ["other line here"] + [ROW] * 7) == (False, None)
     assert _run([ROW] * 7 + [""] + [ROW] * 7) == (False, None)
+    assert _run([ROW] * 7 + ["  "] + [ROW] * 7) == (False, None)
+
+
+def test_a_short_line_ends_a_run_of_long_lines() -> None:
+    assert _run([ROW] * 7 + ["0"] + [ROW] * 7) == (False, None)
+
+
+def test_a_vision_call_records_the_page_it_cuts() -> None:
+    cut: list[str] = []
+    with collect_cut_pages(cut):
+        text = prov_mod._vision_call(_client(["head\n"] + [ROW + "\n"] * 20), MESSAGES, None)
+        prov_mod._vision_call(_client(["whole\n"], "stop"), MESSAGES, None)
+    assert cut == [text]
+    prov_mod._vision_call(_client([ROW + "\n"] * 20), MESSAGES, None)
+    assert cut == [text]
 
 
 def test_lines_compare_after_stripping() -> None:
@@ -125,12 +154,18 @@ def test_a_vision_call_keeps_a_page_with_seven_copies() -> None:
     assert text == (ROW + "\n") * 7 + "end\n"
 
 
-def test_a_vision_call_keeps_looping_lines_of_seven_characters() -> None:
-    line = "1234567"
-    assert len(line) == 7
-    pieces = [line + "\n"] * 400
+@pytest.mark.parametrize("line", ["|", "| | |", "1234567"])
+def test_a_vision_call_cuts_looping_short_lines_at_the_fiftieth(line: str) -> None:
+    pieces = ["head\n"] + [line + "\n"] * 400
+    text = prov_mod._vision_call(_client(pieces), MESSAGES, None)
+    assert text == "head\n" + (line + "\n") * 49
+
+
+@pytest.mark.parametrize("copies", [8, 49])
+def test_a_vision_call_keeps_a_column_of_short_values(copies: int) -> None:
+    pieces = ["0\n"] * copies + ["end\n"]
     text = prov_mod._vision_call(_client(pieces, "stop"), MESSAGES, None)
-    assert text == (line + "\n") * 400
+    assert text == "0\n" * copies + "end\n"
 
 
 def test_a_vision_call_cuts_looping_lines_of_eight_characters() -> None:
@@ -141,13 +176,15 @@ def test_a_vision_call_cuts_looping_lines_of_eight_characters() -> None:
     assert text == "head\n" + (line + "\n") * 7
 
 
-def test_the_guard_uses_the_run_length_and_minimum_it_is_given() -> None:
-    guard = RepeatedLineGuard(run_length=2, min_chars=3)
+def test_the_guard_uses_the_lengths_it_is_given() -> None:
+    guard = RepeatedLineGuard(run_length=2, short_run_length=3, short_line_chars=3)
     assert guard.cut_at is None
     assert not guard.feed("abc\n")
     assert guard.feed("abc\n")
     assert guard.cut_at == len("abc\n")
-    assert not RepeatedLineGuard(run_length=2, min_chars=3).feed("ab\nab\nab\n")
+    short = RepeatedLineGuard(run_length=2, short_run_length=3, short_line_chars=3)
+    assert not short.feed("ab\nab\n")
+    assert short.feed("ab\n")
 
 
 def test_a_run_from_the_first_line_cuts_at_the_start_of_the_text() -> None:
@@ -157,7 +194,7 @@ def test_a_run_from_the_first_line_cuts_at_the_start_of_the_text() -> None:
 
 
 def test_a_run_of_one_line_cuts_at_the_start_of_the_text() -> None:
-    guard = RepeatedLineGuard(run_length=1, min_chars=3)
+    guard = RepeatedLineGuard(run_length=1, short_run_length=1, short_line_chars=3)
     assert guard.feed("abc\n")
     assert guard.cut_at == 0
 

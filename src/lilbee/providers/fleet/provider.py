@@ -61,6 +61,7 @@ from lilbee.providers.base import (
     prompt_token_budget,
     reply_of,
 )
+from lilbee.providers.cut_pages import note_cut_page
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import FLAG_MMPROJ
 from lilbee.providers.fleet.binary import engine_pin, installed_llama_server
@@ -275,9 +276,11 @@ _VISION_GATEWAY_RETRIES = 18
 _VISION_REPEAT_PENALTY = 1.1
 _VISION_REPEAT_LAST_N = 64
 # A page that repeats one line this many times in a row has looped (a blank ruled page
-# repeats one empty table row to the token cap); shorter lines are never counted.
+# repeats one empty table row to the token cap). A short line needs more copies, because
+# a real column of values repeats one.
 _VISION_REPEAT_LINES = 8
-_VISION_REPEAT_LINE_MIN_CHARS = 8
+_VISION_REPEAT_SHORT_LINES = 50
+_VISION_REPEAT_SHORT_LINE_CHARS = 8
 # How often a waiter blocked on full replicas re-polls their health: an
 # unhealthy replica re-admits itself by cool-down expiry, which notifies nobody.
 _DISPATCH_HEALTH_RECHECK_S = 0.5
@@ -1592,15 +1595,18 @@ def _vision_call(
         "repeat_last_n": _VISION_REPEAT_LAST_N,
     }
     deadline_s = timeout if timeout and timeout > 0 else None
+    guard = RepeatedLineGuard(
+        run_length=_VISION_REPEAT_LINES,
+        short_run_length=_VISION_REPEAT_SHORT_LINES,
+        short_line_chars=_VISION_REPEAT_SHORT_LINE_CHARS,
+    )
     try:
         result = client.chat_abortable(
             messages,
             options=options,
             deadline_s=deadline_s,
             cancel=cancel,
-            repeat_guard=RepeatedLineGuard(
-                run_length=_VISION_REPEAT_LINES, min_chars=_VISION_REPEAT_LINE_MIN_CHARS
-            ),
+            repeat_guard=guard,
         )
     except ChatDeadlineError:
         raise for_client(
@@ -1613,7 +1619,10 @@ def _vision_call(
         # on the transport error that cut it, as one cut before a frame does.
         cause = exc.__cause__
         raise (cause if isinstance(cause, httpx.TransportError) else exc) from None
-    return ocr_page_text(result)
+    text = ocr_page_text(result)
+    if guard.cut_at is not None:
+        note_cut_page(text)
+    return text
 
 
 def _ocr_dispatch(

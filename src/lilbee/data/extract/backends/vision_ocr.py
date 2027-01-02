@@ -16,6 +16,7 @@ from lilbee.core.client_text import for_client
 from lilbee.core.config import active_config
 from lilbee.data.extract.vision_gate import vision_gate, vision_slot_limit
 from lilbee.data.types import MARKDOWN_MIME, OcrBackendName
+from lilbee.providers.cut_pages import collect_cut_pages
 from lilbee.runtime.cancellation import CancelSignal, TaskCancelledError
 from lilbee.vision import resolve_ocr_prompt
 
@@ -48,6 +49,7 @@ class OcrRequestContext:
     caller reads this flag to tell a cancel from a file error. ``in_caller``
     runs a function under the library instance that made the context.
     ``ended`` is set when the request is over, and no page is read after it.
+    ``cut_texts`` holds the kept text of each page the repeated-line guard cut.
     """
 
     timeout: float = 0.0
@@ -58,6 +60,7 @@ class OcrRequestContext:
     in_caller: Callable[[Callable[[], str]], str] = field(
         default_factory=lambda: bind_caller(_call)
     )
+    cut_texts: list[str] = field(default_factory=list)
 
 
 class _OcrRequestRegistry:
@@ -240,7 +243,10 @@ class VisionOcrBackend:
                 # The request can end while the page waits for its slot.
                 if ctx.ended.is_set():
                     raise for_client(TaskCancelledError(_ENDED_REQUEST))
-                return self._ocr_fn(image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel)
+                with collect_cut_pages(ctx.cut_texts):
+                    return self._ocr_fn(
+                        image_bytes, model, prompt, timeout=ctx.timeout, cancel=cancel
+                    )
         except TaskCancelledError:
             if cancel is not None and cancel.is_set():
                 ctx.cancel_refused.set()
