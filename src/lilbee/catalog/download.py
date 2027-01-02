@@ -1120,6 +1120,10 @@ class ListingFailedError(RuntimeError):
     """The Hub answered, or failed in transit, without giving the repo listing."""
 
 
+class NoModelFileError(RuntimeError):
+    """The repo lists no file that a pull can fetch as the model."""
+
+
 def _model_info(hf_repo: str, timeout: float) -> ModelInfo:
     """The Hub record of *hf_repo*; a gated repo, an unreachable Hub and a failed read are typed."""
     from huggingface_hub import HfApi
@@ -1279,7 +1283,9 @@ def resolve_filename(
         PermissionError: the repo is gated and needs authentication.
         UnsupportedQuantError: every candidate carries weights the engine cannot
             decode; the first such refusal is re-raised, naming its file.
-        RuntimeError: the repo listing failed, or it holds no full model.
+        ListingOfflineError: the Hub cannot be reached to list the repo.
+        ListingFailedError: the Hub did not give the repo listing.
+        NoModelFileError: the repo holds no full model.
     """
     named = entry.gguf_filename
     if WILDCARD not in named and _is_full_model(entry.hf_repo, named):
@@ -1311,8 +1317,8 @@ def resolve_filename(
     if refused is not None:
         raise refused
     if drafter:
-        raise for_client(RuntimeError(_drafter_only_message(entry.hf_repo)))
-    raise for_client(RuntimeError(_no_gguf_message(entry.hf_repo, siblings)))
+        raise for_client(NoModelFileError(_drafter_only_message(entry.hf_repo)))
+    raise for_client(NoModelFileError(_no_gguf_message(entry.hf_repo, siblings)))
 
 
 _ADAPTER_BASE_TAG = "base_model:adapter:"

@@ -728,10 +728,20 @@ class TaskBarController:
         Re-requesting a download that is already queued or running returns that
         task's id and starts nothing.
         """
+
+        def _pull(reporter: ProgressReporter) -> None:
+            from lilbee.modelhub.pick_check import ModelNotLoadableError
+
+            try:
+                _download_target(reporter, model, allow_unsupported=allow_unsupported)
+            except ModelNotLoadableError:
+                call_from_thread(self.app, self.app.pick_refused_signal.publish, None)
+                raise
+
         return self.start_task(
             download_label(model),
             TaskType.DOWNLOAD,
-            lambda reporter: _download_target(reporter, model, allow_unsupported=allow_unsupported),
+            _pull,
             on_success=lambda: call_from_thread(self.app, self._adopt_download, model),
             dedupe_key=download_key(model),
         )

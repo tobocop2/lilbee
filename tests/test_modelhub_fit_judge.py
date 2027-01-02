@@ -11,9 +11,12 @@ from types import SimpleNamespace
 
 import httpx
 import httpx2
+import huggingface_hub
 import pytest
+from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, RepositoryNotFoundError
 
-from lilbee.catalog import header_standin
+from lilbee._hub_load import HubSettingError
+from lilbee.catalog import download, header_standin
 from lilbee.catalog.compat import UnsupportedQuantError
 from lilbee.catalog.header_probe import UnsoundHeaderError
 from lilbee.catalog.header_standin import ByteBudget
@@ -22,7 +25,7 @@ from lilbee.catalog.types import LoadAnswer, ModelFormat, ModelTask
 from lilbee.core.config import cfg
 from lilbee.core.config.enums import EngineSetting
 from lilbee.modelhub import fit_judge, kept_answers
-from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, FitJudge
+from lilbee.modelhub.fit_judge import NO_ANSWER, NO_ANSWER_YET, FileAnswer, FitJudge
 from lilbee.providers import engine_params
 from lilbee.providers.base import ProviderError
 from lilbee.providers.fleet import judgement, planning
@@ -420,7 +423,7 @@ def test_a_look_asks_for_no_engine_where_none_is_installed(
     _break(world, monkeypatch, "engine")
     asked: list[str] = []
 
-    assert _judge(tmp_path, engine_of=asked.append).check(_model()) == NO_ANSWER
+    assert _judge(tmp_path, engine_of=asked.append).check(_model()) == NO_ANSWER_YET
     assert asked == []
 
 
@@ -560,3 +563,104 @@ def test_an_installed_model_without_a_judgement_has_no_chip(
     installed.unlink()
     assert _judge(tmp_path).check_installed(_REPO, WorkerRole.CHAT) is None
     assert _judge(tmp_path).kept().of_installed(_REPO, WorkerRole.CHAT) is None
+
+
+def _answered_error(status: int) -> HfHubHTTPError:
+    request = httpx2.Request("GET", "http://recorded.invalid")
+    return HfHubHTTPError(str(status), response=httpx2.Response(status, request=request))
+
+
+_PASSING = [
+    httpx2.ConnectError("offline"),
+    httpx2.ReadTimeout("slow"),
+    httpx2.RemoteProtocolError("broken"),
+    ConnectionError("offline mode"),
+    *(_answered_error(status) for status in (408, 429, 500, 503)),
+]
+_FINAL = [
+    *(_answered_error(status) for status in (401, 403, 404)),
+    ValueError("not a listing"),
+    HubSettingError("a refused setting"),
+]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [(e, NO_ANSWER_YET) for e in _PASSING] + [(e, NO_ANSWER) for e in _FINAL],
+    ids=repr,
+)
+@pytest.mark.parametrize("read", ["HfApi", "resolve_filename"])
+def test_only_a_failure_that_can_pass_is_marked_for_another_try(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    read: str,
+    error: Exception,
+    expected: FileAnswer,
+) -> None:
+    def _raise(*args: object, **kwargs: object) -> None:
+        raise error
+
+    broken = _raise if read == "resolve_filename" else lambda: SimpleNamespace(model_info=_raise)
+    monkeypatch.setattr(fit_judge, read, broken)
+
+    assert _judge(tmp_path).check(_model()) == expected
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(401, NO_ANSWER), (404, NO_ANSWER), (429, NO_ANSWER_YET), (503, NO_ANSWER_YET)],
+)
+def test_the_status_of_a_header_read_decides_another_try_and_is_not_kept(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    expected: FileAnswer,
+) -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(status)))
+    monkeypatch.setattr(header_standin.httpx, "stream", client.stream)
+    monkeypatch.setattr(fit_judge, "fetch_header", header_standin.fetch_header)
+    assert _judge(tmp_path).check(_model()) == expected
+
+    monkeypatch.setattr(fit_judge, "fetch_header", lambda *a, **k: b"header")
+
+    assert _fit(tmp_path) == _FITS
+
+
+def _hub_refusal(kind: type[HfHubHTTPError], status: int) -> HfHubHTTPError:
+    request = httpx2.Request("GET", "http://recorded.invalid")
+    return kind(str(status), response=httpx2.Response(status, request=request))
+
+
+@pytest.mark.parametrize(
+    ("listing", "expected"),
+    [
+        (["readme.md"], NO_ANSWER),
+        (["draft.gguf"], NO_ANSWER),
+        (_hub_refusal(GatedRepoError, 403), NO_ANSWER),
+        (_hub_refusal(RepositoryNotFoundError, 404), NO_ANSWER),
+        (_hub_refusal(HfHubHTTPError, 429), NO_ANSWER_YET),
+        (httpx2.ConnectError("offline"), NO_ANSWER_YET),
+    ],
+    ids=["no_weights", "drafters_only", "gated", "missing", "rate_limit", "no_network"],
+)
+def test_a_filename_that_cannot_be_named_is_retried_only_when_the_failure_can_pass(
+    world: _World,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: list[str] | Exception,
+    expected: FileAnswer,
+) -> None:
+    def _model_info(*args: object, **kwargs: object) -> SimpleNamespace:
+        if isinstance(listing, Exception):
+            raise listing
+        return SimpleNamespace(siblings=[SimpleNamespace(rfilename=name) for name in listing])
+
+    monkeypatch.setattr(fit_judge, "resolve_filename", download.resolve_filename)
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda: SimpleNamespace(model_info=_model_info))
+    header = SimpleNamespace(is_model=True, architecture="llama")
+    monkeypatch.setattr(download, "file_header", lambda *_a: header)
+    monkeypatch.setattr(download, "is_drafter_file", lambda *_a: True)
+
+    assert _judge(tmp_path).check(_model(gguf_filename="*.gguf")) == expected

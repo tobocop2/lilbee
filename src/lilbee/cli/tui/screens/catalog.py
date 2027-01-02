@@ -20,7 +20,7 @@ from textual.content import Content
 from textual.css.query import NoMatches
 from textual.events import Click, DescendantFocus, MouseScrollDown
 from textual.notifications import SeverityLevel
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Footer, Input, Static, TabbedContent, TabPane
@@ -252,6 +252,10 @@ _WORKER_FETCH_FAMILIES = "fetch_families"
 _WORKER_FETCH_INSTALLED = "fetch_installed_hub_rows"
 _WORKER_CHECK_PULL = "check_pull"
 _WORKER_CHECK_FITS = "check_fits"
+
+# The waits before a check that failed for a passing reason is made again, then none until the
+# user comes back to the catalog.
+_RETRY_DELAYS_S = (30.0, 60.0, 120.0, 300.0)
 
 _GRID_PAGE_ROWS = 3
 _LIST_PAGE_ROWS = 10
@@ -698,6 +702,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def on_mount(self) -> None:
         self.watch(self.app, "chat_is_ready", self._on_chat_ready_changed, init=True)
         self.app.models_changed_signal.subscribe(self, self._on_models_changed)
+        self.app.pick_refused_signal.subscribe(self, self._on_pick_refused)
         self._fetch_installed_names()
         self._fetch_families()
         # Force Chat as the initial active tab. Deliberately not
@@ -780,9 +785,15 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         of main-thread CPU forever.
         """
         self._stop_spinner_timer()
+        # isinstance: a dialog is a modal screen, and its close is no return to the catalog
+        dialog = isinstance(self.app.screen, ModalScreen)
+        self._fit.left = self.app.screen is not self and not dialog
 
     def on_screen_resume(self) -> None:
         """Re-arm the spinner if a fetch is in flight, and go on judging the rows."""
+        if self._fit.left:
+            self._fit.left = False
+            self._restart_waits()
         self._resume_fits()
         if self._loading_more or self._search_in_flight:
             self._sync_loading_spinner()
@@ -1191,7 +1202,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def _fetch_remote_models(self) -> list[RemoteModel]:
         return classify_all_remote_models()
 
-    @work(thread=True, name=_WORKER_FETCH_FAMILIES)
+    @work(thread=True, name=_WORKER_FETCH_FAMILIES, group=_WORKER_FETCH_FAMILIES, exclusive=True)
     def _fetch_families(self) -> list[ModelFamily]:
         """Group the picks into families off the UI thread.
 
@@ -1257,11 +1268,20 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         elif not self._families_in_flight and board.settle(tab, self._held_rows()):
             self._restamp_fit()
 
+    def _list_in_front(self) -> bool:
+        """True when the tab in front shows its list."""
+        return not self._grid_view and self._active_tab_id() in TASK_TAB_IDS
+
     def _judged_sections(self, tab: str) -> list[list[LocalCatalogRow]]:
         """The groups of *tab* that must each lead with a row that runs."""
         if tab == TAB_DISCOVER:
             for_you, _collection, fresh = self._discover_sources()
             return [*for_you_candidates(for_you), fresh]
+        if self._list_in_front():
+            groups: dict[EngineName | None, list[LocalCatalogRow]] = {}
+            for row in _local_rows(self._list_widget.rows):
+                groups.setdefault(row.listed_by, []).append(row)
+            return list(groups.values())
         return [_local_rows(grid.rows) for grid in self._active_grids()]
 
     def _active_grids(self) -> list[ModelGrid]:
@@ -1278,10 +1298,14 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         return [] if row is None else _local_rows([row])
 
     def _rows_in_front(self) -> list[LocalCatalogRow]:
-        """The first row of the tab, then each row that shows."""
-        grids = self._active_grids()
-        first = [row for grid in grids for row in grid.rows[:1]][:1]
-        rows = _local_rows(first + [r for grid in grids for r in grid.rows_on_screen()])
+        """The first row of the view in front, then each row that shows there."""
+        if self._list_in_front():
+            listed = self._list_widget
+            rows = _local_rows(listed.rows[:1] + listed.rows_on_screen())
+        else:
+            grids = self._active_grids()
+            first = [row for grid in grids for row in grid.rows[:1]][:1]
+            rows = _local_rows(first + [r for grid in grids for r in grid.rows_on_screen()])
         return list({key_of(r): r for r in rows}.values())
 
     def _held_rows(self) -> frozenset[RowKey]:
@@ -1302,7 +1326,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         refused: list[CatalogModel] = []
 
         def _answer(model: CatalogModel, answer: FileAnswer) -> None:
-            board.record((model.ref, str(model.task)), answer.fit)
+            board.record((model.ref, str(model.task)), answer.fit, retry=answer.retry)
             if answer.load.answer is LoadAnswer.REFUSED and peek_pick(model.hf_repo) is not None:
                 refused.append(model)
             else:
@@ -1323,8 +1347,17 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 board.shown |= shown_keys
         finally:
             board.running = False
+            call_from_thread(app, self._end_run)
         if not _left():
             call_from_thread(app, self._fits_landed, refused)
+
+    def _end_run(self) -> None:
+        """Plan the next wait, also under a dialog; a return to the catalog plans its own."""
+        if not self.is_attached or self._fit.left:
+            return
+        # A run that a dialog stopped asked too little to count the failed rows as recovered.
+        if self._fit.failed or self.app.screen is self:
+            self._plan_retry()
 
     def _fits_landed(self, refused: list[CatalogModel]) -> None:
         """Paint the answers of a run; the picks that replace *refused* ones are judged next."""
@@ -1333,8 +1366,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
             self.notify(text, severity="warning")
         self._restamp_fit()
         if refused:
-            self._families_in_flight = True
-            self._fetch_families()
+            self._refetch_picks()
         self.call_after_refresh(self._start_fit_check)
 
     @work(thread=True, name=_WORKER_FETCH_FRONTIER, exit_on_error=False)
@@ -1393,7 +1425,8 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         # PENDING/RUNNING fire here too; only ERROR/CANCELLED should release latches.
         if event.state in (WorkerState.ERROR, WorkerState.CANCELLED):
-            self._handle_worker_error_or_cancel(event.worker.name)
+            if not self._replaced_read(event.worker.name):
+                self._handle_worker_error_or_cancel(event.worker.name)
             return
         if event.state != WorkerState.SUCCESS:
             return
@@ -1469,6 +1502,12 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         if name == _WORKER_FETCH_FAMILIES:
             self._families_in_flight = False
         self._sync_loading_spinner()
+
+    def _replaced_read(self, name: str) -> bool:
+        """True when a newer read of the picks took the place of the one that stopped."""
+        if name != _WORKER_FETCH_FAMILIES:
+            return False
+        return any(w.name == name and not w.is_finished for w in self.workers)
 
     def _add_hf_models(self, models: list[CatalogModel]) -> None:
         """Hold one row per repo, the first that landed."""
@@ -2517,6 +2556,10 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
         new_tab = event.pane.id or TAB_CHAT
         if not self._activation_settled:
             return
+        # A hidden grid can keep the focus until its layout; its cursor would hold a row in
+        # place and take the first cursor of the opening.
+        if new_tab != self._active_tab_id_cache and isinstance(self.focused, ModelGrid):
+            self.set_focus(None)
         self._active_tab_id_cache = new_tab
         if self._fit.open_tab(new_tab, self._all_judged_rows()):
             self._grid_cache_keys.pop(new_tab, None)
@@ -2918,6 +2961,49 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
                 severity="error",
             )
 
+    @on(ModelList.Resized)
+    def _on_list_resized(self) -> None:
+        self.call_after_refresh(self._start_fit_check)
+
+    def _plan_retry(self) -> None:
+        """Start the wait for the next try of the failed checks, if there is one left."""
+        if not self._fit.failed:
+            self._fit.retries = 0
+        elif self._fit.retry_timer is None and self._fit.retries < len(_RETRY_DELAYS_S):
+            delay = _RETRY_DELAYS_S[self._fit.retries]
+            self._fit.retry_timer = self.set_timer(delay, self._ask_failed_again)
+
+    def _ask_failed_again(self) -> None:
+        self._fit.retry_timer = None
+        # A run that goes on plans the next try when it ends.
+        if self._fit.running:
+            return
+        self._fit.retries += 1
+        if self._fit.reopen():
+            self._start_fit_check()
+
+    def _restart_waits(self) -> None:
+        """Count the waits again from the first; no failed row is asked before one ends."""
+        if self._fit.retry_timer is not None:
+            self._fit.retry_timer.stop()
+            self._fit.retry_timer = None
+        self._fit.retries = 0
+        # A run that goes on plans the wait when it ends.
+        if not self._fit.running:
+            self._plan_retry()
+
+    def _on_pick_refused(self, _payload: None) -> None:
+        """Read the picks again: a download found one that the engine refuses."""
+        self._refetch_picks()
+
+    def _refetch_picks(self) -> None:
+        self._families_in_flight = True
+        self._fetch_families()
+
+    @on(ModelGrid.Released)
+    def _on_grid_released(self) -> None:
+        self.call_after_refresh(self._start_fit_check)
+
     def _on_models_changed(self, _payload: None) -> None:
         self._fetch_installed_names()
         self._refresh_view()
@@ -2993,6 +3079,7 @@ class CatalogScreen(CallWhileOpen, Screen[None]):
 
     def _on_list_scrolled(self, _scroll_y: float) -> None:
         """Trigger _load_more when the user scrolls near the bottom of the list."""
+        self.call_after_refresh(self._start_fit_check)
         if not self._scroll_prefetch_due(self._list_widget):
             return
         self._scroll_prefetch_armed_at = time.monotonic()

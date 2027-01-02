@@ -420,3 +420,24 @@ def test_a_refused_row_that_does_not_show_never_takes_a_place() -> None:
     )
 
     assert _shown(shown) == "b | c"
+
+
+def test_a_reopened_row_of_a_section_is_judged_again() -> None:
+    board = _quiet_board()
+    rows = [_row("a"), _row("b")]
+    board.record(key_of(rows[0]), None)
+    board.record(key_of(rows[1]), None, retry=True)
+
+    assert not board.lead_rows(rows, _not_installed)
+    assert board.reopen()
+
+    assert _names(board.lead_rows(rows, _not_installed)) == "b"
+    assert not board.reopen()
+
+
+def test_an_answered_row_counts_as_asked() -> None:
+    board = _quiet_board()
+
+    board.record(key_of(_row("b")), None, retry=True)
+
+    assert key_of(_row("b")) in board.shown

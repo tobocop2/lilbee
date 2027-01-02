@@ -14,6 +14,7 @@ from textual.app import App, ComposeResult
 from textual.containers import VerticalScroll
 from textual.errors import NoWidget
 from textual.pilot import Pilot
+from textual.screen import Screen
 from textual.widgets import Static, TabbedContent
 from textual.worker import get_current_worker
 
@@ -35,7 +36,13 @@ from lilbee.cli.tui.widgets.confirm_dialog import ConfirmDialog
 from lilbee.cli.tui.widgets.discover_rails import DiscoverRails
 from lilbee.cli.tui.widgets.model_grid import ModelGrid
 from lilbee.modelhub import fit_judge
-from lilbee.modelhub.fit_judge import NO_ANSWER, FileAnswer, KeptFits
+from lilbee.modelhub.fit_judge import (
+    NO_ANSWER,
+    NO_ANSWER_YET,
+    FileAnswer,
+    KeptFits,
+)
+from lilbee.modelhub.pick_check import ModelNotLoadableError
 from lilbee.providers.fleet.load_check import LoadVerdict
 from lilbee.providers.roles import WorkerRole
 from lilbee.runtime.hardware import FitChip, FitLevel
@@ -112,14 +119,23 @@ def families(monkeypatch: pytest.MonkeyPatch, judge: _Judge) -> list[ModelFamily
 
 
 class _App(LilbeeAppHost):
+    landing: str | None = None
+
     def on_mount(self) -> None:
-        self.push_screen(CatalogScreen())
+        self.push_screen(CatalogScreen(focus_task=self.landing))
+
+
+class _DiscoverApp(_App):
+    """Opens on Discover, so that no check of the Chat tab starts first."""
+
+    landing = "discover"
 
 
 @asynccontextmanager
 async def _catalog(tab: str = "chat") -> AsyncIterator[tuple[Pilot, CatalogScreen]]:
     """The catalog with *tab* in front and its picks on the screen."""
-    async with _App().run_test(size=(120, 40)) as pilot:
+    app = _DiscoverApp() if tab == "discover" else _App()
+    async with app.run_test(size=(120, 40)) as pilot:
         assert await wait_until(pilot, lambda: isinstance(pilot.app.screen, CatalogScreen))
         screen = pilot.app.screen
         assert await wait_until(pilot, lambda: screen._activation_settled, timeout=30.0)
@@ -257,8 +273,6 @@ async def test_discover_keeps_a_refused_row_under_the_cursor(
         assert _picks_of_discover(screen) == ["a"]
 
         screen.set_focus(None)
-        await pilot.pause()
-        screen._start_fit_check()
         assert await wait_until(pilot, lambda: _picks_of_discover(screen) == ["b"])
 
 
@@ -401,6 +415,8 @@ async def test_a_late_activation_orders_a_section_without_a_held_row(
     async with _catalog() as (pilot, screen):
         await _asked(pilot, judge, "b")
         screen.set_focus(None)
+        # The grid holds its row until it handles its own blur.
+        assert await wait_until(pilot, lambda: not screen._held_rows())
         await _activate_again(pilot, screen, monkeypatch)
 
         assert _names(screen) == "b c d a"
@@ -439,7 +455,6 @@ async def _let_go(pilot: Pilot, screen: CatalogScreen) -> None:
     await pilot.hover("#catalog-tabs", offset=(1, 0))
     await pilot.pause()
     assert not screen._held_rows()
-    screen._start_fit_check()
 
 
 async def _change_facts(pilot: Pilot, judge: _Judge, screen: CatalogScreen, last: str) -> None:
@@ -1210,3 +1225,423 @@ async def test_the_pointer_stays_on_a_row_that_kept_its_place() -> None:
 
         grid.set_rows([])
         assert grid.held_rows() == []
+
+
+def _list_text(screen: CatalogScreen) -> str:
+    """What the list shows now, line by line."""
+    listed = screen._list_widget
+    return "\n".join(listed.render_line(y).text for y in range(listed.size.height))
+
+
+def _shows_all_asked(judge: _Judge, screen: CatalogScreen, names: list[str]) -> bool:
+    """True when five or more of *names* show and each of them was asked."""
+    text = _list_text(screen)
+    shown = [n for n in names if n in text]
+    return len(shown) >= 5 and all(f"org/{n}" in judge.asked for n in shown)
+
+
+_EMBED_NAMES = [f"embed{n:02d}" for n in range(40)]
+_CHAT_NAMES = [f"chat{n:02d}" for n in range(40)]
+
+
+async def test_a_tab_first_opened_in_the_list_checks_the_rows_that_show(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[1:] = [_family(n, 100 + i, ModelTask.EMBEDDING) for i, n in enumerate(_EMBED_NAMES)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+
+        await _go_to(pilot, screen, "embed")
+
+        assert await wait_until(
+            pilot, lambda: _shows_all_asked(judge, screen, _EMBED_NAMES), timeout=30.0
+        )
+        await _judged(pilot, screen)
+        assert f"org/{_EMBED_NAMES[-1]}" not in judge.asked
+
+
+async def test_a_changed_setting_in_the_list_checks_the_rows_that_show(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[:] = [_family(n, 100 + i) for i, n in enumerate(_CHAT_NAMES)]
+    judge.answers = {f"org/{n}": NO_ANSWER for n in _CHAT_NAMES}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+
+        await _change_setting(pilot, judge, {})
+
+        assert await wait_until(
+            pilot, lambda: _shows_all_asked(judge, screen, _CHAT_NAMES), timeout=30.0
+        )
+
+
+async def test_rows_scrolled_into_the_list_are_checked_and_the_view_stays(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[:] = [_family(n, 100 + i) for i, n in enumerate(_CHAT_NAMES)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        listed = screen._list_widget
+        assert f"org/{_CHAT_NAMES[-1]}" not in judge.asked
+
+        listed.scroll_end(animate=False)
+
+        assert await wait_until(
+            pilot, lambda: f"org/{_CHAT_NAMES[-1]}" in judge.asked, timeout=30.0
+        )
+        await _judged(pilot, screen)
+        assert listed.scroll_offset.y == listed.max_scroll_y > 0
+        assert _CHAT_NAMES[-1] in _list_text(screen)
+        assert listed.highlighted_row() is not None
+        assert listed.highlighted_row().name == _CHAT_NAMES[0]
+
+
+async def test_a_taller_list_checks_the_rows_that_now_show(
+    judge: _Judge, families: list[ModelFamily]
+) -> None:
+    families[:] = [_family(n, 100 + i) for i, n in enumerate(_CHAT_NAMES)]
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        before = len(set(judge.asked))
+
+        await pilot.resize_terminal(120, 90)
+
+        assert await wait_until(
+            pilot,
+            lambda: len(set(judge.asked)) > before and _shows_all_asked(judge, screen, _CHAT_NAMES),
+            timeout=30.0,
+        )
+
+
+async def test_a_page_loaded_in_the_list_has_its_rows_checked(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = [make_test_catalog_model(hf_repo=f"other/{n}-GGUF") for n in ("First", "Next")]
+
+    # The grid can load a page by itself, so the second page is empty until the list is up.
+    offered: list[CatalogModel] = []
+
+    def get_catalog(*_args: object, task: ModelTask, offset: int, **_kw: object) -> CatalogResult:
+        found = offered if offset else pages[:1]
+        found = found if task == ModelTask.CHAT else []
+        more = not (offset and offered)
+        return CatalogResult(total=2, limit=1, offset=offset, models=found, has_more=more)
+
+    monkeypatch.setattr(screen_mod, "get_catalog", get_catalog)
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        offered.append(pages[1])
+
+        await pilot.press("n")
+
+        assert await wait_until(pilot, lambda: "other/Next-GGUF" in judge.asked, timeout=30.0)
+        assert "Next" in _list_text(screen)
+
+
+_WAITS = 3
+
+
+@pytest.fixture
+def quick_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(screen_mod, "_RETRY_DELAYS_S", (1.0,) * _WAITS, raising=False)
+
+
+@pytest.fixture
+def slow_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(screen_mod, "_RETRY_DELAYS_S", (600.0,), raising=False)
+
+
+async def test_a_check_that_failed_for_now_is_asked_again_and_shows_its_answer(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        judge.answers = {}
+
+        assert await wait_until(pilot, lambda: _fits(screen)["b"] is FitLevel.FITS, timeout=30.0)
+
+
+async def test_a_check_that_keeps_failing_is_asked_a_limited_number_of_times(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {f"org/{name}": NO_ANSWER_YET for name in "abcd"}
+    async with _catalog() as (pilot, screen):
+        screen.set_focus(None)
+
+        assert await wait_until(pilot, lambda: screen._fit.retries == _WAITS, timeout=30.0)
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        # One ask at the opening, then one after each wait.
+        assert asked == 1 + _WAITS
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > asked)
+
+
+async def test_a_wait_that_ends_during_a_check_is_not_used_up(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+        screen._fit.running = True
+
+        screen._ask_failed_again()
+
+        screen._fit.running = False
+        assert screen._fit.retries == 0
+        assert judge.asked.count("org/b") == asked
+
+
+async def test_no_event_asks_a_failed_check_again_before_its_wait_ends(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers = {f"org/{name}": NO_ANSWER_YET for name in "abcd"}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 0)
+
+        async def move_around() -> Counter[str]:
+            for key in ("right", "right", "left", "left", "right", "left"):
+                await pilot.press(key)
+                await _judged(pilot, screen)
+            return Counter(judge.asked)
+
+        first = await move_around()
+
+        assert await move_around() == first
+
+
+async def test_a_check_without_an_answer_for_good_is_not_asked_again(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > 1)
+
+
+async def _cover(pilot: Pilot, over: Screen) -> None:
+    """Put *over* over the catalog and take it away again."""
+    await pilot.app.push_screen(over)
+    await pilot.pause()
+    await pilot.app.pop_screen()
+    await pilot.pause()
+
+
+async def test_closing_a_dialog_asks_no_failed_check_and_keeps_the_count(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: screen._fit.retries == _WAITS, timeout=30.0)
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        for _ in range(3):
+            await _cover(pilot, ConfirmDialog("t", "b"))
+
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > asked)
+        assert screen._fit.retries == _WAITS
+
+
+async def test_a_return_to_the_catalog_asks_no_failed_check_at_once(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        await _cover(pilot, Screen())
+
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > asked)
+
+
+async def test_a_return_to_the_catalog_starts_the_waits_again(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: screen._fit.retries == _WAITS, timeout=30.0)
+        await _judged(pilot, screen)
+        asked = judge.asked.count("org/b")
+
+        await _cover(pilot, Screen())
+
+        again = asked + _WAITS
+        assert await wait_until(pilot, lambda: judge.asked.count("org/b") == again, timeout=30.0)
+        assert not await comes(pilot, lambda: judge.asked.count("org/b") > again)
+
+
+@pytest.mark.parametrize("runs_before", [0, 1], ids=["first_run", "retry_run"])
+async def test_a_run_that_ends_under_a_dialog_plans_the_next_wait(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None, runs_before: int
+) -> None:
+    # The last row of the walk: a run that ends under the dialog has no other row to ask.
+    judge.answers = {"org/d": NO_ANSWER_YET}
+    if not runs_before:
+        judge.late = {"org/d"}
+    async with _catalog() as (pilot, screen):
+        if runs_before:
+            await _judged(pilot, screen)
+            judge.late = {"org/d"}
+        held = runs_before + 1
+        assert await wait_until(pilot, lambda: judge.asked.count("org/d") == held, timeout=30.0)
+        await pilot.app.push_screen(ConfirmDialog("t", "b"))
+        judge.release.set()
+        assert await wait_until(pilot, lambda: not screen._fit.running, timeout=30.0)
+        await pilot.app.pop_screen()
+
+        all_tries = 1 + _WAITS
+        assert await wait_until(
+            pilot, lambda: judge.asked.count("org/d") >= all_tries, timeout=30.0
+        )
+
+
+async def test_a_run_that_ends_behind_another_screen_plans_no_wait(
+    judge: _Judge, families: list[ModelFamily], slow_retry: None
+) -> None:
+    judge.answers, judge.late = {"org/d": NO_ANSWER_YET}, {"org/d"}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: judge.asked.count("org/d") == 1, timeout=30.0)
+        await pilot.app.push_screen(Screen())
+        judge.release.set()
+        assert await wait_until(pilot, lambda: not screen._fit.running, timeout=30.0)
+        assert not await comes(pilot, lambda: screen._fit.retry_timer is not None)
+
+        await pilot.app.pop_screen()
+        assert await wait_until(pilot, lambda: screen._fit.retry_timer is not None)
+        assert not await comes(pilot, lambda: judge.asked.count("org/d") > 1)
+
+
+async def test_a_wait_that_runs_at_a_return_still_ends(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(screen_mod, "_RETRY_DELAYS_S", (5.0,), raising=False)
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        assert await wait_until(pilot, lambda: screen._fit.retry_timer is not None)
+        asked = judge.asked.count("org/b")
+
+        await _cover(pilot, Screen())
+
+        assert await wait_until(pilot, lambda: judge.asked.count("org/b") > asked, timeout=30.0)
+
+
+async def test_an_older_read_of_the_picks_cannot_bring_a_refused_one_back(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    releases = [threading.Event(), threading.Event()]
+    reads: list[int] = []
+
+    def held_read(**_kw: object) -> list[ModelFamily]:
+        picks, turn = list(families), len(reads)
+        reads.append(turn)
+        releases[turn].wait(30.0)
+        return picks
+
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+        monkeypatch.setattr(screen_mod, "get_families", held_read)
+        try:
+            for turn in (1, 2):
+                del families[0]
+                pilot.app.pick_refused_signal.publish(None)
+                assert await wait_until(pilot, lambda n=turn: len(reads) == n, timeout=30.0)
+            await pilot.pause()
+            assert screen._families_in_flight
+
+            releases[1].set()
+            assert await wait_until(pilot, lambda: _names(screen) == "c d", timeout=30.0)
+            releases[0].set()
+
+            assert not await comes(pilot, lambda: _names(screen) != "c d")
+        finally:
+            for release in releases:
+                release.set()
+
+
+async def test_a_list_row_repainted_in_place_is_the_one_that_gets_selected(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    selected: list[object] = []
+    monkeypatch.setattr(CatalogScreen, "_select_row", lambda _self, row: selected.append(row))
+    async with _catalog() as (pilot, screen):
+        await pilot.press("v")
+        await _judged(pilot, screen)
+        listed = screen._list_widget
+        listed.focus()
+        before = listed.highlighted_row()
+        assert before is not None
+
+        # Unchanged picks read again: new row objects in the same places.
+        pilot.app.pick_refused_signal.publish(None)
+        assert await wait_until(pilot, lambda: listed.highlighted_row() is not before, timeout=30.0)
+        await _judged(pilot, screen)
+        await pilot.press("enter")
+
+        assert await wait_until(pilot, lambda: bool(selected))
+        assert selected[0] is listed.highlighted_row()
+
+
+async def test_the_next_failure_after_a_recovery_gets_every_wait_again(
+    judge: _Judge, families: list[ModelFamily], quick_retry: None
+) -> None:
+    judge.answers = {"org/b": NO_ANSWER_YET}
+    async with _catalog() as (pilot, screen):
+        assert await wait_until(pilot, lambda: screen._fit.retries >= 1, timeout=30.0)
+        judge.answers = {}
+        assert await wait_until(pilot, lambda: screen._fit.retries == 0, timeout=30.0)
+
+
+async def test_a_pick_refused_by_a_download_leaves_the_open_catalog(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _catalog() as (pilot, screen):
+        await _judged(pilot, screen)
+
+        def pull(*_args: object, **_kwargs: object) -> None:
+            # As the pick list does it: a refused pick loses its place.
+            del families[0]
+            raise ModelNotLoadableError("The engine cannot load this file.")
+
+        monkeypatch.setattr("lilbee.app.models.pull_model_data", pull)
+
+        pilot.app.task_bar.start_download(make_test_catalog_model(hf_repo="org/a"))
+
+        assert await wait_until(pilot, lambda: _names(screen) == "b c d", timeout=30.0)
+
+
+async def test_a_hidden_grid_that_kept_the_focus_holds_no_row_at_the_return(
+    judge: _Judge, families: list[ModelFamily], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A layout that comes late leaves the focus on the grid of the tab that was left."""
+    monkeypatch.setattr(ModelGrid, "_on_hide", lambda self, event: event.prevent_default(), False)
+    judge.answers, judge.late = {"org/a": _TOO_BIG}, {"org/a"}
+    async with _catalog() as (pilot, screen):
+        grid = _grid(screen)
+        assert grid is not None
+        await _hold(pilot, grid, 0)
+        await _go_to(pilot, screen, "discover")
+        judge.release.set()
+        await _judged(pilot, screen)
+
+        await _open(pilot, screen, "chat")
+
+        assert await wait_until(pilot, lambda: _names(screen) == "b c d a", timeout=30.0)

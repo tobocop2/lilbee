@@ -14,6 +14,16 @@ A connection to HuggingFace that breaks while lilbee checks a model no longer ma
 
 The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.
 
+A model that does not run no longer stays first in a catalog tab that you come back to.
+
+A model that does not run now moves down as soon as the pointer or the focus leaves the cards.
+
+A model that the engine refuses during a download now leaves its place in the open catalog at once.
+
+The model catalog now checks a model again when a check failed for a passing reason, such as a rate limit or no network. It tries a few times over some minutes, and starts again when you leave the catalog and come back.
+
+In the model catalog, the list view now checks the models that it shows, not only the model under the cursor.
+
 On a terminal 80 columns wide, the status line at the bottom is no longer cut in the middle of a word. A long model or task name ends in `…`, and the hint for Tasks shows only when the whole of it fits.
 
 The Flatpak repository moved to https://github.com/tobocop2/flatpak, and the install commands call the remote `tobocop2`. If you installed lilbee with Flatpak, run `flatpak remote-modify --url=https://tobocop2.github.io/flatpak/repo/ lilbee` once. Without it, `flatpak update` finds no new release. Your apps and data stay as they are. If Flatpak does not find the remote, `flatpak remotes --columns=name,url` shows its name beside the old address.

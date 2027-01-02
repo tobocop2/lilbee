@@ -21,6 +21,7 @@ from typing import BinaryIO
 import httpx
 
 from lilbee.catalog.header_probe import UnsoundHeaderError, complete_header
+from lilbee.catalog.types import status_can_pass
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,10 @@ _ALLOCATION_SLACK_BYTES = 1024**2
 
 class CutShortHeaderError(UnsoundHeaderError):
     """The whole served file ends before its header does."""
+
+
+class HeaderUnreadError(OSError):
+    """A header read failed for a reason that can pass."""
 
 
 class ByteBudget:
@@ -66,11 +71,11 @@ def fetch_header(
 ) -> bytes | None:
     """The header bytes of the GGUF of *size* bytes at *blob_url*, or None.
 
-    Stops at the end of the header, the time limit or the end of *budget*. A web page in
-    place of the file gives None. Raises
-    ``UnsoundHeaderError`` at once for a header that cannot be sized, lies about *size*
-    or passes the byte limit, and ``CutShortHeaderError`` for a file that ends inside
-    its header.
+    Stops at the end of the header or the end of *budget*. A web page in place of the file
+    and a refused request give None. Raises ``HeaderUnreadError`` for a failure that can
+    pass, ``UnsoundHeaderError`` at once for a header that cannot be sized, lies about
+    *size* or passes the byte limit, and ``CutShortHeaderError`` for a file that ends
+    inside its header.
     """
     if not 0 < size <= _MAX_FILE_BYTES:
         return None
@@ -81,11 +86,15 @@ def fetch_header(
         with httpx.stream(
             "GET", blob_url, headers=wanted, timeout=_REQUEST_TIMEOUT_S, follow_redirects=True
         ) as response:
+            if status_can_pass(response.status_code):
+                raise HeaderUnreadError(f"HTTP {response.status_code}")
             if response.status_code >= HTTPStatus.BAD_REQUEST:
                 return None
             return _read_header(response.iter_bytes(), size, budget)
     except UnsoundHeaderError:
         raise
+    except httpx.TransportError as exc:
+        raise HeaderUnreadError(type(exc).__name__) from exc
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.debug("Header fetch failed for %s: %s", blob_url, type(exc).__name__)
         return None
@@ -101,7 +110,7 @@ def _read_header(chunks: Iterator[bytes], size: int, budget: ByteBudget | None) 
         if budget is not None and not budget.spend(len(chunk)):
             return None
         if time.monotonic() > deadline:
-            return None
+            raise HeaderUnreadError("the time limit ended")
         if len(blob) > _MAX_HEADER_BYTES:
             raise UnsoundHeaderError("the header passes the byte limit")
         if len(blob) >= next_parse:

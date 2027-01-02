@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from http import HTTPStatus
 
 from lilbee._hub_load import hub_load
 from lilbee.core.client_text import ClientChoice, ClientFacing, for_client
@@ -90,6 +91,12 @@ class CatalogSort(ClientChoice):
     NAME = "name"
     SIZE_ASC = "size_asc"
     SIZE_DESC = "size_desc"
+
+
+def status_can_pass(status: int) -> bool:
+    """True for an HTTP error status that a later request can get past."""
+    later = (HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_MANY_REQUESTS)
+    return status in later or status >= HTTPStatus.INTERNAL_SERVER_ERROR
 
 
 class ReadFailure(StrEnum):

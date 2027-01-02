@@ -12,11 +12,19 @@ from dataclasses import asdict, dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
 
+import httpx2
 from huggingface_hub import HfApi, hf_hub_url
+from huggingface_hub.errors import HfHubHTTPError
 from huggingface_hub.utils import build_hf_headers
 
 from lilbee.catalog.compat import UnsupportedQuantError
-from lilbee.catalog.download import engine_load_check, pick_projector, resolve_filename
+from lilbee.catalog.download import (
+    ListingFailedError,
+    NoModelFileError,
+    engine_load_check,
+    pick_projector,
+    resolve_filename,
+)
 from lilbee.catalog.header_probe import SPLIT_GGUF_NAME, UnsoundHeaderError
 from lilbee.catalog.header_standin import (
     PROJECTOR_SUFFIX,
@@ -28,7 +36,7 @@ from lilbee.catalog.hf_client import HUB_READ_ERRORS, hf_token
 from lilbee.catalog.models import CatalogModel
 from lilbee.catalog.refs import first_file_ref
 from lilbee.catalog.runnable import TASK_ROLE
-from lilbee.catalog.types import LoadAnswer, ModelFormat
+from lilbee.catalog.types import LoadAnswer, ModelFormat, status_can_pass
 from lilbee.core.config.context import active_config
 from lilbee.modelhub.kept_answers import KeptAnswers
 from lilbee.providers.base import ProviderError
@@ -81,6 +89,10 @@ _PLANNER_SETTINGS = (
 _ENGINE_REFUSES = "The engine cannot load this model."
 _TOO_LARGE = "The model is larger than all the memory of this computer."
 _READ_ERRORS = (*HUB_READ_ERRORS, ProviderError, NoEngineError, RuntimeError, OSError)
+# The errors without an HTTP status that a later check can get past.
+_PASSING_ERRORS = (httpx2.TransportError, OSError, ProviderError, NoEngineError, RuntimeError)
+# Final although their base types pass: a gated repo, and a repo without a model file.
+_FINAL_ERRORS = (PermissionError, NoModelFileError)
 
 EngineOf = Callable[[str], EngineAdapter]
 Engines = Callable[[], Mapping[WorkerRole, EngineAdapter]]
@@ -92,9 +104,12 @@ class FileAnswer:
 
     load: LoadVerdict
     fit: FitChip | None = None
+    # True when there is no answer for a reason that can pass, so a later check can get one.
+    retry: bool = False
 
 
 NO_ANSWER = FileAnswer(LoadVerdict(LoadAnswer.NO_ANSWER))
+NO_ANSWER_YET = replace(NO_ANSWER, retry=True)
 
 
 @dataclass(frozen=True)
@@ -187,9 +202,11 @@ class FitJudge:
         """
         if model.format is not ModelFormat.GGUF:
             return NO_ANSWER
-        listing = repo_listing(model.hf_repo)
-        if listing is None:
-            return NO_ANSWER
+        try:
+            listing = repo_listing(model.hf_repo)
+        except HUB_READ_ERRORS as exc:
+            log.debug("No file listing for %s: %s", model.hf_repo, type(exc).__name__)
+            return _failed(exc)
         key = _model_key(_facts(TASK_ROLE[model.task]), model)
         kept = self._answers.get(key)
         if kept is not None and kept["revision"] == listing.revision:
@@ -209,7 +226,7 @@ class FitJudge:
             return NO_ANSWER
         except _READ_ERRORS as exc:
             log.debug("No answer for %s: %s", model.hf_repo, exc)
-            return NO_ANSWER
+            return _failed(exc)
         if answer is not None and answer.fit is not None:
             self._keep(key, listing.revision, answer)
         return answer
@@ -259,7 +276,7 @@ class FitJudge:
                 judged = replace(judged, reason=reason)
             chip = _chip_for(judged)
         if load.answer is LoadAnswer.NO_ANSWER and _runs(chip):
-            return NO_ANSWER
+            return NO_ANSWER_YET
         return FileAnswer(load, chip)
 
     @contextmanager
@@ -299,16 +316,28 @@ class FitJudge:
         self._answers.keep(key, kept)
 
 
-def repo_listing(repo: str) -> RepoListing | None:
-    """The revision and the file sizes of *repo*, or None when the Hub gives no answer."""
-    try:
-        info = HfApi().model_info(
-            repo, files_metadata=True, timeout=_LISTING_TIMEOUT_S, token=hf_token()
-        )
-    except HUB_READ_ERRORS as exc:
-        log.debug("No file listing for %s: %s", repo, type(exc).__name__)
-        return None
+def repo_listing(repo: str) -> RepoListing:
+    """The revision and the file sizes of *repo*; raises when the Hub gives no answer."""
+    info = HfApi().model_info(
+        repo, files_metadata=True, timeout=_LISTING_TIMEOUT_S, token=hf_token()
+    )
     return RepoListing(info.sha or "", {s.rfilename: s.size or 0 for s in info.siblings or []})
+
+
+def _can_pass(exc: BaseException | None) -> bool:
+    """True when a later read can get past *exc*."""
+    # isinstance: a failed listing keeps the answer of the Hub as its cause
+    if isinstance(exc, ListingFailedError):
+        return _can_pass(exc.__cause__)
+    # isinstance: only an answered request carries a status
+    if isinstance(exc, HfHubHTTPError):
+        return status_can_pass(exc.response.status_code)
+    return isinstance(exc, _PASSING_ERRORS) and not isinstance(exc, _FINAL_ERRORS)
+
+
+def _failed(exc: Exception) -> FileAnswer:
+    """The answer for a read that raised *exc*."""
+    return NO_ANSWER_YET if _can_pass(exc) else NO_ANSWER
 
 
 def _unread_answer(listed: ListedFile | None) -> FileAnswer | None:
