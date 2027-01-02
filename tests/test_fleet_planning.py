@@ -2308,7 +2308,7 @@ class TestBuildFleetWiring:
         )
         monkeypatch.setattr(cfg, "cpu_moe", False)
         monkeypatch.setattr(cfg, "n_cpu_moe", kwargs.pop("n_cpu_moe", 4))
-        monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 0.5)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.5)
         kwargs.setdefault("est_vram_bytes", 4 * _GB)
         return self._launch_for_role(
             tmp_path, monkeypatch, WorkerRole.CHAT, meta={"expert_count": "8"}, **kwargs
@@ -2318,9 +2318,9 @@ class TestBuildFleetWiring:
         self, tmp_path, monkeypatch
     ) -> None:
         launch = self._moe_launch(tmp_path, monkeypatch)
-        # 23 GiB free at half usable, less 4 GiB estimated and 1 GiB fit margin.
-        spare_mib = (23 * _GB // 2 - 4 * _GB - 1024 * 1024**2) // 1024**2
-        assert spare_mib == 6656
+        # 23 GiB free less half of the 24 GiB card, 4 GiB estimated and 1 GiB fit margin.
+        spare_mib = (23 - 12 - 4 - 1) * 1024
+        assert spare_mib == 6144
         assert launch.argv[launch.argv.index("--moe-cache-mib") + 1] == str(spare_mib)
         assert launch.est_vram_bytes == 4 * _GB + spare_mib * 1024**2
 
@@ -2367,11 +2367,11 @@ class TestBuildFleetWiring:
         self, tmp_path, monkeypatch
     ) -> None:
         launch = self._moe_launch(tmp_path, monkeypatch, reserved_by_device={0: 3 * _GB})
-        assert launch.argv[launch.argv.index("--moe-cache-mib") + 1] == "3584"
+        assert launch.argv[launch.argv.index("--moe-cache-mib") + 1] == "3072"
 
     def test_roles_reserved_after_chat_shrink_the_expert_cache(self, tmp_path, monkeypatch) -> None:
         launch = self._moe_launch(tmp_path, monkeypatch, reserved_after_chat={0: 2 * _GB})
-        assert launch.argv[launch.argv.index("--moe-cache-mib") + 1] == "4608"
+        assert launch.argv[launch.argv.index("--moe-cache-mib") + 1] == "4096"
 
     @pytest.mark.parametrize("role", [WorkerRole.EMBED, WorkerRole.RERANK, WorkerRole.VISION])
     def test_only_chat_gets_an_expert_cache(self, tmp_path, monkeypatch, role) -> None:
@@ -2381,7 +2381,7 @@ class TestBuildFleetWiring:
         )
         monkeypatch.setattr(cfg, "cpu_moe", False)
         monkeypatch.setattr(cfg, "n_cpu_moe", 4)
-        monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 0.5)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.5)
         launch = self._launch_for_role(
             tmp_path, monkeypatch, role, meta={"expert_count": "8"}, est_vram_bytes=4 * _GB
         )
@@ -5150,12 +5150,18 @@ class TestMoeCacheSizing:
 
     @pytest.fixture(autouse=True)
     def _whole_card(self, monkeypatch) -> None:
-        monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 1.0)
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 1.0)
 
     def test_spare_is_the_card_less_the_estimate_the_other_roles_and_the_margin(self) -> None:
         request = _moe_request(expert_offload=("exps_a",))
         mib = planning_mod._moe_cache_mib(request, self._CARD, 10 * _GB, 2 * _GB)
         assert mib == (20 - 10 - 2 - 1) * 1024
+
+    def test_spare_on_a_shared_card_excludes_the_kept_share_of_the_card(self, monkeypatch) -> None:
+        monkeypatch.setattr(cfg, "usable_vram_fraction", 0.5)
+        request = _moe_request(expert_offload=("exps_a",))
+        mib = planning_mod._moe_cache_mib(request, self._CARD, 5 * _GB, 0)
+        assert mib == (20 - 12 - 5 - 1) * 1024
 
     def test_a_cpu_moe_launch_gets_the_cache_too(self) -> None:
         request = _moe_request(expert_offload=("exps_a",))
@@ -7447,7 +7453,7 @@ class TestChatMicroBatchInTheSizingPaths:
 
 
 def test_the_moe_cache_is_set_when_exactly_one_mebibyte_is_spare(monkeypatch) -> None:
-    monkeypatch.setattr(planning_mod, "usable_vram_fraction", lambda: 1.0)
+    monkeypatch.setattr(cfg, "usable_vram_fraction", 1.0)
     card = FleetDevice("CUDA", 0, "gpu", 24 * _GB, 20 * _GB)
     # 20 GiB less 19 GiB less the 1 GiB margin, plus the 1 MiB back.
     estimate = 19 * _GB - 1024 * 1024

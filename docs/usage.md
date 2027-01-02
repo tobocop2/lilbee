@@ -2007,7 +2007,7 @@ Defaults suit most machines; these exist for the cases where they don't.
 
 | Setting | Env var | Default | Description |
 |---------|---------|---------|-------------|
-| `usable_vram_fraction` | `LILBEE_USABLE_VRAM_FRACTION` | `0.9` | Fraction of a card's **free** VRAM the planner may fill. The rest absorbs driver overhead and allocator fragmentation, which the engine's own report does not include. Range 0.5–1.0 |
+| `usable_vram_fraction` | `LILBEE_USABLE_VRAM_FRACTION` | `0.9` | Share of a card's free VRAM the planner may fill. Below `0.9`, it is a share of the whole card: see [A share below 0.9](#a-share-below-09). The rest absorbs driver overhead and allocator fragmentation, which the engine's own report does not include. Range 0.5–1.0 |
 | `system_memory_reserve_gb` | `LILBEE_SYSTEM_MEMORY_RESERVE_GB` | `4.0` | Host RAM held back from any model that offloads to system memory, so the OS and everything else keep room. It is not a reserve for one server: set `memory_reserve_gb` on a [preset](presets.md#the-memory-reserve) for that. Range 0–64 |
 | `gpu_memory_fraction` | `LILBEE_GPU_MEMORY_FRACTION` | `0.75` | Fraction of the card chat sizes its KV cache against. Keep it at or below `usable_vram_fraction`; raising it past that only shrinks what chat is charged |
 
@@ -2042,6 +2042,22 @@ the host side is budgeted separately from the card.
 retries rather than respawning the same launch. Repeated shrink-and-retry
 messages for one model mean the estimate is too optimistic for that card;
 lowering `usable_vram_fraction` fixes it more directly than pinning placement.
+
+#### A share below 0.9
+
+Below the default of `0.9`, the rest of the card stays free, also when a chat model is
+larger than the card and the engine runs part of it from system memory. The rest is a
+share of the whole card, and never less than 1 GiB for such a model. At `0.5`, a
+24 GiB card keeps 12 GiB free. If another program holds 9 GiB of it, 3 GiB are left
+for the models.
+
+For a model that you pin to a card, the limit is the share of the free memory. A pinned
+chat model within that limit can still be too large for the rest to stay free. Then the
+engine runs part of it from system memory.
+
+At `0.9` and above, a chat model that is larger than the card fills it up to the last
+1 GiB. So there is a step at the default: on a 24 GiB card, `0.89` keeps 2.6 GiB free
+and `0.9` keeps 1 GiB.
 
 ### Use another llama-server build
 

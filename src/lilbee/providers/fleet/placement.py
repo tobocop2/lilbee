@@ -31,7 +31,13 @@ from lilbee.providers.fleet.placement_spec import (
     RolePlacement,
     TargetRefusedError,
 )
-from lilbee.providers.fleet.vram import fit_target_mib, usable_vram_fraction
+from lilbee.providers.fleet.vram import (
+    fit_target_mib,
+    free_bytes_for,
+    share_kept_free,
+    usable_bytes,
+    usable_vram_fraction,
+)
 from lilbee.providers.roles import ROLE_REGISTRY, RoleTarget, RunsOn, WorkerRole
 
 log = logging.getLogger(__name__)
@@ -41,8 +47,6 @@ _POOL = 0
 # Float slack when a merged class is tested against the room left: charges are whole bytes
 # summed as floats, so an exact fit can read a rounding error short.
 _ROUNDING_BYTES = 1.0
-# The free memory the engine's fit leaves on a card, which it fills with layers otherwise.
-_FIT_MARGIN_BYTES = fit_target_mib() * 1024**2
 
 # (role, per-device tensor-split ratio, device indexes of the placement) -> the instance's
 # per-device VRAM footprint vector aligned to that ratio. A split is accepted only when every
@@ -195,12 +199,14 @@ def plan_placement(
     chat_ctx_fit: SplitCtxFitter | None = None,
     chat_ctx_target: int = 0,
     budget_basis: dict[int, int] | None = None,
+    card_sizes: Mapping[int, int] | None = None,
     refuse_oversize: bool = False,
 ) -> Placement:
     """Bin-pack *models* onto *devices* (``[(index, vram_bytes), ...]``).
 
-    Roles are charged in ``placement_rank`` order, largest-first within a rank, with
-    a 90% headroom per GPU. A model that fits one GPU takes a single instance; one
+    Roles are charged in ``placement_rank`` order, largest-first within a rank, up to
+    :func:`usable_bytes` of each GPU. ``card_sizes`` is each card's total (default: its
+    VRAM in *devices*). A model that fits one GPU takes a single instance; one
     too big for any single GPU is tensor-split. Chat is charged last: when it fits
     only if vision's VRAM is refunded, the two become ``co_tenants`` of one swap
     process instead of either becoming unplaceable; ``swap_classes`` splits them into
@@ -230,9 +236,11 @@ def plan_placement(
         return _place_shared_memory(models, unified_budget)
     if not devices:
         return _place_ungated(models)
-    usable = usable_vram_fraction()
-    cards: dict[int, float] = {idx: vram * usable for idx, vram in devices}
-    fit_slack = {idx: vram - cards[idx] - _FIT_MARGIN_BYTES for idx, vram in devices}
+    sizes = {**dict(devices), **(card_sizes or {})}
+    cards: dict[int, float] = {idx: usable_bytes(vram, sizes[idx]) for idx, vram in devices}
+    fit_slack = {
+        idx: vram - cards[idx] - fit_target_mib(sizes[idx]) * 1024**2 for idx, vram in devices
+    }
     misses: dict[WorkerRole, SplitMiss] = {}
     basis = {**dict(devices), **(budget_basis or {})}
 
@@ -630,6 +638,7 @@ def card_refusal(
     outside: float = 0,
     refused: WorkerRole | None = None,
     cards: int = 1,
+    alone: float | None = None,
 ) -> str | None:
     """The refusal of *needed* bytes on a card with *room* usable bytes; None when they fit.
 
@@ -640,6 +649,10 @@ def card_refusal(
     *cards* is the count of cards the host lists, whether or not the auto planner
     packs them: a pin can name any listed card. The remedy offers another card
     only when the host lists more than one.
+
+    *alone* is the usable room of the card with no holder on it (default: the set
+    share of *capacity*). Need past it makes the model itself too large, and zero of it
+    means that the set share and the other programs leave no room for any model.
     """
     if needed <= room:
         return None
@@ -651,7 +664,16 @@ def card_refusal(
     held = _holders_sentence(holders, outside, refused) if holders or outside > 0 else ""
     if not fix:
         return f"{figures}. {held}" if held else figures
-    if holders and needed <= capacity * usable_vram_fraction():
+    if alone is None:
+        alone = capacity * usable_vram_fraction()
+    if alone <= 0 < capacity:
+        kept = memory_size_text(share_kept_free(round(capacity + outside)))
+        return (
+            f"{figures}. Other programs hold {memory_size_text(outside)} of this GPU, and "
+            f"usable_vram_fraction ({usable_vram_fraction():g}) keeps {kept} of it free, so no "
+            "model fits. Raise usable_vram_fraction, or free GPU memory in the other programs."
+        )
+    if holders and needed <= alone:
         roles = " or ".join(h.role.value for h in holders)
         move = "cpu or another card" if cards > 1 else "cpu"
         return (
@@ -1201,6 +1223,7 @@ def placement_from_spec(
     have an entry; every device must exist (*lost_card* words the refusal for a
     device the machine lacks); each card must fit the sum of the
     per-device peaks charged to it, within the cfg.usable_vram_fraction headroom.
+    The auto planner gets what the pins leave of each card's :func:`usable_bytes`.
 
     A role with the auto target is planned last by *plan_auto*, on the capacity
     the other roles leave. It never names a card, so a card the machine lacks
@@ -1213,7 +1236,7 @@ def placement_from_spec(
     from lilbee.providers.fleet.engines.base import SplitRefusedError
 
     usable = usable_vram_fraction()
-    remaining = {idx: total * usable for idx, total in device_capacity.items()}
+    remaining = {idx: free * usable for idx, free in device_capacity.items()}
     instances: list[InstancePlan] = []
     auto_roles: list[WorkerRole] = []
     card_roles: list[WorkerRole] = []
@@ -1269,9 +1292,18 @@ def placement_from_spec(
     if plan_auto is None:
         names = ", ".join(role.value for role in auto_roles)
         raise PlacementError(f"{names}: the auto target needs a planner to place it")
-    left = {idx: round(room / usable) for idx, room in remaining.items()}
+    left = {
+        idx: _free_beside_pins(free, free + outside.get(idx, 0), remaining[idx])
+        for idx, free in device_capacity.items()
+    }
     placed = plan_auto(left, frozenset(card_roles))
     return replace(placed, instances=(*instances, *placed.instances))
+
+
+def _free_beside_pins(free: int, card_bytes: int, room: float) -> int:
+    """The free bytes that auto roles plan on, when pins leave *room* of the share of *free*."""
+    kept = free * usable_vram_fraction() - usable_bytes(free, card_bytes)
+    return round(free_bytes_for(max(0.0, room - kept), card_bytes))
 
 
 def _vram_proportional_split(

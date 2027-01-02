@@ -220,7 +220,7 @@ class TestAutoPlansOnTheRemainingCards:
             ModelPlacementInput(WorkerRole.EMBED, 6 * GIB),
         ]
         assert planning._auto_roles_past_named(
-            placed, inputs, (WorkerRole.VISION,), frozenset({WorkerRole.CHAT})
+            placed, inputs, (WorkerRole.VISION,), frozenset({WorkerRole.CHAT}), [], {}
         ) == {
             WorkerRole.EMBED: (
                 "embed: needs 6.0 GiB, which does not fit in the memory left beside chat. "
@@ -235,7 +235,7 @@ class TestAutoPlansOnTheRemainingCards:
         )
         inputs = [ModelPlacementInput(WorkerRole.VISION, 8 * GIB)]
         assert planning._auto_roles_past_named(
-            placed, inputs, (), frozenset({WorkerRole.EMBED})
+            placed, inputs, (), frozenset({WorkerRole.EMBED}), [], {}
         ) == {
             WorkerRole.VISION: (
                 "vision: needs 8.0 GiB, which does not fit in the memory left beside chat, "
@@ -252,7 +252,9 @@ class TestAutoPlansOnTheRemainingCards:
             ModelPlacementInput(WorkerRole.CHAT, GIB, cards=frozenset()),
             ModelPlacementInput(WorkerRole.VISION, 8 * GIB),
         ]
-        reasons = planning._auto_roles_past_named(placed, inputs, (), frozenset({WorkerRole.EMBED}))
+        reasons = planning._auto_roles_past_named(
+            placed, inputs, (), frozenset({WorkerRole.EMBED}), [], {}
+        )
         assert "left beside embed." in reasons[WorkerRole.VISION]
 
 
