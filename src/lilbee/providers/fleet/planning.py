@@ -4040,10 +4040,7 @@ def _restated(probe: _PlanProbe, *, engine: EngineAdapter) -> _PlanProbe | None:
         len(devices),
         len(probe.devices),
     )
-    merged = tuple(
-        replace(d, free_bytes=_carried_free(old, d))
-        for d, old in zip(devices, _matched(probe.devices, devices), strict=True)
-    )
+    merged = _with_carried_free(probe.devices, devices)
     return _PlanProbe(
         devices=merged,
         sizing_budget=_device_sizing_budget(merged),
@@ -4121,6 +4118,16 @@ def _claim(
 def _carried_free(old: FleetDevice | None, new: FleetDevice) -> int:
     """The free figure *new* plans with: the snapshot card's, capped by its total."""
     return min(new.free_bytes if old is None else old.free_bytes, new.total_bytes)
+
+
+def _with_carried_free(
+    old: tuple[FleetDevice, ...], new: Sequence[FleetDevice]
+) -> tuple[FleetDevice, ...]:
+    """*new* with the free figure that the snapshot *old* holds for each of its cards."""
+    return tuple(
+        replace(card, free_bytes=_carried_free(held, card))
+        for card, held in zip(new, _matched(old, new), strict=True)
+    )
 
 
 def _held_probe(engine: EngineAdapter, reading: PlanReading) -> _PlanProbe | None:
@@ -5435,11 +5442,19 @@ def _resolved_placement_plan(
     :func:`engine_backend`. This path deliberately reports live hardware rather
     than the plan snapshot, so borrowing the snapshot's backend would pair a live
     device list with a backend read at fleet build.
+
+    A saved setting is what a fleet of this process runs, so with a plan snapshot it
+    is planned on the free memory of that snapshot, which the fleet's own models are
+    not yet missing from. Without one, and for a request, each card is charged whole,
+    and a tight role keeps the shortfall of the window it was priced at.
     """
     engine = snapshot_engine(engines)
     binary = engine.binary()
     reading = _read_device_cache.get(binary, engine)
     devices = reading.devices
+    snapshot = _current_plan_probe(engine) if fall_back_to_auto else None
+    on_free = snapshot is not None
+    cards = devices if snapshot is None else list(_with_carried_free(snapshot.devices, devices))
     unified_budget = _unified_memory_budget(devices, engine)
     cpu_roles = _cpu_roles(placement)
     inputs, model_refs, reservation, skipped_not_installed = _model_inputs_for_devices(
@@ -5461,11 +5476,12 @@ def _resolved_placement_plan(
             placement,
             inputs,
             model_refs,
-            devices,
+            cards,
             engines=engines,
             unified_budget=admission_budget,
             host_cards=host_cards,
             unpinned=unpinned,
+            charge_against_free=on_free,
         )
         if placement is not None and not spec_applied:
             resized = unpinned()
@@ -5487,17 +5503,17 @@ def _resolved_placement_plan(
         if placement is not None and not spec_applied
         else ""
     )
-    capacity = _auto_capacity(devices, False, _named_cards(placement))
+    capacity = _auto_capacity(cards, on_free, _named_cards(placement))
     _, unlaunched, saved = _launches_and_refusals(
         resolved,
         inputs,
         model_refs,
-        {d.index: d for d in devices},
+        {d.index: d for d in cards},
         engines=engines,
         unified_budget=unified_budget,
         chat_reservation=reservation,
         capacity=capacity,
-        clean_box=False,
+        clean_box=on_free,
     )
     unlaunched = {**resolved.role_refusals, **unlaunched}
     return ResolvedPlacement(
@@ -5511,7 +5527,7 @@ def _resolved_placement_plan(
             model_refs,
             engines,
             inputs,
-            devices,
+            cards,
             host_cards,
             unified_budget=admission_budget,
             capacity=capacity,
@@ -5522,7 +5538,7 @@ def _resolved_placement_plan(
         skipped_not_installed=skipped_not_installed,
         spec_applied=spec_applied,
         refused_roles=refused_roles,
-        tight_roles=_served_shortfalls(resolved.tight_roles, saved, unlaunched),
+        tight_roles=_served_shortfalls(resolved.tight_roles, saved if on_free else {}, unlaunched),
         engine_backend=reading.backend,
         unanswered_engine=EngineName(engine.name) if reading.unanswered else None,
         hidden=_hidden_choice(devices),
