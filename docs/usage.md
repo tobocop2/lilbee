@@ -405,8 +405,8 @@ A turn saved before `source_refs` existed returns its content as saved, its
 
 Agents get the same tools over MCP, but they are off by default: most agent
 hosts already track their own history, and the tools cost context on every
-request. Turn on `mcp_sessions_enabled` if you want an agent keeping its own
-saved conversations. Agent sessions stay separate from yours: they never
+request. Turn on `mcp_sessions_enabled` if you want agents keeping saved
+conversations. All MCP agents share these sessions. They stay separate from yours: they never
 appear in your session list, and agents cannot list or read yours. The one
 bridge is explicit: an agent can take over a session whose id you hand it
 (`claim=true`, which moves it to the agent's space), and
@@ -727,9 +727,10 @@ prompt. A memory that an agent stores with `shared=true` does go into your
 prompt, and other agents still don't see it over MCP. Over MCP an agent lists
 and removes only its own. A program with [your key](#http-server), but not an
 agent that `lilbee launch` starts, can list and remove what you can. An agent
-can recall its own memories plus any of yours you've marked shared.
+can recall its own facts plus any facts of yours you've marked shared. Recall
+returns no preferences. `lilbee_memory_list` shows the agent's own preferences.
 `lilbee_ask` answers with the
-same memories, and a memory that `memory_auto_extract` saves from that answer
+agent's own facts and preferences and with yours that you've marked shared, and a memory that `memory_auto_extract` saves from that answer
 belongs to the agent.
 
 Each agent's memories are namespaced by an owner like `agent:opencode`.

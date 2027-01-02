@@ -42,6 +42,8 @@ With `HTTP_PROXY` or `ALL_PROXY` set, chat and embedding requests to Ollama or L
 
 A search or a question on a library that you cannot write to now works when no engine runs. There, `memory add`, `chat` and `serve` say that the library cannot be written, and `engine stop` still stops the shared engine. Before, these commands ended with a traceback or a permission error.
 
+The help of `mcp_sessions_enabled` and the guide now say that all MCP agents share the saved sessions. The guide also says that memory recall over MCP returns facts and no preferences.
+
 A connection to HuggingFace that breaks while lilbee checks a model no longer makes lilbee say that the engine cannot load the model.
 
 The model catalog no longer says `All 0 models loaded` when it lists no model from HuggingFace. When memory is off, `/remember` now names only the command that turns it on in the terminal app.

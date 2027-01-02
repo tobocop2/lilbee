@@ -1010,7 +1010,7 @@ def _require_agent_session(session_id: str) -> Session:
 
 @_tool_if(agent_sessions_enabled)
 def sessions_list() -> dict[str, Any]:
-    """List the agent's sessions, newest first."""
+    """List the sessions that all MCP agents share, newest first."""
     if not agent_sessions_enabled():
         return _error(AGENT_SESSIONS_DISABLED_HINT)
     metas = get_services().session_store.list(origins=_AGENT_ORIGINS)
@@ -2323,7 +2323,7 @@ def memory_remember(
 def memory_recall(
     query: str, limit: int = 0, agent_id: str = "", ctx: Context | None = None
 ) -> dict[str, Any]:
-    """Recall this agent's memories (plus any the human shared) relevant to *query*."""
+    """Recall facts of this agent (plus any the human shared) relevant to *query*."""
     if not memory_enabled():
         return _error(MEMORY_DISABLED_HINT)
     owner = _derive_owner(agent_id, ctx)

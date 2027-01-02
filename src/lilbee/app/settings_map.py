@@ -570,10 +570,10 @@ SETTINGS_MAP: dict[str, SettingDef] = {
         group=SettingGroup.GENERATION,
         help_text=(
             "Off (default): the session tools are not offered over MCP, and a connected "
-            "agent cannot create or read agent sessions. On: an agent can keep its own "
-            "saved conversations, separate from yours. Most agent hosts already track "
-            "their own history, and the tools cost context on every request, so this "
-            "stays off unless you want an agent owning conversations."
+            "agent cannot create or read agent sessions. On: agents can keep saved "
+            "conversations, separate from yours. All MCP agents share them. Most agent "
+            "hosts already track their own history, and the tools cost context on every "
+            "request, so this stays off unless you want agents owning conversations."
         ),
     ),
     "mcp_profiles_enabled": SettingDef(
