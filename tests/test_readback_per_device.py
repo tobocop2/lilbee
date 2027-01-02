@@ -107,7 +107,7 @@ class TestTheChargeIsSplitTheWayTheLaunchIs:
     def _cards(count: int):
         from lilbee.providers.fleet.devices import FleetDevice
 
-        return tuple(FleetDevice("CUDA", i, f"gpu{i}", 1, 1) for i in range(count))
+        return tuple(FleetDevice("CUDA", i, f"gpu{i}", 1 << 30, 1 << 30) for i in range(count))
 
     def test_one_card_carries_the_whole_charge(self) -> None:
         from lilbee.providers.fleet.planning import _charge_by_device

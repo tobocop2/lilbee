@@ -95,3 +95,21 @@ def test_a_refused_chat_is_not_also_said_to_load(monkeypatch, tmp_path, caplog) 
     assert "will not be served" in plan.refused_roles[WorkerRole.CHAT]
     assert _tight_lines(caplog) == []
 
+
+@pytest.mark.parametrize("sizes", [(24, 12), (24, 24), (24,)])
+def test_no_card_is_charged_more_than_it_holds(monkeypatch, tmp_path, sizes) -> None:
+    cards = [_card(size, index=index) for index, size in enumerate(sizes)]
+    engine = _engine(monkeypatch, tmp_path, 46, *cards)
+    monkeypatch.setattr(cfg, "num_ctx", 4096)
+    charges = _chat(_plan(engine)).est_vram_by_device
+    assert len(charges) == len(sizes)
+    for card in cards:
+        assert 0 < charges[f"CUDA{card.index}"] <= card.total_bytes
+
+
+def test_two_cards_of_different_size_are_charged_by_size(monkeypatch, tmp_path) -> None:
+    engine = _engine(monkeypatch, tmp_path, 34, _card(24), _card(12, index=1))
+    monkeypatch.setattr(cfg, "num_ctx", 4096)
+    plan = _plan(engine)
+    charges = _chat(plan).est_vram_by_device
+    assert charges["CUDA0"] == pytest.approx(2 * charges["CUDA1"], abs=2)

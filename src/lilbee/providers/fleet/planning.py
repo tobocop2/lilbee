@@ -2620,18 +2620,16 @@ def _charge_by_device(
 ) -> dict[str, int]:
     """What each of *chosen* was charged, keyed by the name the engine prints.
 
-    A single-card instance carries the whole charge. A split carries it in the
-    proportions it launches with, which is what the planner decided and therefore
-    what the engine's own report should be compared against.
+    A split carries the charge in the proportions it launches with, or by card size
+    when it names none. No card is charged more than it holds.
     """
     if total <= 0 or not chosen:
         return {}
-    if len(chosen) == 1:
-        return {device_label(chosen[0]): total}
-    weights = ratio if len(ratio) == len(chosen) else (1,) * len(chosen)
+    matched = len(ratio) == len(chosen)
+    weights = ratio if matched else tuple(device.total_bytes for device in chosen)
     denominator = sum(weights) or len(chosen)
     return {
-        device_label(device): total * weight // denominator
+        device_label(device): min(device.total_bytes, total * weight // denominator)
         for device, weight in zip(chosen, weights, strict=True)
     }
 
