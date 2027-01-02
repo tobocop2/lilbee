@@ -29,7 +29,7 @@ jobs:
       pull-requests: write  # the same for a comment on a pull request
     steps:
       # The commit after v1.57.1.
-      - uses: xberg-io/actions/guard-comments@27d3e558ada563a54fc958b0ce3a55dc95e1b8b1
+      - uses: xberg-io/actions/guard-comments@b2525b9be2d1ffcc3ea3c44a8cb537bc5ce690cb
         with:
           # The install commands of README.md and docs/install.md.
           allowed-addresses: |
