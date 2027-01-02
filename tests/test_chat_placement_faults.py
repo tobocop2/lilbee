@@ -25,9 +25,13 @@ class _WindowEngine(CardEngine):
     """A card engine whose footprint grows with the window, as a real cache does."""
 
     fits = False
+    # A window below this is sized at half the weights, which no load can be.
+    undersized_below = 0
 
     def estimate_memory(self, request) -> MemoryEstimate:
         size = self._sizes[request.model_path.name] + request.ctx * request.slots * _TOKEN_BYTES
+        if request.ctx < self.undersized_below:
+            size = self._sizes[request.model_path.name] // 2
         ratio = request.tensor_split or (1,)
         shares = tuple(size * part // sum(ratio) for part in ratio)
         return MemoryEstimate(
@@ -113,3 +117,44 @@ def test_two_cards_of_different_size_are_charged_by_size(monkeypatch, tmp_path) 
     plan = _plan(engine)
     charges = _chat(plan).est_vram_by_device
     assert charges["CUDA0"] == pytest.approx(2 * charges["CUDA1"], abs=2)
+
+
+def test_an_estimate_below_the_weights_at_the_launch_window_charges_the_weights(
+    monkeypatch, tmp_path
+) -> None:
+    engine = _engine(monkeypatch, tmp_path, 21, _card(24), fits=True)
+    engine.undersized_below = _TARGET
+    monkeypatch.setattr(planning, "_role_weights_bytes", lambda *_: 21 * GIB)
+    launch = _chat(_plan(engine))
+    assert launch.ctx < _TARGET
+    assert launch.est_vram_bytes == 21 * GIB
+
+
+def test_a_chat_that_the_launch_fits_at_a_smaller_window_is_not_tight(
+    monkeypatch, tmp_path, caplog
+) -> None:
+    # 21 GiB of weights and the target window need 24 GiB. The launch starts the
+    # smallest usable window, which fits the card.
+    engine = _engine(monkeypatch, tmp_path, 21, _card(24), fits=True)
+    with caplog.at_level(logging.WARNING):
+        plan = _plan(engine)
+    launch = _chat(plan)
+    assert launch.ctx < _TARGET
+    assert launch.est_vram_bytes == 21 * GIB + launch.ctx * launch.slots * _TOKEN_BYTES
+    assert launch.est_vram_by_device == {"CUDA0": launch.est_vram_bytes}
+    assert _tight_lines(caplog) == []
+    view = _view(engine)
+    assert view.tight_roles == {}
+    assert view.charged_bytes[WorkerRole.CHAT] == launch.est_vram_bytes
+
+
+def test_a_chat_too_big_at_its_launch_window_says_what_that_window_lacks(
+    monkeypatch, tmp_path
+) -> None:
+    engine = _engine(monkeypatch, tmp_path, 26, _card(24), fits=True)
+    view = _view(engine)
+    launch = _chat(_plan(engine))
+    at_launch = 26 * GIB + launch.ctx * launch.slots * _TOKEN_BYTES
+    assert launch.est_vram_bytes == at_launch
+    # The engine keeps 1 GiB of the card free.
+    assert view.tight_roles[WorkerRole.CHAT] == pytest.approx(at_launch - 23 * GIB, abs=2)

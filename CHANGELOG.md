@@ -14,6 +14,8 @@ Only you can change the two system prompts of lilbee now, `rag_system_prompt` an
 
 Agents now have their own key to the lilbee server. It opens the lilbee tools at `/mcp`, the models at `/v1` and the health check, and each other route answers it with 403. Your key, which `lilbee token` prints, opens everything as before. `lilbee launch` and `lilbee agent-config` hand agents their own key, and `lilbee token --agent` prints it. After the update, stop a running server and start it again. Paste a config block that you saved by hand again after that.
 
+lilbee no longer says "Memory is tight" for a chat model that fits your graphics card at the context window that it starts with. When memory is short, the figure now counts that window.
+
 When a chat model is larger than your graphics cards, lilbee now records for each card no more than the card holds, and shares the record by card size.
 
 When lilbee does not serve a chat model because its context window is too small, the log no longer also says that the model will still load.

@@ -410,7 +410,7 @@ class TestTheFleetLog:
         card = FleetDevice("CUDA", 0, "NVIDIA GeForce GTX 1650 Ti", 4 << 30, 4 << 30)
         prepare_host(monkeypatch, tmp_path, chat, 64 << 30)
         engine = CardEngine("engine-a", tmp_path / "engine-server", chat, [card])
-        refused = ((), {WorkerRole.CHAT: _REASON})
+        refused = ((), {WorkerRole.CHAT: _REASON}, {})
         monkeypatch.setattr(planning, "_launches_and_refusals", lambda *_a, **_k: refused)
 
         planning.plan_launches(None, {0: card}, [card], engines=engines_for_all_roles(engine))

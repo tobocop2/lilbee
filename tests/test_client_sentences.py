@@ -1046,7 +1046,7 @@ class TestNotices:
         monkeypatch.setattr(planning, "_reservation_past_the_card", lambda *_args: {})
         placement = SimpleNamespace(instances=[plan], swap_classes=(), tight_roles={})
 
-        launches, reasons = planning._launches_and_refusals(
+        launches, reasons, _ = planning._launches_and_refusals(
             placement,
             [],
             {WorkerRole.RERANK: "org/repo"},
