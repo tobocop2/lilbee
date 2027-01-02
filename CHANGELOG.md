@@ -6,6 +6,8 @@ When a vision model repeats a short line on a scanned page, such as an empty tab
 
 With the default settings, a sync now works out the chunk size once, not twice, for each text, Markdown and PDF file. This saves some lookups on the disk. The time a sync takes does not change.
 
+A restart of a model server no longer happens twice when the old server answers too late. This could happen when the new server got the network port of the old one.
+
 Sync is much faster with a fast embedder, for example on a GPU. Before, each request to a model read the installed engines from disk several times, which took about half of a sync. 0.6.900rc1 to rc3 have this fault.
 
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".

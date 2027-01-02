@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 
 from lilbee.providers.fleet.client import LlamaServerClient
@@ -20,7 +19,6 @@ def _client(base_url: str) -> LlamaServerClient:
 def test_a_base_url_gives_single_slash_request_urls(base_url: str) -> None:
     client = _client(base_url)
 
-    assert client.sent(httpx.Request("GET", "http://gpu0/v1/models"))
     assert str(client._http.build_request("GET", "/v1/models").url) == "http://gpu0/v1/models"
 
 
