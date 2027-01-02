@@ -1229,6 +1229,8 @@ class ChatScreen(Screen[None]):
         """Toast each source the add skipped, and a warning when nothing reached the corpus."""
         for name in reg_result.name_taken:
             call_from_thread(self, self.notify, msg.CMD_ADD_NAME_TAKEN.format(name=name))
+        for reason in reg_result.refused:
+            call_from_thread(self, self.notify, reason, severity="warning", markup=False)
         if reg_result.tracked:
             call_from_thread(
                 self, self.notify, msg.CMD_ADD_TRACKED.format(names=", ".join(reg_result.tracked))

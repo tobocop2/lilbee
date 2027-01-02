@@ -25,6 +25,7 @@ from lilbee.data.ingest.discovery import (
     walk_reaches,
 )
 from lilbee.data.ingest.ignore import IgnoreRules
+from lilbee.data.ingest.own_paths import OwnPaths
 from lilbee.data.store import INGEST_FAILURES, REMOVED_REASON, HeldOut, HeldRecord, Store
 from lilbee.data.store.locations import SourceLocations, root_location
 from lilbee.data.store.types import RemoveResult
@@ -41,6 +42,7 @@ _ADD_CANCELLED = "Add cancelled."
 _ADD_CANCELLED_ONE = "Add cancelled. {name} was not added."
 _ADD_CANCELLED_MANY = "Add cancelled. {names} were not added."
 _ALSO_HIT_ERROR = " It also hit an error: "
+_OWN_PATH = "{path} belongs to lilbee and cannot be added."
 _CANCEL_ERRORS = (asyncio.CancelledError, TaskCancelledError, KeyboardInterrupt)
 # What keeps a sync from starting: the library refuses the change, or the embed engine
 # cannot take a chunk (its window is smaller, or it cannot finish starting at that
@@ -64,7 +66,7 @@ class RegisterResult:
     absorbed_roots: dict[str, str] = field(default_factory=dict)
     """The folder each taken-in source was registered at, by its label; a cancel restores it."""
     refused: list[str] = field(default_factory=list)
-    """Files whose format lilbee does not index, as ``name: reason``."""
+    """Why each path of lilbee and each file of an unindexed format was not added."""
     outside_corpus: list[str] = field(default_factory=list)
     """One name per distinct path that is refused, name-taken or around the documents directory."""
     tracked: list[str] = field(default_factory=list)
@@ -152,6 +154,14 @@ def _reached_below(src: Path, spelled: dict[str, Path], spelling: DiskSpelling) 
     }
 
 
+def _refusal(path: Path, src: Path, own: OwnPaths) -> str | None:
+    """Why *path*, spelled *src* on the disk, can be no source, or None when it can."""
+    if own.holds(src):
+        return _OWN_PATH.format(path=path)
+    reason = excluded_extension_reasons().get(src.suffix.lower()) if src.is_file() else None
+    return None if reason is None else f"{path.name}: {reason}"
+
+
 def _classify(
     paths: list[Path], roots: dict[str, str], docs_resolved: Path, *, force: bool
 ) -> RegisterResult:
@@ -163,16 +173,16 @@ def _classify(
     result = RegisterResult()
     sources = frozenset(roots)
     spelling = DiskSpelling()
+    own = OwnPaths(active_config().data_root, spelling)
     # The disk is asked one time for each root; every comparison below reads this.
     spelled = {label: spelling.of(Path(target)) for label, target in roots.items()}
     by_target = {path: label for label, path in spelled.items()}
-    refused = excluded_extension_reasons()
     outside: dict[Path, str] = {}
     for p in paths:
         src = spelling.of(p)
-        reason = refused.get(src.suffix.lower()) if src.is_file() else None
+        reason = _refusal(p, src, own)
         if reason is not None:
-            result.refused.append(f"{p.name}: {reason}")
+            result.refused.append(reason)
             outside.setdefault(src, p.name)
             continue
         if src == docs_resolved or docs_resolved in src.parents:

@@ -626,6 +626,22 @@ class TestServerWithoutAKeyForAgents:
         health.assert_called_once_with(4321)
         self.spawn.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("saved", "healthy", "older"),
+        [
+            ({"token": "person-key"}, True, True),
+            ({"token": "person-key"}, False, False),
+            ({"token": "person-key", "agent_token": "agent-key"}, True, False),
+        ],
+    )
+    def test_only_a_healthy_one_without_the_key_is_an_older_server(
+        self, monkeypatch, saved: dict[str, str], healthy: bool, older: bool
+    ) -> None:
+        server_mod.server_json_path().write_text(json.dumps(saved), encoding="utf-8")
+        monkeypatch.setattr(server_mod, "health_ok", lambda _port: healthy)
+
+        assert server_mod.older_server_runs() is older
+
     def test_the_files_of_a_stopped_one_do_not_stop_the_launch(self, monkeypatch) -> None:
         import typer
 

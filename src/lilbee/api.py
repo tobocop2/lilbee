@@ -257,7 +257,10 @@ class Lilbee:
         with config_scope(self._config), services_scope(self._services):
             mode = validate_ocr_options(ocr, ocr_timeout)
             with self._running_sync():
-                if not register_sources(resolved, force=True).reached_corpus:
+                registration = register_sources(resolved, force=True)
+                for reason in registration.refused:
+                    log.warning("%s", reason)
+                if not registration.reached_corpus:
                     return SyncResult()
                 with temporary_ocr_config(mode, ocr_timeout):
                     return run_main(

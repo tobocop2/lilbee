@@ -403,6 +403,8 @@ def register_paths(
     for name in result.name_taken:
         warning = NAME_TAKEN_WARNING.format(name=name)
         print_prefixed(con, "Warning: ", warning, style=theme.WARNING)
+    for reason in result.refused:
+        print_prefixed(con, "Warning: ", reason, style=theme.WARNING)
     return result
 
 

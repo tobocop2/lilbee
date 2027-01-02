@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from lilbee.cli import app
+from lilbee.cli.commands.agent_config import _SERVE_HINT
 from lilbee.cli.launchers.server import OLDER_SERVER
 from lilbee.core.config import cfg
 from lilbee.server.auth import server_json_path
@@ -75,7 +76,7 @@ def test_claude_config_does_not_read_the_model_registry():
 def test_claude_config_without_running_server_exits_1():
     result = runner.invoke(app, ["agent-config", "claude"])
     assert result.exit_code == 1
-    assert "lilbee serve" in result.stderr
+    assert result.stderr == f"{_SERVE_HINT}\n"
 
 
 @pytest.mark.parametrize("client", ["claude", "hermes", "litellm", "opencode"])

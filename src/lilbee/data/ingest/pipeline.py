@@ -40,6 +40,7 @@ from lilbee.core.client_text import for_client, full_text, rewritten
 from lilbee.core.config import Config, active_config
 from lilbee.core.config.context import one_config_scope
 from lilbee.core.remedy import Step, remedy
+from lilbee.core.system import DiskSpelling
 from lilbee.core.vectors import Vector
 from lilbee.core.web_names import is_web_source
 from lilbee.data.extract.chunk import (
@@ -93,6 +94,7 @@ from lilbee.data.ingest.fanout import (
     run_workers,
 )
 from lilbee.data.ingest.ignore import IgnoreRules
+from lilbee.data.ingest.own_paths import OwnPaths
 from lilbee.data.offload import (
     embed_inflight_target,
     ingest_thread_future,
@@ -1464,14 +1466,17 @@ def _forget_ignored(sources: list[SourceRecord], rules: IgnoreRules) -> list[str
     return removed
 
 
-def _forget_refused(
-    excluded: Mapping[str, ExclusionReason],
-    existing: Mapping[str, SourceRecord],
-    *,
-    forget_in_wiki: bool,
+def _own_file_sources(
+    sources: list[SourceRecord], disk_files: dict[str, Path], corpus_root: Path
 ) -> list[str]:
-    """Drop indexed sources that discovery now refuses. Returns what went."""
-    names = [name for name in excluded if name in existing]
+    """Indexed sources whose file is one of lilbee's own; no walk yields one."""
+    own = OwnPaths(corpus_root, DiskSpelling())
+    absent = _absent_sources(sources, disk_files)
+    return [name for name in absent if own.holds_listed(resolve_source_path(name))]
+
+
+def _forget_refused(names: list[str], *, forget_in_wiki: bool) -> list[str]:
+    """Drop the indexed sources *names*, which discovery refuses. Returns what went."""
     if not names:
         return []
     removed = list(get_services().store.remove_documents(names).removed)
@@ -1566,7 +1571,10 @@ def _scan_corpus(
     # leaves this pass to the parent.
     ignored = _forget_ignored(sources, rules) if prune_ignored and shard is None else []
     # A worker removes only keys from its own slice; the parent reconciles the wiki index.
-    refused = _forget_refused(scan.excluded, existing_sources, forget_in_wiki=shard is None)
+    corpus_root = active_config().data_root if shard is None else shard.corpus_root
+    own_files = _own_file_sources(sources, scan.files, corpus_root)
+    unindexed = [name for name in scan.excluded if name in existing_sources]
+    refused = _forget_refused([*unindexed, *own_files], forget_in_wiki=shard is None)
     # Sources whose backing file is not on disk this pass. A vanished file is NOT
     # removed: it stays indexed and searchable, a dead path-link the user
     # discovers only when they try to open it, and the set pairs a reappeared

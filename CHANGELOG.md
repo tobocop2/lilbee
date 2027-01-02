@@ -8,6 +8,8 @@ With the default settings, a sync now works out the chunk size once, not twice, 
 
 A restart of a model server no longer happens twice when the old server answers too late. This could happen when the new server got the network port of the old one.
 
+lilbee keeps its own files, such as its data folder and `config.toml`, out of your library. When you add one, it tells you that the file belongs to lilbee.
+
 Only you can change the two system prompts of lilbee now, `rag_system_prompt` and `general_system_prompt`. An agent can read them, and it cannot set or reset them over MCP. You set them in the app, with `lilbee settings set`, in `config.toml` or over the HTTP API.
 
 Agents now have their own key to the lilbee server. It opens the lilbee tools at `/mcp`, the models at `/v1` and the health check, and each other route answers it with 403. Your key, which `lilbee token` prints, opens everything as before. `lilbee launch` and `lilbee agent-config` hand agents their own key, and `lilbee token --agent` prints it. After the update, stop a running server and start it again. Paste a config block that you saved by hand again after that.

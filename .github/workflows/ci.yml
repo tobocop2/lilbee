@@ -144,6 +144,7 @@ jobs:
               - 'src/lilbee/data/ingest/adaptive.py'
               - 'src/lilbee/data/ingest/discovery.py'
               - 'src/lilbee/data/ingest/fanout.py'
+              - 'src/lilbee/data/ingest/own_paths.py'
               - 'src/lilbee/data/ingest/pipeline.py'
               - 'src/lilbee/data/store/merge.py'
               - 'src/lilbee/modelhub/cache_delete.py'

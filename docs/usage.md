@@ -1008,11 +1008,12 @@ Before you write a pattern, check what sync already excludes on its own:
 `LILBEE_IGNORE_DIRS` adds more directory names, comma-separated. It only
 adds names. There is no way to take a built-in name off the list.
 
-If a folder you add holds your library, lilbee also leaves its own files out of the
-index: the data folder, the engine folders, the `logs` and `shards` folders,
-`config.toml`, `state.toml` and `sync.turn.owner.json`. Files of these that an earlier
-version indexed stay in the index until you run `lilbee rebuild`, or `lilbee remove`
-with their names.
+lilbee never indexes its own files: the data folder, the engine folders, the `logs`
+and `shards` folders, `config.toml`, `state.toml` and `sync.turn.owner.json`. If you
+add one of them, or a link to one, lilbee refuses it. If you add a folder that holds a
+library, lilbee leaves these files out. This also applies to the other lilbee
+libraries on your computer. The next sync removes files of these that an earlier
+version indexed.
 
 ```bash
 LILBEE_IGNORE_DIRS=generated,fixtures lilbee sync

@@ -10153,15 +10153,15 @@ class TestRegisterSources:
         from lilbee.app.ingest import register_sources
         from lilbee.core.config import cfg
 
-        child = tmp_path / "data" / "corpus"
+        child = tmp_path / "shelf" / "corpus"
         child.mkdir(parents=True)
         register_sources([child])
-        result = register_sources([tmp_path / "data"])  # a parent of the existing root
-        assert result.registered == ["data"]
-        assert result.absorbed_into == {"data": ["corpus"]}
+        result = register_sources([tmp_path / "shelf"])  # a parent of the existing root
+        assert result.registered == ["shelf"]
+        assert result.absorbed_into == {"shelf": ["corpus"]}
         assert (result.overlapping, result.containing, result.outside_corpus) == ([], [], [])
         assert result.reached_corpus is True
-        assert cfg.linked_roots == {"data": str((tmp_path / "data").resolve())}
+        assert cfg.linked_roots == {"shelf": str((tmp_path / "shelf").resolve())}
 
     def test_rejects_root_that_is_ancestor_of_documents_dir(self, isolated_env, tmp_path):
         # documents_dir lives under tmp_path; registering tmp_path would re-index
@@ -10179,13 +10179,13 @@ class TestRegisterSources:
         from lilbee.app.ingest import register_sources
         from lilbee.core.config import cfg
 
-        child = tmp_path / "data" / "corpus"
+        child = tmp_path / "shelf" / "corpus"
         child.mkdir(parents=True)
         register_sources([child])
         child.rmdir()
-        result = register_sources([tmp_path / "data"])
-        assert (result.registered, result.overlapping) == (["data"], [])
-        assert cfg.linked_roots["data"] == str((tmp_path / "data").resolve())
+        result = register_sources([tmp_path / "shelf"])
+        assert (result.registered, result.overlapping) == (["shelf"], [])
+        assert cfg.linked_roots["shelf"] == str((tmp_path / "shelf").resolve())
 
     def test_a_path_given_twice_is_outside_the_corpus_once(self, isolated_env, tmp_path):
         from lilbee.app.ingest import register_sources
