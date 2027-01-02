@@ -9,7 +9,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.app.services import set_services
 from lilbee.core.config import cfg
 from lilbee.core.config.model import forget_set_fields
@@ -19,7 +18,7 @@ from lilbee.providers.base import WarmTimeoutError
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.engines import LLAMA
 from lilbee.providers.fleet.provider import FleetProvider
-from tests._fleet_engines import engines_for_all_roles
+from tests._fleet_engines import engines_for_all_roles, stub_engine_book
 from tests.conftest import make_mock_services
 
 _NOMIC_REF = "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.Q4_K_M.gguf"
@@ -127,8 +126,7 @@ def gguf_embedder(monkeypatch, tmp_path) -> Path:
     model = tmp_path / "e.gguf"
     monkeypatch.setattr(engine_params, "resolve_model_path", lambda *_a, **_k: model)
     monkeypatch.setattr(type(LLAMA), "model_meta", lambda _self, _path: {"context_length": "512"})
-    reading = BookReading(engines_for_all_roles(LLAMA), {})
-    monkeypatch.setattr(EngineBook, "read", lambda _self: reading)
+    stub_engine_book(monkeypatch, engines_for_all_roles(LLAMA))
     return model
 
 
@@ -147,6 +145,25 @@ def test_the_log_at_engine_adoption_names_the_fitted_size(gguf_embedder, caplog)
     launch = MagicMock(token_cap=300, model="org/repo/e.gguf")
     planning.warn_when_embed_window_below_chunk(launch, engine=LLAMA)
     assert "chunk_size 384 does not fit" in caplog.text
+
+
+def test_the_chunk_settings_of_a_file_read_the_window_once(small_embedder) -> None:
+    from lilbee.data.extract.document import ExtractMode, extraction_config
+
+    small_embedder.provider.count_tokens.side_effect = len
+    config = extraction_config(ExtractMode.MARKDOWN)
+    assert config.chunking.max_characters == 384
+    assert small_embedder.provider.embed_train_window.call_count == 1
+
+
+def test_the_chunks_of_a_markdown_file_read_the_window_once(small_embedder) -> None:
+    from lilbee.data.extract.chunk import chunk_text
+
+    small_embedder.provider.count_tokens.side_effect = len
+    text = "# Tides\n\nHigh water follows the moon.\n\n## Ports\n\nEach port has its own table.\n"
+    chunks = chunk_text(text, mime_type="text/markdown", heading_context=True)
+    assert "Each port has its own table." in "\n".join(chunks)
+    assert small_embedder.provider.embed_train_window.call_count == 1
 
 
 def test_the_window_warning_names_the_size_it_is_given() -> None:

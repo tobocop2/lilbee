@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from lilbee.app.engine_choice import BookReading, EngineBook
 from lilbee.core.config import cfg
 from lilbee.providers import engine_params
+from lilbee.providers.base import ProviderErrorKind
 from lilbee.providers.fleet import planning
 from lilbee.providers.fleet.adapters import NO_SPEC_VALUES
 from lilbee.providers.fleet.devices import DeviceProbe, FleetDevice
 from lilbee.providers.fleet.engines.base import EngineAdapter, MemoryEstimate, MemoryKind
+from lilbee.providers.fleet.engines.choice import NoEngineError
 from lilbee.providers.fleet.gpu_select import (
     PCIVendorID,
     VkDeviceType,
@@ -32,6 +39,21 @@ ROLE_FIELDS = {
 def engines_for_all_roles(engine: EngineAdapter) -> dict[WorkerRole, EngineAdapter]:
     """The engine mapping that gives *engine* every role, for tests of one-engine plans."""
     return dict.fromkeys(ROLE_REGISTRY, engine)
+
+
+def stub_engine_book(
+    monkeypatch: pytest.MonkeyPatch, adapters: Mapping[WorkerRole, EngineAdapter]
+) -> None:
+    """Make the engine book answer *adapters*, for the read of all roles and of one role."""
+
+    def for_role(_book: EngineBook, role: WorkerRole) -> SimpleNamespace:
+        # A test engine has no name in the adapter table, so RoleEngine cannot hold it.
+        if role not in adapters:
+            raise NoEngineError("no engine", kind=ProviderErrorKind.BAD_REQUEST)
+        return SimpleNamespace(adapter=adapters[role], notice=None)
+
+    monkeypatch.setattr(EngineBook, "read", lambda _book: BookReading(dict(adapters), {}))
+    monkeypatch.setattr(EngineBook, "for_role", for_role)
 
 
 def start_engine(plan: planning.FleetPlan, monkeypatch, free_gib: float) -> None:

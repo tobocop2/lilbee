@@ -2186,6 +2186,12 @@ class FleetProvider:
 
         return EngineBook(active_config()).adapters()
 
+    def _engine_for(self, role: WorkerRole) -> EngineAdapter:
+        """The adapter of *role* now, from the engine book; raises when no engine loads it."""
+        from lilbee.app.engine_choice import EngineBook
+
+        return EngineBook(active_config()).for_role(role).adapter
+
     def _engine_of(self, launch: InstanceLaunch) -> EngineAdapter:
         """The engine *launch* was planned with; the book answers only for a record with none.
 
@@ -3689,8 +3695,8 @@ class FleetProvider:
                 return min(known) if known else None
             return launches[0].token_cap
         try:
-            engine = self._engines()[WorkerRole.EMBED]
-        except (ProviderError, KeyError):
+            engine = self._engine_for(WorkerRole.EMBED)
+        except ProviderError:
             return None
         if engine.request_profile(WorkerRole.EMBED).input_limit_path is not None:
             return None
@@ -3699,8 +3705,8 @@ class FleetProvider:
     def embed_train_window(self) -> int | None:
         """The embedding model's window from its metadata; None when it cannot be read."""
         try:
-            engine = self._engines()[WorkerRole.EMBED]
-        except (ProviderError, KeyError):
+            engine = self._engine_for(WorkerRole.EMBED)
+        except ProviderError:
             return None
         return planning.embed_model_window(active_config().embedding_model, engine=engine)
 

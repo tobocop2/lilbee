@@ -61,7 +61,7 @@ from lilbee.runtime.daemon_call import DaemonCall
 from tests._async_wait import poll_until
 from tests._engine_users import as_other_process
 from tests._exit_probe import assert_probe_exits
-from tests._fleet_engines import engines_for_all_roles
+from tests._fleet_engines import engines_for_all_roles, stub_engine_book
 from tests._prior_run import request_keep_warm_in_prior_run
 from tests._recorded_waits import recording_limits
 from tests._request_loop import run_queued_steps
@@ -4309,11 +4309,7 @@ def test_chat_stream_dropped_unread_gives_the_reservation_back() -> None:
 
 
 def _book_of(monkeypatch: pytest.MonkeyPatch, engine: object) -> None:
-    from lilbee.app.engine_choice import BookReading, EngineBook
-
-    monkeypatch.setattr(
-        EngineBook, "read", lambda self: BookReading(engines_for_all_roles(engine), {})
-    )
+    stub_engine_book(monkeypatch, engines_for_all_roles(engine))
 
 
 def test_supports_rerank_when_the_engine_serves_the_rerank_role(monkeypatch) -> None:
@@ -4335,9 +4331,8 @@ def test_supports_rerank_is_false_when_no_role_has_an_engine(monkeypatch) -> Non
 
 
 def test_embed_token_cap_is_none_when_no_role_has_an_engine(monkeypatch) -> None:
-    from lilbee.app.engine_choice import BookReading, EngineBook
-
-    monkeypatch.setattr(EngineBook, "read", lambda self: BookReading({}, {}))
+    stub_engine_book(monkeypatch, {})
+    monkeypatch.setattr(planning_mod, "planned_embed_token_cap", lambda _r, *, engine: 504)
     assert FleetProvider().embed_token_cap() is None
 
 

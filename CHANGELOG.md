@@ -4,6 +4,8 @@
 
 When a vision model repeats a short line on a scanned page, such as an empty table row, lilbee now stops the reply at the 50th identical line in a row and keeps the text before it. A short line has fewer than 8 characters. Before, the reply ran to the output token limit and the page was lost. Longer lines still stop at the 8th. A page that has 50 identical short lines in a row loses the text from the 50th line on. When lilbee cuts a page, it logs a warning that names the file and the page.
 
+With the default settings, a sync now works out the chunk size once, not twice, for each text, Markdown and PDF file. This saves some lookups on the disk. The time a sync takes does not change.
+
 Sync is much faster with a fast embedder, for example on a GPU. Before, each request to a model read the installed engines from disk several times, which took about half of a sync. 0.6.900rc1 to rc3 have this fault.
 
 On Windows, lilbee now waits when two lilbee processes write a setting or a chat message at the same moment. Before, one of the writes could fail with "Permission denied".
