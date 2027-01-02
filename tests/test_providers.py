@@ -4019,9 +4019,9 @@ class TestRoutingProviderRerank:
 
         assignment = SimpleNamespace(
             choices={role: SimpleNamespace(notice=None) for role in WorkerRole},
-            for_role=lambda role: None,
+            for_role=lambda role: SimpleNamespace(adapter=None),
         )
-        monkeypatch.setattr(routing_provider, "resolve_engines", lambda config: assignment)
+        monkeypatch.setattr(routing_provider, "resolve_engines", lambda config, roles: assignment)
 
     @pytest.mark.parametrize(
         "ref",
@@ -4175,13 +4175,13 @@ class TestRoutingProviderRerank:
     def test_served_by_names_the_tei_engine_for_a_safetensors_rerank_ref(
         self, monkeypatch, caplog
     ) -> None:
-        from lilbee.providers import routing_provider, serving
+        from lilbee.providers import routing_provider
         from lilbee.providers.fleet.engines.tei import TEI
 
         self._engines(monkeypatch)
         rp = self._make_provider()
         rp._local = mock.MagicMock()
-        monkeypatch.setattr(serving, "role_engine", lambda role: TEI)
+        monkeypatch.setattr(routing_provider, "assigned_adapter", lambda engines, role: TEI)
         cfg.reranker_model = "BAAI/bge-reranker-v2-m3#safetensors"
         with caplog.at_level("INFO", logger=routing_provider.log.name):
             rp.rerank("q", ["a"])

@@ -42,7 +42,7 @@ def _write_build(engine: EngineName, version: str, backend: str, body: str = "#!
 
 def _embed_on(monkeypatch: pytest.MonkeyPatch, engine: EngineName) -> None:
     assignment = SimpleNamespace(choices={WorkerRole.EMBED: SimpleNamespace(name=engine)})
-    monkeypatch.setattr(engine_choice, "resolve_engines", lambda _config: assignment)
+    monkeypatch.setattr(engine_choice, "resolve_engines", lambda *_a: assignment)
 
 
 @pytest.fixture()

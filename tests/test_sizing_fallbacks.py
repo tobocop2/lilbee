@@ -32,7 +32,7 @@ def mlx_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(
         engine_choice,
         "resolve_engines",
-        lambda _cfg: SimpleNamespace(for_role=lambda _role: SimpleNamespace(adapter=MLX)),
+        lambda *_a: SimpleNamespace(for_role=lambda _role: SimpleNamespace(adapter=MLX)),
     )
     monkeypatch.setattr(cfg, "chat_model", "local/Qwen3-4B")
     monkeypatch.setattr(cfg, "chat_n_ctx_target", _TARGET)

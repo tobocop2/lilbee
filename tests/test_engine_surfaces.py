@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 import lilbee.mcp_server as mcp_server
 from lilbee.app import engine_choice, engine_service
-from lilbee.app.engine_choice import engine_for_ref
+from lilbee.app.engine_choice import engine_for_ref, resolve_engines
 from lilbee.catalog import runnable
 from lilbee.catalog.types import ModelFormat
 from lilbee.cli import app as cli_app
@@ -446,15 +446,19 @@ def _provider() -> RoutingProvider:
     return RoutingProvider()
 
 
+def _warn(provider: RoutingProvider, role: WorkerRole) -> None:
+    provider._warn_once(role, resolve_engines(cfg, (role,)))
+
+
 def test_the_first_request_of_a_role_shows_the_notice_once(
     no_mlx: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     cfg.preferred_engine = EngineSetting.MLX
     provider = _provider()
     with caplog.at_level(logging.WARNING):
-        provider._warn_once(WorkerRole.CHAT)
-        provider._warn_once(WorkerRole.CHAT)
-        provider._warn_once(WorkerRole.EMBED)
+        _warn(provider, WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
+        _warn(provider, WorkerRole.EMBED)
     assert [r.getMessage() for r in caplog.records] == [FALLBACK]
 
 
@@ -464,8 +468,8 @@ def test_the_first_request_shows_the_unreadable_choices_notice_once(
     cfg.engine_choices = "not json"
     provider = _provider()
     with caplog.at_level(logging.WARNING):
-        provider._warn_once(WorkerRole.CHAT)
-        provider._warn_once(WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
     assert [r.getMessage() for r in caplog.records] == [UNREADABLE_NOTICE]
 
 
@@ -474,11 +478,11 @@ def test_a_role_with_no_notice_says_nothing_and_asks_again(
 ) -> None:
     provider = _provider()
     with caplog.at_level(logging.WARNING):
-        provider._warn_once(WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
     assert caplog.records == []
     cfg.engine_choices = "not json"
     with caplog.at_level(logging.WARNING):
-        provider._warn_once(WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
     assert [r.getMessage() for r in caplog.records] == [UNREADABLE_NOTICE]
 
 
@@ -490,7 +494,7 @@ def test_every_request_path_checks_the_notice(
     from lilbee.providers.model_ref import parse_model_ref
 
     cfg.preferred_engine = EngineSetting.MLX
-    monkeypatch.setattr(routing_provider, "role_serving", lambda role, ref: _SERVED)
+    monkeypatch.setattr(routing_provider, "serving_engine", lambda ref, adapter: _SERVED)
     provider = _provider()
     with caplog.at_level(logging.WARNING):
         provider._announce(WorkerRole.CHAT, parse_model_ref(GGUF_REF))
@@ -533,7 +537,7 @@ def test_the_first_rerank_request_shows_the_notice_once(
 
     cfg.preferred_engine = EngineSetting.MLX
     cfg.reranker_model = GGUF_REF
-    monkeypatch.setattr(routing_provider, "role_serving", lambda role, ref: _SERVED)
+    monkeypatch.setattr(routing_provider, "serving_engine", lambda ref, adapter: _SERVED)
     provider = _provider()
     local = mock.Mock()
     local.rerank.return_value = [0.5]
@@ -694,10 +698,10 @@ def test_a_different_notice_for_a_role_is_logged_again(
     cfg.preferred_engine = EngineSetting.MLX
     provider = _provider()
     with caplog.at_level(logging.WARNING):
-        provider._warn_once(WorkerRole.CHAT)
-        provider._warn_once(WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
         cfg.engine_choices = "not json"
-        provider._warn_once(WorkerRole.CHAT)
+        _warn(provider, WorkerRole.CHAT)
     messages = [r.getMessage() for r in caplog.records]
     assert len(messages) == 2
     assert messages[0] == FALLBACK

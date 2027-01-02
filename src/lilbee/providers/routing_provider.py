@@ -32,8 +32,9 @@ from lilbee.providers.model_ref import ProviderModelRef, parse_model_ref
 from lilbee.providers.roles import ROLE_REGISTRY, ChatModelAdopt, RoleState, WorkerRole
 from lilbee.providers.serving import (
     ServingEngine,
+    assigned_adapter,
     log_name,
-    role_serving,
+    serving_engine,
 )
 from lilbee.runtime.cancellation import CancelSignal
 
@@ -164,9 +165,9 @@ class RoutingProvider(LLMProvider):
                 served.unread,
             )
 
-    def _warn_once(self, role: WorkerRole) -> None:
+    def _warn_once(self, role: WorkerRole, engines: EngineAssignment) -> None:
         """Log why *role* did not get the engine asked for, once for each notice text."""
-        choice = resolve_engines(active_config()).choices[role]
+        choice = engines.choices[role]
         notice = None if choice.notice is None else full_text(choice.notice)
         if notice is not None and self._noticed.get(role) != notice:
             shown = notice in self._noticed.values()
@@ -176,10 +177,12 @@ class RoutingProvider(LLMProvider):
 
     def _announce(self, role: WorkerRole, ref: ProviderModelRef) -> None:
         """Log what serves *role*, and refuse a local run when it has no engine."""
-        self._warn_once(role)
-        self._log_served(role, ref.raw, role_serving(role, ref.raw))
+        engines = resolve_engines(active_config(), (role,))
+        self._warn_once(role, engines)
+        adapter = assigned_adapter(engines, role)
+        self._log_served(role, ref.raw, serving_engine(ref.raw, adapter))
         if not ref.is_remote:
-            resolve_engines(active_config()).for_role(role)
+            engines.for_role(role)
 
     def embed(self, texts: list[str]) -> list[Vector]:
         ref = parse_model_ref(require_role_ref(active_config().embedding_model, WorkerRole.EMBED))
@@ -491,7 +494,7 @@ class RoutingProvider(LLMProvider):
         try:
             if self._role_routes_remote(role):
                 return RoleState.REMOTE
-            resolve_engines(active_config()).for_role(role)
+            resolve_engines(active_config(), (role,)).for_role(role)
         except NoEngineError:
             return RoleState.NO_ENGINE
         except ValueError:  # the config rejects the model ref

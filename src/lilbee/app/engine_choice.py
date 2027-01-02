@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, TypeVar
 
@@ -331,13 +331,17 @@ def add_pick_choices(config: Config, picks: Mapping[str, str]) -> settings.Write
     )
 
 
-def resolve_engines(config: Config) -> EngineAssignment:
-    """Ask the rule once for the model of each role, all from one read of the installed engines."""
+def resolve_engines(
+    config: Config, roles: Iterable[WorkerRole] = tuple(ROLE_REGISTRY)
+) -> EngineAssignment:
+    """Ask the rule once for each of *roles*, from one read of the installed engines."""
     installed = installed_engines()
     return EngineAssignment(
         {
-            role: _choice_for(config, str(getattr(config, info.config_field)), installed, role)
-            for role, info in ROLE_REGISTRY.items()
+            role: _choice_for(
+                config, str(getattr(config, ROLE_REGISTRY[role].config_field)), installed, role
+            )
+            for role in roles
         }
     )
 
@@ -399,7 +403,7 @@ class EngineBook:
 
     def for_role(self, role: WorkerRole) -> RoleEngine:
         """The engine for *role* now; raises ``NoEngineError`` when none loads its model."""
-        return resolve_engines(self._cfg).for_role(role)
+        return resolve_engines(self._cfg, (role,)).for_role(role)
 
     def read(self) -> BookReading:
         """Every role's adapter now, and the notice of each role that has no engine."""
