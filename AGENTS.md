@@ -811,7 +811,7 @@ group in `core/config/model.py` and `app/settings_map.py`. Prefix with `wiki_`
 (for strategy-scoped knobs). Use `ConfigField(writable=True)` so the
 setting appears in `/settings`, `PATCH /api/config`, the MCP
 `settings_set` tool, and `LILBEE_*` env vars. A setting that names a path,
-a program or an address also takes `settable_from=SettingCaller.CLIENT` or
+a program or an address, or that is a system prompt, also takes `settable_from=SettingCaller.CLIENT` or
 `HOST`, which keeps it out of MCP. Give it a `help_text` in
 `settings_map.py`; `docs/settings.md` is generated from those fields and
 `make lint` fails when a setting has no help text.

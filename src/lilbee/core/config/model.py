@@ -361,10 +361,16 @@ class Config(BaseSettings):
         default=False, writable=True, profile=ProfileScope.RETRIEVAL
     )
     rag_system_prompt: str = ConfigField(
-        default=DEFAULT_RAG_SYSTEM_PROMPT, min_length=1, writable=True
+        default=DEFAULT_RAG_SYSTEM_PROMPT,
+        min_length=1,
+        writable=True,
+        settable_from=SettingCaller.CLIENT,
     )
     general_system_prompt: str = ConfigField(
-        default=DEFAULT_GENERAL_SYSTEM_PROMPT, min_length=1, writable=True
+        default=DEFAULT_GENERAL_SYSTEM_PROMPT,
+        min_length=1,
+        writable=True,
+        settable_from=SettingCaller.CLIENT,
     )
     chat_mode: ChatMode = ConfigField(default=ChatMode.SEARCH, writable=True)
     ignore_dirs: frozenset[str] = Field(

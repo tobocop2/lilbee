@@ -1626,7 +1626,8 @@ CLI can change it. It is generated from lilbee's own configuration fields, so it
 never drifts from the code.
 
 An agent cannot change a setting that names a folder, a program or an address, such as
-`documents_dir`, `llama_server_path` or `ollama_base_url`. You change those yourself.
+`documents_dir`, `llama_server_path` or `ollama_base_url`, or the system prompts
+`rag_system_prompt` and `general_system_prompt`. You change those yourself.
 [Who can change a setting](settings.md#who-can-change-a-setting) lists them. An app that uses
 the HTTP API, such as the Obsidian plugin, cannot change `llama_server_path`,
 `crawl_browser_extra_args` and `linked_roots`. Set the first two on the computer that runs
